@@ -66,9 +66,13 @@ POSE_LINES = {
     "max_big_tears": 0, "max_tears": 20, "max_big_gaps": 0, "max_gaps": 20,
     "max_stretched": 2.0,  # per mille of edges past 2.5x: clean poses stay at or under 1
     "max_rigid_bent": 0,  # small pieces (helmets, cuffs) bending more than 5%
-    "max_collapsed": 1000.0, "max_smeared": 1000.0,  # per mille of surface: reported, lines to calibrate
+    # Surface smeared past 3x its area (a tear spread over a dense mesh): clean poses stay under 0.5
+    # per mille. Collapse (faces under 0.3x) does not tell a clean hip crease from a crumpled one:
+    # reported only, the council judges crumpling from the sheets.
+    "max_collapsed": 1000.0, "max_smeared": 2.0,
 }
-ARTIST_WEIGHTS = {"min_match": 0.8, "max_bleed": 0.15, "max_error": 0.2}  # provisional: calibrate
+# Compared per group of linked bones: clean weights match 0.84 to 0.92 with error 0.08 to 0.15.
+ARTIST_WEIGHTS = {"min_match": 0.8, "max_bleed": 0.15, "max_error": 0.2}
 
 
 def rows(name, source, artist, joints, props):

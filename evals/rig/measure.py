@@ -598,6 +598,7 @@ def main():
             o.name = f"mesh{i:02d}"
             o.data.name = f"mesh{i:02d}"
         counts = {o.name: len(o.data.vertices) for o in meshes}
+        before = meshes[0].matrix_world.copy()
         mods = {o.name: {md.name for md in o.modifiers} for o in meshes}
         dg = bpy.context.evaluated_depsgraph_get()
         zs = [(o.matrix_world @ v.co).z for o in meshes for v in o.evaluated_get(dg).data.vertices]
@@ -623,6 +624,16 @@ def main():
         res["seconds"] = round(time.time() - t0, 1)
         res["summary"] = rig.get("rf_summary", "").split(chr(10))
         res["rig_height"] = round(float(rig["rf_height"]), 4)
+        # A character facing away is turned to face front: carry the answer along with it.
+        from mathutils import Matrix
+        turn = meshes[0].matrix_world @ before.inverted()
+        if not all(abs(a - b) < 1e-6 for ra, rb in zip(turn, Matrix.Identity(4)) for a, b in zip(ra, rb)):
+            res["turned"] = True
+            if answer:
+                answer = {k: list(turn @ Vector(p)) for k, p in answer.items()}
+            if artist:
+                artist = (artist[0], artist[1], [(np.array(turn @ Vector(h)), np.array(turn @ Vector(t)))
+                                                 for h, t in artist[2]], artist[3])
         skinned = set(pipeline.skinned_meshes(rig))
         res["unskinned"] = sorted(o.name for o in meshes if o not in skinned)
         res["topology_changed"] = sorted(o.name for o in meshes if len(o.data.vertices) != counts[o.name])
