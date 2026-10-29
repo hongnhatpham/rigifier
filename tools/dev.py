@@ -2,7 +2,7 @@
 
     python tools/dev.py fixtures            build test characters from the downloaded bundles
     python tools/dev.py variants [NAME ...] T-pose, tiny and backwards copies of rigged fixtures
-    python tools/dev.py rig [NAME ...]      rig fixtures -> out/NAME/{rigged.blend, joints.png, poses.png, report.json}
+    python tools/dev.py rig [NAME ...] [--method voxel]  rig fixtures (voxel results go to out/NAME_voxel) -> out/NAME/{rigged.blend, joints.png, poses.png, report.json}
     python tools/dev.py parts               add a tail to a human and ears to the goblin by 3D cursor; render
     python tools/dev.py export [NAME ...]   export rigged fixtures for every engine and re-import them
     python tools/dev.py ui [NAME]           real Blender UI with a throwaway profile: install, rig, screenshot
@@ -61,6 +61,8 @@ def main():
     ap.add_argument("names", nargs="*")
     ap.add_argument("--no-render", action="store_true")
     ap.add_argument("--no-fingers", action="store_true")
+    ap.add_argument("--method", default="heat", choices=["heat", "voxel"],
+                    help="skin weights: Blender bone heat, or distance through the body")
     a = ap.parse_args()
 
     if a.command == "list":
@@ -82,10 +84,10 @@ def main():
         bad = 0
         for n in names(a.names):
             print(f"== {n}")
-            out = os.path.join(OUT, n)
+            out = os.path.join(OUT, n if a.method == "heat" else f"{n}_{a.method}")
             os.makedirs(out, exist_ok=True)
             bad |= blender("rig", {"fixture": os.path.join(FIXTURES, n + ".blend"), "out": out,
-                                   "render": not a.no_render, "fingers": not a.no_fingers})
+                                   "render": not a.no_render, "fingers": not a.no_fingers, "method": a.method})
         sys.exit(bad)
     elif a.command == "export":
         bad = 0

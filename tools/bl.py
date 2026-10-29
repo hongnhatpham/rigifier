@@ -478,8 +478,10 @@ def rig(a):
     for o in meshes:
         o.select_set(True)
     bpy.context.view_layer.objects.active = meshes[0]
+    from rigifier import skin
+    skin.METHOD = a.get("method", "heat")
     t0 = time.time()
-    report = {"fixture": os.path.basename(a["fixture"])}
+    report = {"fixture": os.path.basename(a["fixture"]), "method": skin.METHOD}
     try:
         r, summary = pipeline.rig_character(bpy.context, meshes, fingers=a.get("fingers", True))
     except Exception as e:  # noqa: BLE001

@@ -25,6 +25,7 @@ from mathutils.bvhtree import BVHTree
 from .skeleton import ROLE
 
 HIDE_WHILE_SOLVING = {"SUBSURF", "MULTIRES", "ARMATURE"}
+METHOD = "heat"  # "heat": Blender's bone heat; "voxel": distance through the body (voxel_skin)
 SMOOTH = 4  # weight smoothing passes over the body
 
 
@@ -400,7 +401,17 @@ def skin(context, rig, objects, max_influences=4):
     Tb = Tw[body[Tw[:, 0]]]
     Vb = Vw[bi]
     Tb_local = remap[Tb]
-    if len(Vb) > 120000:
+    if METHOD == "voxel":
+        from . import voxel_skin
+        mw = rig.matrix_world
+        segs = []
+        for n in names:  # eyes stay out: as rigid pieces they get their bone below
+            b = rig.data.bones[n]
+            segs.append((None, None) if n.startswith("eye.") else
+                        (np.array(mw @ b.head_local), np.array(mw @ b.tail_local)))
+        Wb = smooth(voxel_skin.bone_weights(Vb, Tb_local, Vb, segs, height), Tb_local, SMOOTH)
+        rep.add("weights from distance through the body")
+    elif len(Vb) > 120000:
         rep.add(f"{len(Vb)} body points: solving on a lighter voxel copy")
         Wb = None
     else:
