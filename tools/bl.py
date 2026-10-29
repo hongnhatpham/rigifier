@@ -634,6 +634,7 @@ def _reimport(path, want=None):
             if hasattr(ad, "action_slot") and ad.action_slot is None and ad.action.slots:
                 ad.action_slot = ad.action.slots[0]
         info["anim"] = ad.action.name if ad.action else None
+        info["missing_bones"] = sorted({n for pos in want.values() for n in pos if n not in a.pose.bones})
         worst = 0.0
         for f, pos in want.items():
             bpy.context.scene.frame_set(f)

@@ -77,6 +77,7 @@ git checkout -q -B {branch} origin/{branch}""")
         remote = (REPO + "/" + path).replace("\\", "/")
         ps(f"New-Item -ItemType Directory -Force '{os.path.dirname(remote)}' | Out-Null")
         scp(os.path.join(LOCAL, path), remote)
+    ps(f"Set-Location '{REPO}'; python evals/rig/make_cases.py | Out-Null")  # the lead's hidden cases live only there
     print(f"HP on {branch} at {git('rev-parse', '--short', 'HEAD')}" + (f" plus {len(changed)} changed file(s)" if changed else ""))
 
 
@@ -114,7 +115,7 @@ def fetch(names, files=("result.json",)):
         dst = os.path.join(LOCAL, "out", "hp", n)
         os.makedirs(dst, exist_ok=True)
         for f in files:
-            src = f"{HOST}:{REPO}\\evals\\rig\\.cache\\{h}\\{n}\\{f}".replace("\\", "/")
+            src = f"{HOST}:{REPO}/evals/rig/.cache/{h}/{n}-*/{f}".replace("\\", "/")  # folders: CHARACTER-STAMP
             subprocess.run(["scp", "-q", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", src, dst])
     print("copied to", os.path.join(LOCAL, "out", "hp"))
 

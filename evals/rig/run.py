@@ -4,20 +4,26 @@ A case names a character and one check. The character is measured once per versi
 (measure.py in Blender, cached under .cache/<code hash>/), so every check of one character shares a
 single rig. Test data lives in RIGIFIER_TESTDATA (default D:\\dev-space\\_downloads\\rigifier-testdata).
 
-Checks:
-  rigs       Rig Character makes a rig with no error
-  pose       one test pose (arms_up, reach, squat, twist): no more than `max_big_tears` tears longer
-             than 1% of height and `max_tears` longer than 0.4% (a tear: an edge stretched past 3x),
-             and no more than `max_folds` per mille of edges crumpled (folding 40 degrees sharper
-             than at rest)
-  weights    every vertex weighted, at most 4 bones each
-  controls   rest drift, IK/FK snap and space switch jumps under 0.1 mm, the foot rolls on its pivots,
-             only simple drivers
-  export     Unity, Unreal and Godot files re-import with the motion within 0.1 mm
-  joints     joints found within `max_mean` (mean) and `max_joint` (worst) of the true ones, as a
-             share of height
-  artist_weights  weights agree with the artist's: main bone on at least `min_match` of vertices,
-             bleed under `max_bleed`
+Checks (millimetre lines scale with the character's height, measured from its meshes):
+  rigs       Rig Character makes a rig with no error, skins every visible mesh, keeps their points,
+             and agrees with the measured height within 10%
+  pose       one test pose (arms_up, reach, squat, twist, sit, kick_side, frozen in measure.py):
+             the deform bones reach it; tears (edges stretched past 3x) and gaps (points on two
+             pieces that touched at rest, or the two sides of a split seam, pulling apart): none
+             over 1% of height, at most `max_tears` / `max_gaps` over 0.4%; at most `max_stretched`
+             per mille of edges past 2.5x; no small piece (a helmet, a cuff) bending more than 5%;
+             collapsed and smeared surface (faces under 0.3x or over 3x their area) within lines
+  weights    every vertex weighted by the rig's deform bones, at most 4 each, adding up to one
+  controls   rest drift, IK/FK snap and space switch jumps under 0.1 mm per metre; an IK hand
+             control stays put in Root space and follows in Chest space; the foot rolls on its
+             pivots (sliding under 0.05% of height); only simple drivers
+  export     Unity, Unreal and Godot files re-import with every bone and the clip, the motion
+             within 0.1 mm per metre
+  joints     the finished rig's joints within `max_mean` (mean) and `max_joint` (worst) of the true
+             ones, as a share of height, with every joint the answer has
+  artist_weights  weights agree with the artist's, compared per group of matching bones: the main
+             group on at least `min_match` of vertices, bleed under `max_bleed`, weight difference
+             under `max_error`
 
     python evals/rig/run.py --measure NAME...   measure characters ahead (all cases' characters with no NAME)
 """
@@ -33,14 +39,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 DATA = os.environ.get("RIGIFIER_TESTDATA", r"D:\dev-space\_downloads\rigifier-testdata")
 BLENDER = os.environ.get("BLENDER", r"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe")
-MM = 1e-4  # 0.1 mm, in metres
 
 
 def code_hash():
     h = hashlib.sha1()
     files = [os.path.join(REPO, "tools", "bl.py"), os.path.join(HERE, "measure.py")]
-    for root, _, names in os.walk(os.path.join(REPO, "rigifier")):
-        files += [os.path.join(root, n) for n in names if n.endswith(".py")]
+    for root, dirs, names in os.walk(os.path.join(REPO, "rigifier")):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
+        files += [os.path.join(root, n) for n in names]  # every file: data tables count too
     for f in sorted(files):
         h.update(open(f, "rb").read())
     h.update(BLENDER.encode())
@@ -49,7 +55,10 @@ def code_hash():
 
 def measured(case):
     """The character's measurement, made now or waited for if another case is making it."""
-    out = os.path.join(HERE, ".cache", code_hash(), case["character"])
+    src = os.path.join(DATA, case["source"])
+    stamp = hashlib.sha1(json.dumps([DATA, case["source"], os.path.getsize(src), os.path.getmtime(src),
+                                     case.get("props")]).encode()).hexdigest()[:8]  # the test file itself
+    out = os.path.join(HERE, ".cache", code_hash(), f"{case['character']}-{stamp}")
     result = os.path.join(out, "result.json")
     lock = os.path.join(out, ".lock")
     os.makedirs(out, exist_ok=True)
@@ -78,53 +87,73 @@ def measured(case):
 
 def judge(case, m):
     check = case["check"]
-    if "error" in m and check != "joints":
+    if "error" in m:
         return False, f"rigging failed: {m['error']}"
+    H = m["height"]  # metres, measured from the meshes before rigging
     if check == "rigs":
-        return True, f"rigged in {m.get('seconds')} s"
+        bad = []
+        if m["unskinned"]:
+            bad.append(f"meshes left unskinned: {m['unskinned']}")
+        if m["topology_changed"]:
+            bad.append(f"meshes whose points changed: {m['topology_changed']}")
+        if abs(m["rig_height"] - m["height"]) > 0.1 * m["height"]:
+            bad.append(f"the rig thinks the character is {m['rig_height']} tall, it is {m['height']}")
+        return not bad, "; ".join(bad) or f"rigged in {m.get('seconds')} s"
     if check == "pose":
         s = m["stretch"].get(case["pose"], {})
         if "error" in s:
             return False, s["error"]
-        folds = s.get("folds_permille", 0.0)
-        ok = (s["big_tears"] <= case.get("max_big_tears", 0) and s["tears"] <= case.get("max_tears", 0)
-              and folds <= case.get("max_folds", 1e9))
-        where = s.get("longest_tear")
-        detail = (f"{s['tears']} tears ({s['big_tears']} over 1% of height), crumpled {folds} per mille, "
-                  f"{s['stretched_permille']} per mille stretched, worst {s['worst']}x")
-        if where:
-            detail += f"; longest at {where['at']} (share of height), {where['ratio']}x, bones {where['bones']}"
-        return ok, detail
+        bad = []
+        if s["not_reached"]:
+            bad.append(f"the pose was not reached: {s['not_reached']} ({s['reached']})")
+        if s["big_tears"] > case["max_big_tears"] or s["tears"] > case["max_tears"]:
+            bad.append(f"{s['tears']} tears, {s['big_tears']} over 1% of height")
+        if s["big_gaps"] > case["max_big_gaps"] or s["gaps"] > case["max_gaps"]:
+            bad.append(f"{s['gaps']} gaps between pieces, {s['big_gaps']} over 1% of height")
+        if s["stretched_permille"] > case["max_stretched"]:
+            bad.append(f"{s['stretched_permille']} per mille of edges stretched past 2.5x")
+        if s["rigid_bent"] > case["max_rigid_bent"]:
+            bad.append(f"{s['rigid_bent']} of {s['small_pieces']} small pieces bend")
+        if s["collapsed_permille"] > case["max_collapsed"] or s["smeared_permille"] > case["max_smeared"]:
+            bad.append(f"surface collapsed {s['collapsed_permille']}, smeared {s['smeared_permille']} per mille")
+        where = [f"longest tear at {s['longest_tear']['at']} ({s['longest_tear']['mesh']})"] if "longest_tear" in s else []
+        where += [f"widest gap at {s['widest_gap']['at']} ({s['widest_gap']['meshes']})"] if "widest_gap" in s else []
+        info = (f"crumpled {s['folds_permille']}, collapsed {s['collapsed_permille']}, smeared {s['smeared_permille']} "
+                f"per mille; worst stretch {s['worst']}x")
+        return not bad, "; ".join(bad + where + [info])
     if check == "weights":
         w = m["weights"]
-        return w["unweighted"] == 0 and w["max_influences"] <= 4, json.dumps(w)
+        return w["unweighted"] == 0 and w["max_influences"] <= 4 and w["bad_sum"] == 0, json.dumps(w)
     if check == "controls":
         a = m["animator"]
         bad = []
+        tol = 0.1 * H  # mm: 0.1 mm per metre of height
         for k, v in m["drift"].items():
-            if v[0] > MM:
+            if v[0] > tol / 1000:
                 bad.append(f"rest drift {k} {v[0] * 1000:.3f} mm at {v[1]}")
         for k, v in a["snap"].items():
-            if v > 0.1:
+            if v > tol:
                 bad.append(f"snap {k} jumps {v} mm")
-        if a["space_jump"] > 0.1:
+        if a["space_jump"] > tol:
             bad.append(f"space switch jumps {a['space_jump']} mm")
-        if a["hand_moves_with_root_turn_mm"] > 0.1:
-            bad.append("a hand in Root space moves when the chest turns")
-        if a["hand_moves_with_chest_turn_mm"] < 1.0:
-            bad.append("a hand in Chest space does not follow the chest")
+        if a["hand_moves_with_root_turn_mm"] > tol:
+            bad.append("an IK hand in Root space moves when the chest turns")
+        if a["hand_moves_with_chest_turn_mm"] < 10 * tol:
+            bad.append("an IK hand in Chest space does not follow the chest")
         roll = a["roll"]
+        slide = 0.5 * H  # mm: 0.05% of the height, about what an animator could see
         for pose, pivot in (("ball", "ball"), ("toe_tip", "tip")):
             moved = max(abs(c) for c in roll[pose][pivot])
-            if moved > 0.1:
+            if moved > slide:
                 bad.append(f"foot roll {pose}: the {pivot} slides {moved} mm")
         if not a["simple_drivers"]:
             bad.append("a driver needs Python")
         return not bad, "; ".join(bad) or "all within 0.1 mm"
     if check == "export":
         e = m.get("export") or {}
-        bad = {k: v for k, v in e.items() if v is None or v > 0.1}
-        return bool(e) and not bad, json.dumps(e)
+        bad = [k for k in ("UNITY", "UNREAL", "GODOT") if k not in e or e[k]["missing_bones"] or not e[k]["clips"]
+               or not e[k]["anim"] or e[k]["pose_error_mm"] is None or e[k]["pose_error_mm"] > 0.1 * H]
+        return not bad, ("failed: " + ", ".join(bad) + "; " if bad else "") + json.dumps(e)
     if check == "joints":
         j = m.get("joints")
         if not j or "error" in j:
@@ -136,7 +165,8 @@ def judge(case, m):
         w = m.get("artist_weights")
         if not w:
             return False, "no artist weights"
-        ok = w["dominant_match"] >= case["min_match"] and w["bleed"] <= case["max_bleed"]
+        ok = (w["dominant_match"] >= case["min_match"] and w["bleed"] <= case["max_bleed"]
+              and w["weight_error"] <= case["max_error"])
         return ok, json.dumps(w)
     raise ValueError(f"unknown check {check}")
 

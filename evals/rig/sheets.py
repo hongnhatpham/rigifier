@@ -51,8 +51,10 @@ def main():
     sys.path.insert(0, HERE)
     from run import BLENDER, code_hash
     cache = os.path.join(HERE, ".cache", code_hash())
-    names = sys.argv[1:] or sorted(n for n in os.listdir(cache) if os.path.exists(os.path.join(cache, n, "rigged.blend")))
-    for n in names:
+    folders = sorted(n for n in os.listdir(cache) if os.path.exists(os.path.join(cache, n, "rigged.blend")))
+    if sys.argv[1:]:  # folders are named CHARACTER-STAMP
+        folders = [f for f in folders if f.rsplit("-", 1)[0] in sys.argv[1:]]
+    for n in folders:
         folder = os.path.join(cache, n)
         p = subprocess.run([BLENDER, "-b", "--factory-startup", "--disable-autoexec", "--python", os.path.abspath(__file__),
                             "--", folder], capture_output=True, text=True, encoding="utf-8", errors="replace")

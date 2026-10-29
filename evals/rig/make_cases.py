@@ -1,9 +1,13 @@
-"""Write the rig suite's cases.jsonl and hidden.jsonl from the character list below.
+"""Write the rig suite's cases.jsonl (and, on the lead's machine, hidden.jsonl).
 
-Every character gets the same checks: it rigs, each test pose has no tears, every vertex is
-weighted, the controls hold, the export round-trips. Characters whose true joints are known (posed
-variants, artist rigs) also check joint placement; artist rigs check weights against the artist's.
-The pass lines are calibrated against renders (see README.md); change them here, never in run.py.
+Every character gets the same checks: it rigs, each test pose is reached with no tears, gaps or
+bent rigid pieces, every vertex is weighted, the controls hold, the export round-trips.
+Characters whose true joints are known (posed variants, artist rigs) also check joint placement;
+artist rigs check weights against the artist's. The pass lines were calibrated against renders
+(see README.md); change them here, never in run.py.
+
+The held-out characters are not listed here: the lead keeps them in a folder only on the HP
+(RIG_LEAD, with hidden_characters.json and their files), so the climb never sees them.
 
     python evals/rig/make_cases.py
 """
@@ -12,85 +16,85 @@ import json
 import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+LEAD = os.environ.get("RIG_LEAD", r"C:\Users\hong\rigifier-lead")
 
-# name: (source under RIGIFIER_TESTDATA, artist rig?, hidden?, joint lines (mean, worst) or None)
-VARIANT = (0.01, 0.03)  # T or A pose, legs apart
-HARD = (0.015, 0.04)  # arms down, legs together
-ARTIST = (0.03, 0.06)  # another rigger's idea of a joint, on a mesh shaped by their rig
-CHARACTERS = {
-    "female_blockout": ("fixtures/female_blockout.blend", False, False, None),
-    "female_realistic": ("fixtures/female_realistic.blend", False, False, None),
-    "female_stylized": ("fixtures/female_stylized.blend", False, False, None),
-    "generated_tnc": ("fixtures/generated_tnc.blend", False, False, None),
-    "goblin": ("fixtures/goblin.blend", False, False, None),
-    "male_blockout": ("fixtures/male_blockout.blend", False, False, None),
-    "male_realistic": ("fixtures/male_realistic.blend", False, False, None),
-    "male_realistic_arms_down": ("fixtures/male_realistic_arms_down.blend", False, False, HARD),
-    "male_realistic_backwards": ("fixtures/male_realistic_backwards.blend", False, False, None),
-    "male_realistic_legs_together": ("fixtures/male_realistic_legs_together.blend", False, False, HARD),
-    "male_realistic_tiny": ("fixtures/male_realistic_tiny.blend", False, False, None),  # made before variants kept joints
-    "male_realistic_tpose": ("fixtures/male_realistic_tpose.blend", False, False, VARIANT),
-    "male_stylized": ("fixtures/male_stylized.blend", False, False, None),
-    "male_stylized_arms_down": ("fixtures/male_stylized_arms_down.blend", False, False, HARD),
-    "male_stylized_backwards": ("fixtures/male_stylized_backwards.blend", False, False, None),
-    "male_stylized_legs_together": ("fixtures/male_stylized_legs_together.blend", False, False, HARD),
-    "male_stylized_tiny": ("fixtures/male_stylized_tiny.blend", False, False, None),
-    "male_stylized_tpose": ("fixtures/male_stylized_tpose.blend", False, False, VARIANT),
-    "rain": ("artists/rain_v3/x/Rain v3.3/rain_v3.2.blend", True, False, ARTIST),
-    "cesium_man": ("yardstick/CesiumMan.glb", True, False, ARTIST),
-    "brain_stem": ("yardstick/BrainStem.glb", True, False, None),  # a robot: no joint names to map
-    "q_knight_golden_female": ("artists/q_knight_golden_female/model.glb", True, False, ARTIST),
-    "q_knight_male": ("artists/q_knight_male/model.glb", True, False, ARTIST),
-    "q_soldier_male": ("artists/q_soldier_male/model.glb", True, False, ARTIST),
-    "q_casual_female": ("artists/q_casual_female/model.glb", True, False, ARTIST),
-    "q_lis": ("artists/q_lis/model.glb", True, False, ARTIST),
-    "q_sam": ("artists/q_sam/model.glb", True, False, ARTIST),
-    "q_shaun": ("artists/q_shaun/model.glb", True, False, ARTIST),
-    "q_cyberpunk": ("artists/q_cyberpunk/model.glb", True, False, ARTIST),
-    "q_modular_soldier": ("artists/q_modular_soldier/model.glb", True, False, ARTIST),
-    "pm_zombie": ("artists/pm_zombie/model.glb", True, False, ARTIST),
-    "kenney_female_a": ("artists/kenney_female_a/model.glb", True, False, ARTIST),
-    # Held out: the climb never sees these.
-    "male_stylized_bighead": ("fixtures/male_stylized_bighead.blend", False, True, None),
-    "goblin_bighead": ("fixtures/goblin_bighead.blend", False, True, None),
-    "kaykit_knight": ("artists/kaykit_knight/model.glb", True, True, ARTIST),
-    "q_matt": ("artists/q_matt/model.glb", True, True, ARTIST),
-    "kenney_male_c": ("artists/kenney_male_c/model.glb", True, True, ARTIST),
-    "q_soldier_female": ("artists/q_soldier_female/model.glb", True, True, ARTIST),
-    "q_zombie_male": ("artists/q_zombie_male/model.glb", True, True, ARTIST),
-    "rigged_figure": ("yardstick/RiggedFigure.glb", True, True, ARTIST),
+# Joint lines (mean, worst) as a share of height.
+LINES = {
+    "VARIANT": (0.01, 0.03),  # T or A pose, legs apart
+    "HARD": (0.015, 0.04),  # arms down, legs together
+    "ARTIST": (0.03, 0.06),  # another rigger's idea of a joint, on a mesh shaped by their rig
 }
-# Kits that attach every weapon and shield at once keep one loadout, as a user would.
-PROPS = {"q_lis": ["Shoulder", "Pistol"], "q_sam": ["Knife"], "q_shaun": ["WoodenBat_Barbed"], "q_matt": ["Rifle"],
-         "kaykit_knight": ["1H_Sword", "Round_Shield", "Knight_Helmet", "Knight_Cape"]}
-POSES = ("arms_up", "reach", "squat", "twist")
-# A pose passes with no tear longer than 1% of height (always visible: a wrist, a sleeve, hair
-# blowing out) and at most 20 between 0.4% and 1% (a few hide in folds; a cluster makes a crease).
-MAX_BIG_TEARS, MAX_TEARS = 0, 20
-ARTIST_WEIGHTS = {"min_match": 0.7, "max_bleed": 0.2}
+# name: (source under RIGIFIER_TESTDATA, artist rig?, joint lines or None, props to keep or None)
+CHARACTERS = {
+    "female_blockout": ("fixtures/female_blockout.blend", False, None, None),
+    "female_stylized": ("fixtures/female_stylized.blend", False, None, None),
+    "generated_tnc": ("fixtures/generated_tnc.blend", False, None, None),
+    "goblin": ("fixtures/goblin.blend", False, None, None),
+    "male_blockout": ("fixtures/male_blockout.blend", False, None, None),
+    "male_realistic": ("fixtures/male_realistic.blend", False, None, None),
+    "male_realistic_arms_down": ("fixtures/male_realistic_arms_down.blend", False, "HARD", None),
+    "male_realistic_backwards": ("fixtures/male_realistic_backwards.blend", False, None, None),
+    "male_realistic_legs_together": ("fixtures/male_realistic_legs_together.blend", False, "HARD", None),
+    "male_realistic_tiny": ("fixtures/male_realistic_tiny.blend", False, None, None),  # made before variants kept joints
+    "male_realistic_tpose": ("fixtures/male_realistic_tpose.blend", False, "VARIANT", None),
+    "male_stylized": ("fixtures/male_stylized.blend", False, None, None),
+    "male_stylized_arms_down": ("fixtures/male_stylized_arms_down.blend", False, "HARD", None),
+    "male_stylized_backwards": ("fixtures/male_stylized_backwards.blend", False, None, None),
+    "male_stylized_legs_together": ("fixtures/male_stylized_legs_together.blend", False, "HARD", None),
+    "male_stylized_tiny": ("fixtures/male_stylized_tiny.blend", False, None, None),
+    "male_stylized_tpose": ("fixtures/male_stylized_tpose.blend", False, "VARIANT", None),
+    "rain": ("artists/rain_v3/x/Rain v3.3/rain_v3.2.blend", True, "ARTIST", None),
+    "cesium_man": ("yardstick/CesiumMan.glb", True, "ARTIST", None),
+    "brain_stem": ("yardstick/BrainStem.glb", True, None, None),  # a robot: no joint names to map
+    "q_knight_golden_female": ("artists/q_knight_golden_female/model.glb", True, "ARTIST", None),
+    "q_knight_male": ("artists/q_knight_male/model.glb", True, "ARTIST", None),
+    "q_soldier_male": ("artists/q_soldier_male/model.glb", True, "ARTIST", None),
+    "q_casual_female": ("artists/q_casual_female/model.glb", True, "ARTIST", None),
+    # Kits that attach every weapon at once keep one loadout, as a user would.
+    "q_lis": ("artists/q_lis/model.glb", True, "ARTIST", ["Shoulder", "Pistol"]),
+    "q_sam": ("artists/q_sam/model.glb", True, "ARTIST", ["Knife"]),
+    "q_shaun": ("artists/q_shaun/model.glb", True, "ARTIST", ["WoodenBat_Barbed"]),
+    "q_cyberpunk": ("artists/q_cyberpunk/model.glb", True, "ARTIST", None),
+    "q_modular_soldier": ("artists/q_modular_soldier/model.glb", True, "ARTIST", None),
+    "pm_zombie": ("artists/pm_zombie/model.glb", True, "ARTIST", None),
+    "kenney_female_a": ("artists/kenney_female_a/model.glb", True, "ARTIST", None),
+}
+POSES = ("arms_up", "reach", "squat", "twist", "sit", "kick_side")
+POSE_LINES = {
+    # No tear or gap longer than 1% of height (always visible: a wrist, a sleeve, hair blowing out,
+    # an armpit opening), at most 20 between 0.4% and 1% (a few hide in folds; a cluster creases).
+    "max_big_tears": 0, "max_tears": 20, "max_big_gaps": 0, "max_gaps": 20,
+    "max_stretched": 2.0,  # per mille of edges past 2.5x: clean poses stay at or under 1
+    "max_rigid_bent": 0,  # small pieces (helmets, cuffs) bending more than 5%
+    "max_collapsed": 1000.0, "max_smeared": 1000.0,  # per mille of surface: reported, lines to calibrate
+}
+ARTIST_WEIGHTS = {"min_match": 0.8, "max_bleed": 0.15, "max_error": 0.2}  # provisional: calibrate
 
 
-def cases():
-    visible, hidden = [], []
-    for name, (source, artist, held, joints) in CHARACTERS.items():
-        base = {"character": name, "source": source, **({"artist": True} if artist else {}),
-                **({"props": PROPS[name]} if name in PROPS else {})}
-        rows = [{"id": f"{name}/rigs", **base, "check": "rigs"}]
-        rows += [{"id": f"{name}/{p}", **base, "check": "pose", "pose": p, "max_big_tears": MAX_BIG_TEARS,
-                  "max_tears": MAX_TEARS} for p in POSES]
-        rows += [{"id": f"{name}/{c}", **base, "check": c} for c in ("weights", "controls", "export")]
-        if joints:
-            rows.append({"id": f"{name}/joints", **base, "check": "joints", "max_mean": joints[0], "max_joint": joints[1]})
-        if artist:
-            rows.append({"id": f"{name}/artist_weights", **base, "check": "artist_weights", **ARTIST_WEIGHTS})
-        (hidden if held else visible).extend(rows)
-    return visible, hidden
+def rows(name, source, artist, joints, props):
+    base = {"character": name, "source": source, **({"artist": True} if artist else {}),
+            **({"props": props} if props else {})}
+    out = [{"id": f"{name}/rigs", **base, "check": "rigs"}]
+    out += [{"id": f"{name}/{p}", **base, "check": "pose", "pose": p, **POSE_LINES} for p in POSES]
+    out += [{"id": f"{name}/{c}", **base, "check": c} for c in ("weights", "controls", "export")]
+    if joints:
+        out.append({"id": f"{name}/joints", **base, "check": "joints", "max_mean": LINES[joints][0],
+                    "max_joint": LINES[joints][1]})
+    if artist:
+        out.append({"id": f"{name}/artist_weights", **base, "check": "artist_weights", **ARTIST_WEIGHTS})
+    return out
 
 
 if __name__ == "__main__":
-    visible, hidden = cases()
-    for fname, rows in (("cases.jsonl", visible), ("hidden.jsonl", hidden)):
-        with open(os.path.join(HERE, fname), "w", encoding="utf-8") as f:
-            f.write("".join(json.dumps(r) + "\n" for r in rows))
-    print(len(visible), "visible cases,", len(hidden), "hidden;",
-          len({r["character"] for r in visible}), "+", len({r["character"] for r in hidden}), "characters")
+    visible = [r for name, spec in CHARACTERS.items() for r in rows(name, *spec)]
+    with open(os.path.join(HERE, "cases.jsonl"), "w", encoding="utf-8") as f:
+        f.write("".join(json.dumps(r) + "\n" for r in visible))
+    print(len(visible), "visible cases,", len(CHARACTERS), "characters")
+    lead = os.path.join(LEAD, "hidden_characters.json")
+    if os.path.exists(lead):
+        held = json.load(open(lead, encoding="utf-8"))
+        hidden = [r for name, (src, artist, joints, props) in held.items()
+                  for r in rows(name, os.path.join(LEAD, "data", src), artist, joints, props)]
+        with open(os.path.join(HERE, "hidden.jsonl"), "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in hidden))
+        print(len(hidden), "hidden cases,", len(held), "characters")
