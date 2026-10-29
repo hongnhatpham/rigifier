@@ -11,3 +11,7 @@ Hong's key design decisions for Rigifier, one line each, oldest first within eac
 - 2026-10-29: Custom rigs: rig anything, not only humanoids, and stay easier to use than CloudRig and Rigify. Hong: "I also want to make sure that it can do custom rig as well. So we can basically rig whatever we want."
 - 2026-10-29: The bar is to surpass Auto-Rig Pro and Adaptive Auto Skinning. Hong: "get it really, really good, surpassing of the other two tools that I've mentioned as a bar to match."
 - 2026-10-29: Order of work: humanoid posing quality first, then a skinning test, poses with arms down, jaw and eyelids, then four-legged bodies; wheels, pistons, wing fans and spline tentacles wait. Hong agreed to the council's order with "1 yes". [ROADMAP.md](ROADMAP.md)
+
+## Posing
+
+- 2026-10-29: The control picker floats in the 3D view: a see-through body in a corner, built from the rig, with a dot where each control sits (IK square, FK circle, pole diamond, sides coloured), a Hand view for fingers, and a collapse to a pill. A body map in the Rigifier panel stays as the fallback for screens where it is in the way. Not picked: the panel map alone, a pie menu on a key, or the pie as an extra shortcut. Hong picked "B, floating picker in the viewport" and "B, the panel body map as a fallback" from three options. [ROADMAP.md](ROADMAP.md)

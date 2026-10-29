@@ -455,6 +455,51 @@ def animator_check(rig):
     return out
 
 
+def web_check(rig, meshes):
+    """Webs, in numbers: in each hard test pose, the share of edges stretched past 2.5x their rest
+    length (per mille) and the worst stretch. A web is a run of long stretched triangles."""
+    ctx = bpy.context
+    keys, poses = motion.start(ctx, rig)
+    hide = []
+    for m in meshes:  # measure the cage: subdivision would only blur the numbers
+        for md in m.modifiers:
+            if md.type in ("SUBSURF", "MULTIRES") and md.show_viewport:
+                md.show_viewport = False
+                hide.append(md)
+
+    def edges_and_lengths():
+        out = []
+        dg = ctx.evaluated_depsgraph_get()
+        for m in meshes:
+            me = m.evaluated_get(dg).to_mesh()
+            co = np.empty(len(me.vertices) * 3)
+            me.vertices.foreach_get("co", co)
+            co = co.reshape(-1, 3)
+            e = np.empty(len(me.edges) * 2, np.int64)
+            me.edges.foreach_get("vertices", e)
+            e = e.reshape(-1, 2)
+            out.append(np.linalg.norm(co[e[:, 0]] - co[e[:, 1]], axis=1))
+            m.evaluated_get(dg).to_mesh_clear()
+        return np.concatenate(out) if out else np.zeros(0)
+
+    ctx.scene.frame_set(keys[0])
+    ctx.view_layer.update()
+    rest = np.maximum(edges_and_lengths(), 1e-9)
+    res = {}
+    for f, kind in zip(keys, poses):
+        if kind == "rest":
+            continue
+        ctx.scene.frame_set(f)
+        ctx.view_layer.update()
+        ratio = edges_and_lengths() / rest
+        res[kind] = {"stretched_permille": round(float((ratio > 2.5).mean() * 1000), 2),
+                     "worst": round(float(ratio.max()), 1)}
+    for md in hide:
+        md.show_viewport = True
+    motion.stop(ctx, rig)
+    return res
+
+
 def weight_stats(meshes):
     unweighted = 0
     most = 0
@@ -498,6 +543,7 @@ def rig(a):
     report["bones"] = sum(1 for b in r.data.bones if b.use_deform)
     report["adjust_drift"] = adjust_check(r)
     report["animator"] = animator_check(r)
+    report["webs"] = web_check(r, meshes)
     report["joints"] = {b.name: [round(c, 4) for c in b.head_local] for b in r.data.bones if b.use_deform}
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out, "rigged.blend"))
     if a.get("render", True):
@@ -508,6 +554,7 @@ def rig(a):
     json.dump(report, open(os.path.join(out, "report.json"), "w"), indent=1)
     log(json.dumps({k: report[k] for k in ("seconds", "drift", "adjust_drift", "weights", "bones")}))
     log("animator", json.dumps(report["animator"]))
+    log("webs", json.dumps(report["webs"]))
     for line in summary:
         log("  ", line)
 

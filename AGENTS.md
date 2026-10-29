@@ -8,13 +8,14 @@ A Blender extension (`rigifier/`) that rigs and skins a humanoid in one click an
 
 `tools/dev.py` runs Blender 5.2 headless (`BLENDER` overrides the path; test characters live in `RIGIFIER_TESTDATA`, default `D:\dev-space\_downloads\rigifier-testdata`):
 
-- `python tools/dev.py rig [NAME ...]` rigs fixtures into `out/NAME/`: `report.json` (rest drift in FK and IK, drift after adjusting joints, unweighted vertices, max weights, and the animator check: IK/FK snap and space-switch jumps, foot-roll pivots, simple drivers only), `joints.png`, `poses.png`, `closeups.png`, `hand.png`. Drift, snap and space jumps must stay under 0.1 mm and unweighted at 0. `--no-render` skips the pictures.
+- `python tools/dev.py rig [NAME ...]` rigs fixtures into `out/NAME/`: `report.json` (rest drift in FK and IK, drift after adjusting joints, unweighted vertices, max weights, skin stretch in the test poses (`webs`: edges stretched past 2.5x, per mille, and the worst stretch), and the animator check: IK/FK snap and space-switch jumps, foot-roll pivots, simple drivers only), `joints.png`, `poses.png`, `closeups.png`, `hand.png`. Drift, snap and space jumps must stay under 0.1 mm and unweighted at 0. `--no-render` skips the pictures.
 - `python tools/dev.py workflow [NAME]` checks everyday workflows: a floor is skipped, Re-rig with the rig active, re-rig after moving the rig, user bone constraints and locked weight groups surviving, two characters exporting only their own clips. Every value must be true (and the move 0 mm).
 - `python tools/dev.py joints [NAME ...]` detects joints on variant fixtures (made by `variants`, which store the true joints) and reports each joint's error as a share of height. Keep T pose under 1% mean and arms down under 1.5%.
 - `python tools/dev.py yardstick [NAME ...]` scores bone heat and voxel weights against artist-weighted characters in `RIGIFIER_TESTDATA/yardstick`.
 - `python tools/dev.py parts` adds a tail to a human and both ears to the goblin by 3D cursor, curls them and renders `out/parts/`.
 - `python tools/dev.py export [NAME ...]` exports for all three engines and re-imports each file, comparing bone positions frame by frame (`pose_error_mm` must be ~0).
 - `python tools/dev.py ui [NAME]` opens the real UI with a throwaway profile, installs `dist/*.zip`, rigs, adds a part at the cursor, snaps arms to IK, switches a space, plays the test motion, exports, and saves screenshots to `out/ui/`. It quits itself after 150 s. Run `build` first; use `goblin` so Add Part finds its ears.
+- `python tools/dev.py picker [NAME]` opens the real UI with simulated mouse events (default `male_realistic`, which has fingers), clicks the floating picker (select, Shift-add, background, Hand tab, fold, Mirror, Key, Reset, Select Limb), checks each result and saves screenshots to `out/picker/`. Run `build` first; any traceback fails it.
 - `tools/dbg_hands.py` draws what finger detection saw.
 
 Look at the renders after changing detection, controls or skinning; the numbers do not show a misplaced joint.

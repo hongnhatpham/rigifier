@@ -148,6 +148,7 @@ def rig_character(context, objects, fingers=True, max_influences=4):
     if regions:
         rig["rf_regions"] = {k: v[:: max(1, len(v) // 20000)].astype(np.float32).ravel().tolist()
                              for k, v in regions.items()}
+        rig["rf_regions_key"] = skin.mesh_key(objects)
     elif "rf_regions" in rig:
         del rig["rf_regions"]
 

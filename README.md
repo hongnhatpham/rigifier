@@ -6,7 +6,7 @@ Select your character and press **Rig Character**. Rigifier finds the joints its
 
 ## Install
 
-Blender 4.2 or newer (tested on 5.2). Build the zip with `python tools/dev.py build`, then in Blender: Edit > Preferences > Get Extensions > the arrow menu > Install from Disk, and pick `dist/rigifier-0.4.0.zip`. The panel is in the 3D view sidebar (N), under the **Rigifier** tab.
+Blender 4.2 or newer (tested on 5.2). Build the zip with `python tools/dev.py build`, then in Blender: Edit > Preferences > Get Extensions > the arrow menu > Install from Disk, and pick `dist/rigifier-0.5.0.zip`. The panel is in the 3D view sidebar (N), under the **Rigifier** tab.
 
 ## Use
 
@@ -23,6 +23,7 @@ Your own work survives a rebuild: re-rigging keeps the same rig, its animation, 
 - **Follow.** Select an IK hand to make it follow Root, Hips, Chest or Head. The head follows Neck or Root, FK arms Chest or Root, IK feet Root or Hips. Switching keeps the control in place.
 - **Foot roll.** Select an IK foot for Roll (back on the heel, onto the ball, then the toe tip past Toe Break) and Bank (onto the outer or inner edge). The foot stays planted on its pivot.
 - **Sensible defaults.** Elbows and knees bend and twist but don't bend sideways, finger joints only bend, and controls that shouldn't slide are locked.
+- **Picker.** In Pose Mode a picker floats in the corner of the 3D view: your character's own silhouette with a dot for every control (circles are FK, squares IK, diamonds poles; left blue, right red, middle yellow). Click to select, Shift-click to add; hover to see a control's name. Controls a limb is not using right now (FK while it is in IK) are dimmed. Hand L and Hand R show the fingers big enough to click. Limb, Key, Reset and Mirror act on the selection: select the whole limb, key it, put it back to rest, or copy its pose to the other side. Fold the picker to a small pill when it is in the way, or switch it off under Rigifier > Picker, where the same map is laid out as buttons.
 - **Works without the add-on.** The rig uses only constraints and simple drivers, so a `.blend` keeps working in a Blender without Rigifier, even with Python auto-run off.
 
 The character should stand upright, in a T or A pose or with arms hanging at the sides. If it faces away from Blender's front view, Rigifier turns it around for you, since engines expect it facing front.
@@ -30,7 +31,7 @@ The character should stand upright, in a T or A pose or with arms hanging at the
 ## What it does for you
 
 - **Finds the joints** from the mesh alone: hips, knees, ankles, heels, toes, spine, neck, head, clavicles, shoulders, elbows, wrists, each finger's three joints, and eyeballs. Fingers are found by slicing across the hand, so even fingers that touch are told apart; mitten hands get a single hand bone.
-- **Skins robustly.** Texture seams are welded first, so AI-generated meshes work. Pieces with bones inside them (body, gloves, a separate head) get Blender's bone heat weights, solved at a safe scale; any piece where bone heat fails is solved again on a watertight voxel copy. Pieces without bones (clothes, hair, belts) take the weights of the body under them, and small ones (eyes, buttons, earrings) follow a single bone so they stay rigid. Every vertex gets weights, at most 4 by default, as engines want.
+- **Skins robustly.** Texture seams are welded first, so AI-generated meshes work. Pieces with bones inside them (body, gloves, a separate head) get Blender's bone heat weights, solved at a safe scale; any piece where bone heat fails is solved again on a watertight voxel copy. Pieces without bones (clothes, hair, belts) take the weights of the body under them, and small ones (eyes, buttons, earrings) follow a single bone so they stay rigid. Every vertex gets weights, at most 4 by default, as engines want; bones fade in and out of that limit gradually, so the skin never steps. Arms hanging against the body keep their skin apart from it, down to the hands resting on the thighs. Very dense meshes (sculpts, AI-generated characters) are solved on a lighter copy and blended back.
 - **Forearms that twist.** A twist bone in each forearm turns with the hand, and the forearm's skin shares it from elbow to wrist, so a turned wrist does not pinch.
 - **Keeps engines happy.** Only the deform skeleton is exported, with the controls and IK baked into each animation, and only this character's clips (another character's never slip in). Bones are renamed for the engine during export and back afterwards, so your `.blend` never changes.
 
@@ -46,7 +47,7 @@ Scale is 1 everywhere (FBX Units Scale). For Unreal the armature is exported as 
 
 ## Limits
 
-- The body must be a humanoid standing upright. Arms hanging at the sides are found, but their skin can still web when raised far; sitting poses and four-legged bodies aren't supported yet. Extra parts on a humanoid (tails, ears, horns, chains) are.
+- The body must be a humanoid standing upright, in a T or A pose or with arms hanging at the sides. Arms rigged hanging stretch the armpit more when raised overhead than arms rigged in an A pose. Sitting poses and four-legged bodies aren't supported yet. Extra parts on a humanoid (tails, ears, horns, chains) are.
 - No face rig beyond eyes (no jaw, lips or brows).
 - Skin weights are Blender's bone heat, cleaned up; tight folds (deep squats, arms overhead) show the usual linear-skinning creases.
 - Subdivision and multires modifiers are applied on export, so a heavy viewport mesh exports heavy.

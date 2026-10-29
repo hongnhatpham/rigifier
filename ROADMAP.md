@@ -34,15 +34,25 @@ From the council's 0.3 review (Claude Opus 5.5/10, GPT 6.0 Astra 6/10), each gua
 - **Arms down and bent**: arms that hang at the sides are traced through horizontal slices of the mesh (touching surfaces stay separate curves): shoulder from the upper arm's line, elbow where two straight lines through the path meet, wrist at the narrowest cross-section about one upper arm past the elbow. `tools/dev.py joints` scores joints against the true ones stored in posed variants: arms-down mean error 0.9% / 1.35% of height (was 5.8% / 7.5%), T pose 0.5% / 0.6%, legs together 1.8% / 0.85%.
 - Arm and body skin are kept apart where an arm hangs against the body: the arm's slices seed its own surface, far points seed the body, labels grow along mesh edges, and each side loses the other's bones below the armpit. Raising the arms is now clean at the shoulder; thin webs remain with hands clasped in front and on very dense meshes.
 
+## Done in 0.5
+
+- **Picker**, as Hong picked it (DECISIONS.md): a see-through map floating in the corner of the 3D view in Pose Mode, built from the rig: the character's own front silhouette, a dot per control (FK circle, IK square, pole diamond; sides coloured), the limb's unused mode dimmed, Hand L and Hand R tabs, Limb / Key / Reset / Mirror, a fold to a pill, and the same map as buttons under Rigifier > Picker. `tools/dev.py picker` clicks it in the real UI with simulated mouse events and checks every result.
+- **Arms-down skinning**, judged by skin stretch in the test poses (edges stretched past 2.5x, per mille; `webs` in the rig report):
+  - Body marks come only from the torso's own curve in each slice the arm trace cut (never from distance), labels grow ring by ring along mesh edges, and arm and body stay apart up into the closed armpit, fading out over the shoulder.
+  - Skin left with only crumbs of its own bones' weight (a thigh under a resting hand) is refilled from its neighbours, instead of falling to the nearest bone, which was a finger.
+  - The 4-weight limit subtracts the next weight instead of cutting it, so a bone fades out of a vertex instead of leaving a ledge (a 0.03 step left a 6 mm ledge on the chest of a reaching arm). The small-weight floor works the same way.
+  - Dense meshes (over 30 000 body points) are solved on a decimated copy, which keeps touching surfaces apart (the voxel copy fused a hanging arm to the chest), and blended back from the nearest points with a smooth falloff. Smoothing reaches the same share of the body at any density.
+  - Against 0.4, stretched edges per mille in arms-up / reach / squat / twist: stylized arms-down 4.39 / 3.36 / 3.18 / 2.44 → 1.73 / 0.28 / 0.21 / 0.46 (worst stretch 210× → 10×); realistic arms-down, 680 000 points, 1.70 / 1.91 / 1.26 / 1.08 → 1.40 / 0.66 / 0.27 / 0.55 (worst 354× → 72×), rigged in 96 s instead of 186 s. Every other character stays level or improves (sum over 18 characters and 4 poses 149.5 → 136.5, most of it the blockouts' boxy shoulders); dense A- and T-pose bodies take 45 s instead of 33 s. Drift, unweighted points, export pose error and joint error are unchanged.
+  - Tried and dropped: carrying the arm/body split up into the armpit. It halved the stretched edges when raising the arms but put the armpit's whole opening on one ring of edges (worst 708×).
+
 ## Next
 
 1. **Skinning spike**, judged by numbers. First pass: distance through the body from all bones at once, two nearest bones per voxel (`skin.METHOD = "voxel"`). It runs in 3-4 s but loses to bone heat at the shoulder (chest skin follows a raised arm), so bone heat stays the default. Yardstick (`tools/dev.py yardstick`, artist-weighted Khronos samples): on CesiumMan bone heat matches the artist's main bone on 79.1% of vertices, voxel 79.5%, with weight error 0.235 vs 0.229 and bleed 15.8% vs 16.7%: a tie, while the realistic body's shoulder renders favour bone heat. It fails the bar (wins two of three numbers and the renders), so bone heat stays the default. Still to try: the four nearest bones per voxel, Geodesic Voxel Binding's falloff, a fine grid per hand, and more artist-weighted characters for the yardstick (the Quaternius pack downloads too slowly here).
-2. **Arms-down skinning**: remove the remaining webs (hands clasped in front, dense meshes solved on a voxel copy where touching arms fuse: decimate instead), fingers on hanging hands, and a bent-elbow (90°) variant in `joints`.
-3. **Picker** generated from the rig. It needs a design pick from Hong first.
-4. **Face lite**: jaw and eyelid bones, placed from the detected eyes.
-5. **Four-legged bodies**: one template, with joint error measured against rigged CC0 animals, plus a Generic export profile (Unity Generic, a custom Unreal skeleton, a plain Godot Skeleton3D).
-6. **Finding extra parts without the cursor**, only if a spike finds tails and ears reliably. The cursor stays the fallback.
-7. **Release hardening**: Blender 4.2 and 5.x, macOS and Linux, save/reload and reinstall tests, blind posing tests with students against Auto-Rig Pro and Rigify.
+2. **Arms down, the rest**: fingers on hanging hands (the realistic arms-down body finds 3 of 5), and a bent-elbow (90°) variant in `joints`. The goblin's upper back takes upper-arm weight from bone heat (before and after 0.5).
+3. **Face lite**: jaw and eyelid bones, placed from the detected eyes.
+4. **Four-legged bodies**: one template, with joint error measured against rigged CC0 animals, plus a Generic export profile (Unity Generic, a custom Unreal skeleton, a plain Godot Skeleton3D).
+5. **Finding extra parts without the cursor**, only if a spike finds tails and ears reliably. The cursor stays the fallback.
+6. **Release hardening**: Blender 4.2 and 5.x, macOS and Linux, save/reload and reinstall tests, blind posing tests with students against Auto-Rig Pro and Rigify.
 
 ## Later or cut
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import bpy
 from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 
-from . import controls, export, motion, parts, pipeline, snap
+from . import controls, export, motion, parts, picker, pipeline, snap
 from .detect import DetectError
 
 ENGINE_ITEMS = (
@@ -294,15 +294,6 @@ def _limb_of(name):
     return None
 
 
-def _friendly(name):
-    """'c_foot_ik.L' -> 'Foot IK, left'; 'c_tail_03' -> 'Tail 03'."""
-    side = {"L": ", left", "R": ", right"}.get(name[-1]) if name.endswith((".L", ".R")) else ""
-    base = name[:-2] if side else name
-    words = [w for w in base.split("_") if w not in ("c", "")]
-    words = [w.upper() if w in ("ik", "fk") else w for w in words]
-    return " ".join(words).capitalize().replace("Ik", "IK").replace(" fk", " FK").replace(" ik", " IK") + side
-
-
 def _selected_box(layout, context, rig):
     """Switches for the control the animator has selected: its limb's IK/FK, what it follows, foot roll."""
     pb = context.active_pose_bone
@@ -316,7 +307,7 @@ def _selected_box(layout, context, rig):
     if not limb and not space_names and not part:
         return
     box = layout.box()
-    box.label(text=_friendly(pb.name), icon="BONE_DATA")
+    box.label(text=picker.friendly(pb.name), icon="BONE_DATA")
     if limb:
         ik = snap.is_ik(rig, *limb)
         row = box.row(align=True)
@@ -418,6 +409,25 @@ class VIEW3D_PT_rigifier(bpy.types.Panel):
                 col.label(text=line)
 
 
+class VIEW3D_PT_rigifier_picker(bpy.types.Panel):
+    """The picker as buttons, for when the floating one is in the way."""
+
+    bl_label = "Picker"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Rigifier"
+    bl_parent_id = "VIEW3D_PT_rigifier"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == "POSE" and _active_rig(context) is not None
+
+    def draw(self, context):
+        self.layout.prop(context.window_manager.rigifier_picker, "show")
+        picker.draw_panel(self.layout, context, _active_rig(context))
+
+
 CLASSES = (
     RigifierSettings,
     RIGIFIER_OT_rig,
@@ -431,6 +441,7 @@ CLASSES = (
     RIGIFIER_OT_remove_part,
     RIGIFIER_OT_export,
     VIEW3D_PT_rigifier,
+    VIEW3D_PT_rigifier_picker,
 )
 
 
@@ -438,9 +449,11 @@ def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
     bpy.types.Scene.rigifier = bpy.props.PointerProperty(type=RigifierSettings)
+    picker.register()
 
 
 def unregister():
+    picker.unregister()
     del bpy.types.Scene.rigifier
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

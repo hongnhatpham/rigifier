@@ -289,7 +289,7 @@ def detect(V, T, fingers=True):
     side_joints = {}
     hanging = arm_reach < 0.2 * H
     for side, sign in (("L", 1), ("R", -1)):
-        arm = _arm_hanging(b, side, sign, cx, c, neck_base_z, fingers) if hanging else None
+        arm = _arm_hanging(b, side, sign, cx, c, neck_base_z, fingers, b.z(crotch_k)) if hanging else None
         if arm is None:
             arm = _arm(b, side, sign, cx, c, tips[side], armpits[side], neck_base_z, fingers)
         side_joints[side] = arm
@@ -697,7 +697,7 @@ def _fit_line(P):
     return c, d, float((off ** 2).sum(1).mean())
 
 
-def _arm_hanging(b, side, sign, cx, c, neck_base_z, want_fingers):
+def _arm_hanging(b, side, sign, cx, c, neck_base_z, want_fingers, crotch_z):
     """An arm hanging at the side or bent: follow it down through horizontal slices of the mesh.
 
     In the front silhouette such an arm merges with the torso, but it is still its own surface, so
@@ -707,7 +707,7 @@ def _arm_hanging(b, side, sign, cx, c, neck_base_z, want_fingers):
     armpit = None
     z = neck_base_z - 0.04 * H
     step = 0.5 * vs
-    arm_pts, levels = [], []
+    arm_pts, levels, torso_pts = [], [], []
     while z > b.zmin + 0.2 * H:
         loops = b.loops_at(z, points=True)
         if loops:
@@ -725,6 +725,10 @@ def _arm_hanging(b, side, sign, cx, c, neck_base_z, want_fingers):
                 # traced, every other curve at these heights is body (see detect()).
                 arm_pts.append(near[2])
                 levels.append((round(z, 9), next(i for i, lp in enumerate(loops) if lp is near)))
+                # The torso's own curve, above the crotch and clearly bigger than the arm, is body
+                # for sure (a hand clasped at the middle is neither).
+                if torso is not near and z > crotch_z + 0.02 * H and torso[1] > 1.8 * near[1]:
+                    torso_pts.append(torso[2])
             else:
                 out_loops = [lp for lp in loops if lp is not torso and (lp[0][0] - cx) * sign > 0.6 * half
                              and lp[1] < 0.8 * half]
@@ -737,6 +741,8 @@ def _arm_hanging(b, side, sign, cx, c, neck_base_z, want_fingers):
         return None
     if arm_pts:
         b.regions[f"arm.{side}"] = np.concatenate(arm_pts)
+        if torso_pts:
+            b.regions[f"body.{side}"] = np.concatenate(torso_pts)
         b.arm_levels[side] = dict(levels)
         b.arm_tracks[side] = (np.array([t[1] for t in track]), np.array([t[2] for t in track]))
     zs = np.array([t[0] for t in track])

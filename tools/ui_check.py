@@ -58,11 +58,13 @@ def step():
     try:
         if s == 0:
             bpy.ops.extensions.package_install_files(filepath=ZIP, repo="user_default", enable_on_install=True)
-            # Scripts cannot pick a sidebar tab, so show the panel under the tab that is open.
-            panel = bpy.types.VIEW3D_PT_rigifier
-            bpy.utils.unregister_class(panel)
-            panel.bl_category = "Item"  # the default layout opens the sidebar on Item
-            bpy.utils.register_class(panel)
+            # Scripts cannot pick a sidebar tab, so show the panels under the tab that is open.
+            panels = (bpy.types.VIEW3D_PT_rigifier, bpy.types.VIEW3D_PT_rigifier_picker)
+            for panel in reversed(panels):  # the child panel goes first, and comes back last
+                bpy.utils.unregister_class(panel)
+            for panel in panels:
+                panel.bl_category = "Item"  # the default layout opens the sidebar on Item
+                bpy.utils.register_class(panel)
             space = area.spaces.active
             space.show_region_ui = True
             space.shading.type = "SOLID"

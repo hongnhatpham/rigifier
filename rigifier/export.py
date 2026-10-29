@@ -109,8 +109,10 @@ def export(context, rig, engine, filepath, animations=True):
     actions = rig_actions(rig) if animations else []
     shape_keys = any(m.data.shape_keys for m in meshes)
     tracks = _clip_tracks(rig, actions)
-    folded = _fold_twist(rig, meshes) if engine in ("UNITY", "GODOT") else None
+    folded = None
     try:
+        if engine in ("UNITY", "GODOT"):
+            folded = _fold_twist(rig, meshes)
         with _Renamed(rig, engine):
             if engine in ("UNITY", "UNREAL"):
                 bpy.ops.export_scene.fbx(
@@ -189,7 +191,7 @@ def _fold_twist(rig, meshes):
             t, f = _group(m, tw), _group(m, fa)
             if not t:
                 continue
-            saved[(m.name, s)] = (t, f)
+            saved[(m.name, s)] = (t, f, m.vertex_groups[tw].lock_weight)
             vg = m.vertex_groups.get(fa) or m.vertex_groups.new(name=fa)
             for i, w in t.items():
                 vg.add([i], f.get(i, 0.0) + w, "REPLACE")
@@ -204,7 +206,7 @@ def _unfold_twist(rig, meshes, saved):
         if f"forearm_twist.{s}" in rig.data.bones:
             rig.data.bones[f"forearm_twist.{s}"].use_deform = True
     by_name = {m.name: m for m in meshes}
-    for (mname, s), (t, f) in saved.items():
+    for (mname, s), (t, f, locked) in saved.items():
         m = by_name[mname]
         fa = m.vertex_groups[f"forearm.{s}"]
         for i in t:
@@ -213,6 +215,7 @@ def _unfold_twist(rig, meshes, saved):
             else:
                 fa.remove([i])
         tw = m.vertex_groups.new(name=f"forearm_twist.{s}")
+        tw.lock_weight = locked
         for i, w in t.items():
             tw.add([i], w, "REPLACE")
 
@@ -257,7 +260,11 @@ def rig_actions(rig):
         if act in mine or act in others or act.name == motion.ACTION:
             continue
         if slotted:
-            if _made_for(act, rig):
+            claimed = any(_made_for(act, ob) for ob in bpy.data.objects if ob.type == "ARMATURE" and ob != rig)
+            fits = any(p.startswith('pose.bones["') and p.split('"')[1] in names for p in _paths(act))
+            # Keyed on this rig, or a clip that fits it and no other armature claims (keyed before
+            # a rename, or an imported clip stashed on no track).
+            if _made_for(act, rig) or (fits and not claimed):
                 mine.add(act)
         elif any(p.startswith('pose.bones["') and p.split('"')[1] in names for p in _paths(act)):
             mine.add(act)  # Blender before slotted actions: bone names are all there is to go on

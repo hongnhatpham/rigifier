@@ -9,6 +9,7 @@
     python tools/dev.py parts               add a tail to a human and ears to the goblin by 3D cursor; render
     python tools/dev.py export [NAME ...]   export rigged fixtures for every engine and re-import them
     python tools/dev.py ui [NAME]           real Blender UI with a throwaway profile: install, rig, screenshot
+    python tools/dev.py picker [NAME]       real UI: click the floating picker with simulated mouse events
     python tools/dev.py build               package the extension zip into dist/
     python tools/dev.py list                list fixtures
 
@@ -60,7 +61,8 @@ def names(given):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["fixtures", "variants", "rig", "parts", "workflow", "yardstick", "joints", "export", "build", "ui", "list"])
+    ap.add_argument("command", choices=["fixtures", "variants", "rig", "parts", "workflow", "yardstick", "joints", "export", "build", "ui",
+                                            "picker", "list"])
     ap.add_argument("names", nargs="*")
     ap.add_argument("--no-render", action="store_true")
     ap.add_argument("--kinds", default="", help="variants to make, comma separated (default: all)")
@@ -137,6 +139,25 @@ def main():
         print(chr(10).join(ln for ln in p.stdout.splitlines() if "[ui]" in ln or "Error" in ln or "Trace" in ln))
         print("screenshots:", sorted(f for f in os.listdir(out) if f.endswith(".png")))
         sys.exit(p.returncode)
+    elif a.command == "picker":
+        # Real UI with simulated mouse clicks on the floating picker.
+        import shutil
+        n = (a.names or ["male_realistic"])[0]
+        out = os.path.join(OUT, "picker")
+        shutil.rmtree(out, ignore_errors=True)
+        os.makedirs(out)
+        blend = os.path.join(out, n + ".blend")
+        shutil.copy(os.path.join(FIXTURES, n + ".blend"), blend)
+        zips = sorted(glob.glob(os.path.join(REPO, "dist", "*.zip")))
+        env = dict(os.environ, BLENDER_USER_RESOURCES=os.path.join(out, "profile"))
+        p = subprocess.run([BLENDER, "--factory-startup", "--disable-autoexec", "--enable-event-simulate",
+                            "--python", os.path.join(REPO, "tools", "picker_check.py"), "--", zips[-1], out, blend],
+                           env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=300)
+        print(chr(10).join(ln for ln in (p.stdout + p.stderr).splitlines() if "[picker]" in ln or "Error" in ln
+                           or "Trace" in ln or "File " in ln))
+        print("screenshots:", sorted(f for f in os.listdir(out) if f.endswith(".png")))
+        sys.exit(0 if "ALL OK" in p.stdout and "Traceback" not in p.stdout + p.stderr else 1)
     elif a.command == "build":
         os.makedirs(os.path.join(REPO, "dist"), exist_ok=True)
         p = subprocess.run([BLENDER, "--factory-startup", "--command", "extension", "build",
