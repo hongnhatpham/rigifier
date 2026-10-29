@@ -158,17 +158,24 @@ def _pole_angle(base, ik, pole):
     return _signed_angle(x_axis, axis, base.tail_local - base.head_local)
 
 
+def ours(bone):
+    """Bones Rigifier builds (deform roles and generated controls), as opposed to the user's."""
+    return ROLE in bone or GEN in bone or (not bone.use_deform and bone.name.startswith(("c_", "mch_")))
+
+
 def strip_constraints(rig):
-    """Drop every bone constraint before bones are deleted, so none points at a missing bone."""
+    """Drop our bones' constraints before bones are deleted, so none points at a missing bone.
+    The user's own bones keep theirs: a rebuilt bone keeps its name, so their targets resolve again."""
     if rig.pose is None:  # a brand-new rig has no pose yet
         return
     for p in rig.pose.bones:
-        for c in list(p.constraints):
-            p.constraints.remove(c)
+        if ours(rig.data.bones[p.name]):
+            for c in list(p.constraints):
+                p.constraints.remove(c)
 
 
 def _generated(b):
-    """Bones Rigifier made (tagged, or named like it for rigs from before the tag)."""
+    """Controls Rigifier made (tagged, or named like it for rigs from before the tag)."""
     return GEN in b or (not b.use_deform and b.name.startswith(("c_", "mch_")))
 
 
@@ -369,6 +376,8 @@ def _setup_pose(rig, shapes, radii, height):
     # A rebuilt bone keeps the pose data of the old bone with its name, constraints included:
     # start every bone clean.
     for p in pb:
+        if not ours(bones[p.name]):
+            continue  # the user's bones keep their constraints and pose
         for c in list(p.constraints):
             p.constraints.remove(c)
         p.matrix_basis.identity()
@@ -440,6 +449,12 @@ def _setup_pose(rig, shapes, radii, height):
         put(f"c_toe.{s}", "Leg IK")
         arm.collections["Leg FK"].assign(bones[f"c_toe.{s}"])
 
+        twist = f"forearm_twist.{s}"
+        if twist in pb:  # take the hand's turn about the forearm, nothing else
+            c = copy(twist, f"hand.{s}", "COPY_ROTATION")
+            c.owner_space = c.target_space = "LOCAL"
+            d = pb[twist].constraints.new("DAMPED_TRACK")
+            d.target, d.subtarget, d.track_axis = rig, f"hand.{s}", "TRACK_Y"
         if f"c_eye.{s}" in pb:
             copy(f"eye.{s}", f"c_eye.{s}")
             look(f"c_eye.{s}", "ring", bones[f"eye.{s}"].length * 1.1)

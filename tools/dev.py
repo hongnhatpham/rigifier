@@ -3,6 +3,7 @@
     python tools/dev.py fixtures            build test characters from the downloaded bundles
     python tools/dev.py variants [NAME ...] T-pose, tiny and backwards copies of rigged fixtures
     python tools/dev.py rig [NAME ...] [--method voxel]  rig fixtures (voxel results go to out/NAME_voxel) -> out/NAME/{rigged.blend, joints.png, poses.png, report.json}
+    python tools/dev.py workflow [NAME]     floor, re-rig, moved rig, user bones, locked weights, two characters
     python tools/dev.py parts               add a tail to a human and ears to the goblin by 3D cursor; render
     python tools/dev.py export [NAME ...]   export rigged fixtures for every engine and re-import them
     python tools/dev.py ui [NAME]           real Blender UI with a throwaway profile: install, rig, screenshot
@@ -57,7 +58,7 @@ def names(given):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["fixtures", "variants", "rig", "parts", "export", "build", "ui", "list"])
+    ap.add_argument("command", choices=["fixtures", "variants", "rig", "parts", "workflow", "export", "build", "ui", "list"])
     ap.add_argument("names", nargs="*")
     ap.add_argument("--no-render", action="store_true")
     ap.add_argument("--no-fingers", action="store_true")
@@ -75,6 +76,11 @@ def main():
         for n in names(a.names or ["male_realistic", "male_stylized"]):
             bad |= blender("variants", {"rigged": os.path.join(OUT, n, "rigged.blend"), "name": n, "out": FIXTURES})
         sys.exit(bad)
+    elif a.command == "workflow":
+        out = os.path.join(OUT, "workflow")
+        os.makedirs(out, exist_ok=True)
+        n = (a.names or ["male_stylized"])[0]
+        sys.exit(blender("workflow", {"fixture": os.path.join(FIXTURES, n + ".blend"), "out": out}))
     elif a.command == "parts":
         out = os.path.join(OUT, "parts")
         os.makedirs(out, exist_ok=True)

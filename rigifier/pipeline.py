@@ -7,6 +7,7 @@ import time
 from contextlib import contextmanager
 
 import bpy
+import numpy as np
 from mathutils import Matrix, Vector
 
 from . import controls, detect, parts, skeleton, skin
@@ -34,11 +35,24 @@ def skinned_meshes(rig):
 
 
 def character_meshes(context):
-    """Selected meshes, or every visible mesh when nothing is selected."""
+    """What to rig: with a rig active, its own meshes (plus any extra selected mesh); otherwise
+    the selected meshes, or every visible mesh that is not a floor or another rig's."""
     sel = [o for o in context.selected_objects if o.type == "MESH"]
+    rig = rig_of(context.active_object)
+    if rig is not None and all(rig_of(o) in (rig, None) for o in sel):
+        own = skinned_meshes(rig)
+        return own + [o for o in sel if o not in own]
     if sel:
         return sel
-    return [o for o in context.visible_objects if o.type == "MESH" and not o.name.startswith("WGT-")]
+    out = []
+    for o in context.visible_objects:
+        if o.type != "MESH" or o.name.startswith("WGT-") or rig_of(o) is not None:
+            continue
+        d = sorted(o.dimensions)
+        if d[2] > 0 and d[0] < 0.01 * d[2] and len(o.data.vertices) < 100:
+            continue  # a ground plane or a card, not a character
+        out.append(o)
+    return out
 
 
 @contextmanager
@@ -63,29 +77,33 @@ def rig_character(context, objects, fingers=True, max_influences=4):
     if context.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
     old = {rig_of(o) for o in objects} - {None}
+    # Re-rigging rebuilds the same rig object, so its animation and anything users added stay.
+    reuse = next(iter(old)) if len(old) == 1 else None
+    # Joints are found in the rig's own space: a rig the user has moved still lines up.
+    to_rig = np.array(reuse.matrix_world.inverted()) if reuse is not None else np.eye(4)
+
     def find():
         with armatures_off(objects):
             dg = context.evaluated_depsgraph_get()
             dg.update()
-            V, T = detect.gather(objects, dg)
-            return V, T, *detect.detect(V, T, fingers=fingers)
+            Vw, T = detect.gather(objects, dg)
+            Vr = Vw @ to_rig[:3, :3].T + to_rig[:3, 3]
+            return Vw, Vr, T, *detect.detect(Vr, T, fingers=fingers)
 
-    V, T, joints, info = find()
-    # Re-rigging rebuilds the same rig object, so its animation and anything users added stay.
-    reuse = next(iter(old)) if len(old) == 1 else None
+    Vw, V, T, joints, info = find()
     for r in old - {reuse}:
         _remove_rig(r, objects)
     turned = False
     if info["facing_back"]:
         # Engines expect the character to face -Y; turn it around its own centre and look again.
-        c = (V.min(0) + V.max(0)) / 2
+        c = (Vw.min(0) + Vw.max(0)) / 2
         turn = (Matrix.Translation((c[0], c[1], 0)) @ Matrix.Rotation(math.pi, 4, "Z")
                 @ Matrix.Translation((-c[0], -c[1], 0)))
         for o in objects:
             if o.parent not in objects:
                 o.matrix_world = turn @ o.matrix_world
         context.view_layer.update()
-        V, T, joints, info = find()
+        Vw, V, T, joints, info = find()
         turned = True
 
     if reuse is not None:
@@ -116,7 +134,7 @@ def rig_character(context, objects, fingers=True, max_influences=4):
     skeleton.build_deform(arm, joints, info["height"])
     parts.build_deform(arm, parts.load(rig), info["height"])
     bpy.ops.object.mode_set(mode="OBJECT")
-    controls.build(context, rig, V)
+    controls.build(context, rig, Vw)
     if user_parents:
         bpy.ops.object.mode_set(mode="EDIT")
         for name, parent in user_parents.items():
@@ -137,7 +155,7 @@ def rig_character(context, objects, fingers=True, max_influences=4):
     if turned:
         summary.append("! Turned to face front (-Y)")
     summary += ["! " + w for w in info["warnings"] if not (turned and "+Y" in w)]
-    c = (V.min(0) + V.max(0)) / 2
+    c = (Vw.min(0) + Vw.max(0)) / 2
     if abs(c[0]) > 0.05 * info["height"] or abs(c[1]) > 0.05 * info["height"]:
         summary.append("! Off the world origin")
     for line in lines:
@@ -236,7 +254,7 @@ def _mesh_points(context, meshes):
         return detect.gather(meshes, dg)
 
 
-def rebuild_parts(context, rig, max_influences=4):
+def rebuild_parts(context, rig, max_influences=4, only_near=None):
     """Recreate every part's bones from the plan, then the controls and the skin."""
     if context.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
@@ -252,17 +270,21 @@ def rebuild_parts(context, rig, max_influences=4):
     meshes = skinned_meshes(rig)
     V, _ = _mesh_points(context, meshes)
     controls.build(context, rig, V)
-    return skin.skin(context, rig, meshes, max_influences=max_influences)
+    return skin.skin(context, rig, meshes, max_influences=max_influences, only_near=only_near)
 
 
 def add_part(context, rig, tip, name="", max_influences=4):
     """Trace a part from a point near its tip (the 3D cursor), add it (and its mirror twin)."""
     meshes = skinned_meshes(rig)
     V, T = _mesh_points(context, meshes)
-    cx = float(rig.data.bones["pelvis"].head_local.x) if "pelvis" in rig.data.bones else 0.0
+    mw = rig.matrix_world
+    cx = float((mw @ rig.data.bones["pelvis"].head_local).x) if "pelvis" in rig.data.bones else 0.0
     new = parts.make_part(V, T, tip, float(rig["rf_height"]), rig, cx, name)
     if not new:
         return None
+    inv = mw.inverted()  # the plan keeps joints in the rig's own space, like its bones
+    for p in new:
+        p["joints"] = [list(inv @ Vector(j)) for j in p["joints"]]
     plan = parts.load(rig)
     taken = {p["name"] for p in plan}
     base = new[0]["name"]
@@ -272,7 +294,7 @@ def add_part(context, rig, tip, name="", max_influences=4):
             p["name"] = f"{base}{k}"
         k += 1
     parts.save(rig, plan + new)
-    lines = rebuild_parts(context, rig, max_influences)
+    lines = rebuild_parts(context, rig, max_influences, {b for p in new for b in parts.bone_names(p)})
     sides = " and ".join(p["side"] for p in new if p["side"])
     return [f"Added {new[0]['name']}" + (f" ({sides})" if sides else "")
             + f", {len(new[0]['joints']) - 1} joints"] + lines

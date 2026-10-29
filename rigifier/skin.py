@@ -207,8 +207,8 @@ def heat(context, rig, V, T, names, height):
     keep_mw = rig.matrix_world.copy()
     keep_pose = rig.data.pose_position
     try:
-        for b in rig.data.bones:
-            b.use_deform = b.name in names
+        for b in rig.data.bones:  # twist helpers get their share from the ramp, not from heat
+            b.use_deform = b.name in names and "_twist" not in b.name
         rig.data.pose_position = "REST"
         # Bone heat loses precision on small models; solve as if the character were ~15 m tall.
         up = Matrix.Scale(15.0 / max(height, 1e-6), 4)
@@ -348,9 +348,13 @@ def _inside(bvh, tri_piece, p, dirs):
 # --- main --------------------------------------------------------------------------------------
 
 
-def skin(context, rig, objects, max_influences=4):
-    """Weight `objects` to `rig`'s deform bones and hook them up with an Armature modifier."""
+def skin(context, rig, objects, max_influences=4, only_near=None):
+    """Weight `objects` to `rig`'s deform bones and hook them up with an Armature modifier.
+
+    only_near: bone names (a new part). Vertices those bones do not reach keep their old weights,
+    so adding a tail does not undo hand-painted fixes elsewhere."""
     rep = SkinReport()
+    rig["rf_max_weights"] = int(max_influences)
     height = float(rig.get("rf_height", 1.8))
     names = [b.name for b in rig.data.bones if b.use_deform and b.get(ROLE) != "root"]
     dg = context.evaluated_depsgraph_get()
@@ -407,7 +411,7 @@ def skin(context, rig, objects, max_influences=4):
         segs = []
         for n in names:  # eyes stay out: as rigid pieces they get their bone below
             b = rig.data.bones[n]
-            segs.append((None, None) if n.startswith("eye.") else
+            segs.append((None, None) if n.startswith("eye.") or "_twist" in n else
                         (np.array(mw @ b.head_local), np.array(mw @ b.tail_local)))
         Wb = smooth(voxel_skin.bone_weights(Vb, Tb_local, Vb, segs, height), Tb_local, SMOOTH)
         rep.add("weights from distance through the body")
@@ -458,6 +462,8 @@ def skin(context, rig, objects, max_influences=4):
                 rigid += 1
         rep.add(f"{len(np.unique(piece[others]))} loose piece(s) follow the body, {rigid} of them rigidly")
 
+    _twist_ramp(W, Vw, rig, names)
+
     # 5. Clean, and give any vertex left without weights its nearest bone.
     W = clean(W, max_influences)
     empty = W.sum(1) == 0
@@ -473,21 +479,73 @@ def skin(context, rig, objects, max_influences=4):
             Wo = W[inv[off:off + count]]
         else:
             Wo = clean(transfer(Vw, Tw[tri_obj == i], W, _original_verts(ob)), max_influences)
-        _write(ob, Wo, names)
+        keep = None
+        if only_near:
+            cols = [j for j, nm in enumerate(names) if nm in only_near]
+            keep = Wo[:, cols].sum(1) <= 0 if cols else None
+        _write(ob, Wo, names, keep)
         _hook(ob, rig)
     return rep.done()
 
 
-def _write(ob, W, names):
+def _twist_ramp(W, P, rig, names):
+    """Share each forearm's weight with its twist helper, rising from elbow to wrist, so a turned
+    wrist turns the forearm gradually."""
+    col = {n: j for j, n in enumerate(names)}
+    mw = rig.matrix_world
+    for s in ("L", "R"):
+        f, t = col.get(f"forearm.{s}"), col.get(f"forearm_twist.{s}")
+        if f is None or t is None:
+            continue
+        b = rig.data.bones[f"forearm.{s}"]
+        e, w = np.array(mw @ b.head_local), np.array(mw @ b.tail_local)
+        d = w - e
+        x = np.clip(((P - e) @ d) / max(d @ d, 1e-12), 0, 1)
+        r = np.clip((x - 0.15) / 0.8, 0, 1)
+        r = r * r * (3 - 2 * r)
+        total = W[:, f] + W[:, t]
+        W[:, t] = total * r
+        W[:, f] = total * (1 - r)
+
+
+def _read(ob, names):
+    """Current weights of `names` on ob, as a vertices x bones matrix."""
+    col = {n: j for j, n in enumerate(names)}
+    gi = {g.index: col[g.name] for g in ob.vertex_groups if g.name in col}
+    W = np.zeros((len(ob.data.vertices), len(names)))
+    for v in ob.data.vertices:
+        for g in v.groups:
+            j = gi.get(g.group)
+            if j is not None:
+                W[v.index, j] = g.weight
+    return W
+
+
+def _write(ob, W, names, keep_rows=None):
+    """Replace ob's weights for `names` with W. Locked vertex groups keep their weights (the rest
+    of each vertex shares what is left), and rows in keep_rows keep all their old weights."""
+    old = _read(ob, names)
+    locked = {vg.name for vg in ob.vertex_groups if vg.name in names and vg.lock_weight}
+    W = W.copy()
+    if locked:
+        lk = np.array([n in locked for n in names])
+        free = np.clip(1.0 - old[:, lk].sum(1, keepdims=True), 0.0, 1.0)
+        rest = W[:, ~lk]
+        tot = rest.sum(1, keepdims=True)
+        W[:, ~lk] = np.divide(rest, tot, out=np.zeros_like(rest), where=tot > 0) * free
+        W[:, lk] = old[:, lk]
+    if keep_rows is not None:
+        W[keep_rows] = old[keep_rows]
     for vg in list(ob.vertex_groups):
         if vg.name in names:
             ob.vertex_groups.remove(vg)
     q = np.round(W * 1000).astype(np.int32)
     for j, n in enumerate(names):
         idx = np.flatnonzero(q[:, j])
-        if len(idx) == 0:
+        if len(idx) == 0 and n not in locked:
             continue
         vg = ob.vertex_groups.new(name=n)
+        vg.lock_weight = n in locked
         vals = q[idx, j]
         for u in np.unique(vals):
             vg.add(idx[vals == u].tolist(), float(u) / 1000.0, "REPLACE")
@@ -502,9 +560,11 @@ def _hook(ob, rig):
     mod.show_viewport = True
     mod.use_deform_preserve_volume = False  # engines skin linearly; match them
     mod.use_vertex_groups = True
+    others = [m for m in ob.modifiers if m != mod]
+    first_sub = next((i for i, m in enumerate(others) if m.type == "SUBSURF"), len(others))
     want = 0
-    for i, m in enumerate(ob.modifiers):
-        if m.type in {"MIRROR", "MULTIRES"} and m != mod:
+    for i, m in enumerate(others[:first_sub]):  # after mirror/multires, never after subdivision
+        if m.type in {"MIRROR", "MULTIRES"}:
             want = i + 1
     cur = list(ob.modifiers).index(mod)
     if cur != want:

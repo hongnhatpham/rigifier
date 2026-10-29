@@ -45,7 +45,9 @@ def _pose(rig, kind):
             swing = _local(rig, f"upperarm.{s}", (0, 0, 1), -sign * math.radians(75))
             out[f"c_upperarm_fk.{s}"] = ("rot", swing @ lift)
             out[f"c_forearm_fk.{s}"] = ("rot", Quaternion((1, 0, 0), -math.radians(95)))
-            out[f"c_hand_fk.{s}"] = ("rot", Quaternion((1, 0, 0), math.radians(30)))
+            # Flex the wrist and turn it 80 degrees, the turn that pinches a forearm without twist bones.
+            out[f"c_hand_fk.{s}"] = ("rot", Quaternion((0, 1, 0), sign * math.radians(80))
+                                     @ Quaternion((1, 0, 0), math.radians(30)))
             for f in FINGER_BONES:
                 for i in (1, 2, 3):
                     n = f"c_{f}_0{i}.{s}"
@@ -71,9 +73,26 @@ def _pose(rig, kind):
     return out
 
 
+# What the test motion changes, kept per rig so Stop can put it back (not saved in the file).
+_saved: dict = {}
+
+
 def start(context, rig):
     """Key the test motion into its own action and play it from the first frame."""
     ad = rig.animation_data or rig.animation_data_create()
+    scene = context.scene
+    if rig.name not in _saved:
+        _saved[rig.name] = {
+            "range": (scene.frame_start, scene.frame_end, scene.frame_current),
+            "pose": {p.name: p.matrix_basis.copy() for p in rig.pose.bones},
+            "ik": {n: rig.pose.bones[n]["ik"] for n in ("c_hand_ik.L", "c_hand_ik.R", "c_foot_ik.L", "c_foot_ik.R")
+                   if n in rig.pose.bones},
+        }
+    for n, v in (("c_hand_ik", 0.0), ("c_foot_ik", 1.0)):  # its keys drive FK arms and IK legs
+        for s in ("L", "R"):
+            if f"{n}.{s}" in rig.pose.bones:
+                rig.pose.bones[f"{n}.{s}"]["ik"] = v
+    rig.update_tag()
     if ad.action and ad.action.name != ACTION:
         rig["rf_prev_action"] = ad.action.name
         ad.action.use_fake_user = True
@@ -124,6 +143,18 @@ def stop(context, rig):
     if "rf_prev_action" in rig:
         del rig["rf_prev_action"]
     _clear_pose(rig)
+    saved = _saved.pop(rig.name, None)
+    if saved:
+        scene = context.scene
+        scene.frame_start, scene.frame_end, frame = saved["range"]
+        scene.frame_set(frame)
+        for n, m in saved["pose"].items():
+            if n in rig.pose.bones:
+                rig.pose.bones[n].matrix_basis = m
+        for n, v in saved["ik"].items():
+            if n in rig.pose.bones:
+                rig.pose.bones[n]["ik"] = v
+        rig.update_tag()
     context.view_layer.update()
 
 

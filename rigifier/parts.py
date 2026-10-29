@@ -120,7 +120,12 @@ def make_part(V, T, tip, height, rig, centre_x, name=""):
         mirrored = np.array([2 * centre_x - tip[0], tip[1], tip[2]])
         bvh = BVHTree.FromPolygons(V.tolist(), T.tolist(), all_triangles=True)
         hit = bvh.find_nearest(Vector(mirrored))
+        twin_len = 0.0
         if hit[0] is not None and (Vector(mirrored) - hit[0]).length < 0.03 * height:
+            # Any surface sits near the mirrored tip; only a part of about the same length is a twin.
+            tp, _ = trace(V, T, mirrored, height, segs)
+            twin_len = sum(np.linalg.norm(tp[i + 1] - tp[i]) for i in range(len(tp) - 1))
+        if abs(twin_len - length) < 0.35 * length:
             twin = dict(part)
             twin["side"] = "R" if part["side"] == "L" else "L"
             twin["joints"] = [[2 * centre_x - j[0], j[1], j[2]] for j in part["joints"]]

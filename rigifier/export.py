@@ -47,13 +47,15 @@ class _Renamed:
                 new = engine_name(role, self.engine)
                 if new != b.name:
                     plan.append((b, b.name, new))
+        # Check every target name before touching anything, so a clash never leaves a half-renamed rig.
+        moving = {b.name for b, _, _ in plan}
+        for _, _, new in plan:
+            if new in rig.data.bones and new not in moving:
+                raise RuntimeError(f"Bone '{new}' already exists; rename it before exporting.")
         # Two passes through unique temporary names, so swaps never collide.
         for i, (b, _, _) in enumerate(plan):
             b.name = f"__rf_tmp_{i}"
         for b, old, new in plan:
-            clash = rig.data.bones.get(new)
-            if clash is not None:
-                raise RuntimeError(f"Bone '{new}' already exists; rename it before exporting.")
             b.name = new
             self.bones.append((b, old))
         if self.engine == "UNREAL":
@@ -88,14 +90,18 @@ def export(context, rig, engine, filepath, animations=True):
     if was_testing:
         motion.stop(context, rig)
     frame = context.scene.frame_current
-    for o in context.selected_objects:
+    hidden = {o: o.hide_get() for o in [rig, *meshes]}
+    selected = [o for o in context.selected_objects]
+    active = context.view_layer.objects.active
+    for o in selected:
         o.select_set(False)
     for o in [rig, *meshes]:
         o.hide_set(False)
         o.select_set(True)
     context.view_layer.objects.active = rig
-    actions = _actions(rig)
+    actions = rig_actions(rig) if animations else []
     shape_keys = any(m.data.shape_keys for m in meshes)
+    tracks = _clip_tracks(rig, actions)
     try:
         with _Renamed(rig, engine):
             if engine in ("UNITY", "UNREAL"):
@@ -114,10 +120,10 @@ def export(context, rig, engine, filepath, animations=True):
                     primary_bone_axis="Y",
                     secondary_bone_axis="X",
                     armature_nodetype="NULL",
-                    bake_anim=animations and bool(actions),
+                    bake_anim=bool(actions),
                     bake_anim_use_all_bones=True,
-                    bake_anim_use_nla_strips=False,
-                    bake_anim_use_all_actions=True,
+                    bake_anim_use_nla_strips=True,  # one clip per strip: only this rig's clips
+                    bake_anim_use_all_actions=False,
                     bake_anim_force_startend_keying=True,
                     bake_anim_simplify_factor=0.0,
                     path_mode="COPY",
@@ -132,14 +138,21 @@ def export(context, rig, engine, filepath, animations=True):
                     export_yup=True,
                     export_skins=True,
                     export_def_bones=True,
-                    export_influence_nb=4,
-                    export_animations=animations and bool(actions),
-                    export_animation_mode="ACTIONS",
+                    export_influence_nb=int(rig.get("rf_max_weights", 4)),
+                    export_animations=bool(actions),
+                    export_animation_mode="NLA_TRACKS",
                     export_force_sampling=True,
                     export_rest_position_armature=True,
                 )
     finally:
+        _remove_tracks(rig, tracks)
         context.scene.frame_set(frame)
+        for o, h in hidden.items():
+            o.hide_set(h)
+            o.select_set(False)
+        for o in selected:
+            o.select_set(True)
+        context.view_layer.objects.active = active
     n_bones = sum(1 for b in rig.data.bones if b.use_deform)
     clips = len(actions) if animations else 0
     lines = [f"Exported to {filepath}", f"{os.path.basename(filepath)}: {n_bones} bones, {clips} clip(s)"]
@@ -147,24 +160,70 @@ def export(context, rig, engine, filepath, animations=True):
     return lines
 
 
-def _actions(rig):
-    """Actions that animate this rig's bones (excluding the test motion)."""
+def _paths(act):
+    try:
+        return [fc.data_path for layer in act.layers for strip in layer.strips
+                for bag in strip.channelbags for fc in bag.fcurves]
+    except AttributeError:  # Blender before slotted actions
+        return [fc.data_path for fc in getattr(act, "fcurves", [])]
+
+
+def _used_by(ob):
+    ad = ob.animation_data
+    if not ad:
+        return set()
+    acts = {ad.action} if ad.action else set()
+    acts |= {st.action for tr in ad.nla_tracks for st in tr.strips if st.action}
+    return acts
+
+
+def rig_actions(rig):
+    """This rig's clips: the ones it plays or has on its NLA, plus clips nobody else plays that fit
+    its bones. Another character's clips stay out even when its bone names match."""
+    mine = _used_by(rig)
+    others = set()
+    for ob in bpy.data.objects:
+        if ob.type == "ARMATURE" and ob != rig:
+            others |= _used_by(ob)
     names = {b.name for b in rig.data.bones}
-    out = []
     for act in bpy.data.actions:
-        if act.name == motion.ACTION:
+        if act in mine or act in others or act.name == motion.ACTION:
             continue
-        paths = []
-        try:
-            for layer in act.layers:
-                for strip in layer.strips:
-                    for bag in strip.channelbags:
-                        paths += [fc.data_path for fc in bag.fcurves]
-        except AttributeError:  # Blender before slotted actions
-            paths = [fc.data_path for fc in getattr(act, "fcurves", [])]
-        if any(p.startswith('pose.bones["') and p.split('"')[1] in names for p in paths):
-            out.append(act)
-    return out
+        if any(p.startswith('pose.bones["') and p.split('"')[1] in names for p in _paths(act)):
+            mine.add(act)
+    return sorted((a for a in mine if a.name != motion.ACTION), key=lambda a: a.name)
+
+
+def _clip_tracks(rig, actions):
+    """Temporary NLA tracks, one per clip the rig does not already have on its NLA."""
+    ad = rig.animation_data or rig.animation_data_create()
+    on_nla = {st.action for tr in ad.nla_tracks for st in tr.strips}
+    made = []
+    for act in actions:
+        if act in on_nla:
+            continue
+        tr = ad.nla_tracks.new()
+        tr.name = act.name
+        st = tr.strips.new(act.name, int(act.frame_range[0]), act)
+        if hasattr(st, "action_slot") and st.action_slot is None and len(act.slots):
+            st.action_slot = act.slots[0]
+        made.append(tr)
+    rig["rf_export_action"] = ad.action.name if ad.action else ""
+    ad.action = None  # the active action would play on top of every strip
+    return made
+
+
+def _remove_tracks(rig, tracks):
+    ad = rig.animation_data
+    for tr in tracks:
+        ad.nla_tracks.remove(tr)
+    prev = rig.get("rf_export_action")
+    if prev and prev in bpy.data.actions:
+        ad.action = bpy.data.actions[prev]
+        if hasattr(ad, "action_slot") and ad.action_slot is None and len(ad.action.slots):
+            ad.action_slot = ad.action.slots[0]
+    if "rf_export_action" in rig:
+        del rig["rf_export_action"]
 
 
 TIPS = {

@@ -27,6 +27,7 @@ _SIDED = {
     "clavicle": ("clavicle_{s}", "{S}Shoulder", "{S}Shoulder"),
     "upperarm": ("upperarm_{s}", "{S}UpperArm", "{S}UpperArm"),
     "forearm": ("lowerarm_{s}", "{S}LowerArm", "{S}LowerArm"),
+    "forearm_twist": ("lowerarm_twist_01_{s}", "{S}LowerArmTwist", "{S}LowerArmTwist"),
     "hand": ("hand_{s}", "{S}Hand", "{S}Hand"),
     "thigh": ("thigh_{s}", "{S}UpperLeg", "{S}UpperLeg"),
     "shin": ("calf_{s}", "{S}LowerLeg", "{S}LowerLeg"),
@@ -76,6 +77,9 @@ def bone_table(joints):
             (f"upperarm.{s}", f"clavicle.{s}", f"shoulder.{s}", f"elbow.{s}", True, "back"),
             (f"forearm.{s}", f"upperarm.{s}", f"elbow.{s}", f"wrist.{s}", True, "back"),
             (f"hand.{s}", f"forearm.{s}", f"wrist.{s}", f"hand_end.{s}", True, "palm"),
+            # Twist helper over the wrist half of the forearm: it turns with the hand, and the
+            # forearm's skin ramps onto it, so a turned wrist twists the forearm instead of pinching.
+            (f"forearm_twist.{s}", f"forearm.{s}", f"forearm_mid.{s}", f"wrist.{s}", False, "back"),
             (f"thigh.{s}", "pelvis", f"hip.{s}", f"knee.{s}", False, "front"),
             (f"shin.{s}", f"thigh.{s}", f"knee.{s}", f"ankle.{s}", True, "front"),
             (f"foot.{s}", f"shin.{s}", f"ankle.{s}", f"ball.{s}", True, "up"),
@@ -106,6 +110,10 @@ def _roll_target(kind, role, joints):
 
 def build_deform(arm, joints, height):
     """Create the deform bones in edit mode on armature data `arm` from detected joints."""
+    joints = dict(joints)
+    for s in ("L", "R"):
+        if f"elbow.{s}" in joints:
+            joints[f"forearm_mid.{s}"] = 0.5 * (Vector(joints[f"elbow.{s}"]) + Vector(joints[f"wrist.{s}"]))
     eb = arm.edit_bones
     made = {}
     for role, parent, head, tail, connect, roll in bone_table(joints):

@@ -10,9 +10,21 @@ Order: humanoid quality first, because students rig humanoids first; then one cu
 - FK/IK switching that snaps (the hand or foot moves under 0.1 mm), space switching that keeps the control in place, foot roll and bank with planted pivots, hinge locks. The rig works without the add-on.
 - Add Part at the 3D cursor: tails, ears, horns and other chains traced from the mesh, mirror twins found, a Curl slider, kept in the rig's plan, and exported to all three engines with pose error near zero.
 
+## Done in 0.3
+
+From the council's 0.2 review (Claude Opus 5/10, GPT 6.0 Sol 6.5/10), each guarded by `tools/dev.py workflow`:
+
+- Re-rig with the rig selected rigs only its own meshes; a fresh rig skips floors and other rigs' meshes.
+- Joints are found in the rig's own space, so a moved rig rebuilds in place.
+- Rebuilds keep the user's bone constraints and locked weight groups; Add Part re-weights only where the part reaches.
+- Export takes only this rig's clips (through temporary NLA tracks), checks engine names before renaming, restores hidden and selected state, and keeps the rig's weight limit for GLB.
+- IK/FK and space switches key stepped values on the frame before and the frame of the switch; switching one limb shows its controls.
+- The Armature modifier goes before any Subdivision; failures report in plain words; the test motion restores frame range, pose and IK/FK.
+- Forearm twist bones with weights ramped elbow to wrist (`lowerarm_twist_01` in Unreal).
+
 ## Next
 
-1. **Skinning spike** (about a week): geodesic voxel binding grown from all bones at once, keeping the nearest and second-nearest bone per voxel, with a separate fine grid for each hand. Compare its time and close-up renders with bone heat on three fixtures. Bone heat stays the default unless it wins. No per-character weight tuning.
+1. **Skinning spike**, judged by numbers. First pass: distance through the body from all bones at once, two nearest bones per voxel (`skin.METHOD = "voxel"`). It runs in 3-4 s but loses to bone heat at the shoulder (chest skin follows a raised arm), so bone heat stays the default. Next, per the council: keep the four nearest bones per voxel, Geodesic Voxel Binding's falloff, a fine grid per hand, and a yardstick (artist-weighted CC0 characters, bleed between far bones, volume change in hard poses) that decides it.
 2. **Arms down and bent poses** for humanoids: aim the arm and hand detectors along each limb's own axis.
 3. **Picker** generated from the rig. It needs a design pick from Hong first.
 4. **Face lite**: jaw and eyelid bones, placed from the detected eyes.

@@ -609,10 +609,19 @@ def _reimport(path, want=None):
 def variants(a):
     """Fixtures made from a rigged one: T pose (arms lifted level), tiny scale, facing +Y."""
     src = a["rigged"]
-    for kind in ("tpose", "tiny", "backwards"):
+    for kind in ("tpose", "tiny", "backwards", "legs_together"):
         bpy.ops.wm.open_mainfile(filepath=src, load_ui=False)
         r = next(o for o in bpy.data.objects if pipeline.is_rig(o))
         meshes = pipeline.skinned_meshes(r)
+        if kind == "legs_together":  # thighs pressed together: where bone heat bleeds leg to leg
+            controls.set_ik(r, "leg", 0)
+            for s, sign in (("L", 1), ("R", -1)):
+                hip = r.data.bones[f"thigh.{s}"].head_local
+                ang = math.atan2(abs(hip.x - r.data.bones["pelvis"].head_local.x) * 0.95,
+                                 r.data.bones[f"thigh.{s}"].length + r.data.bones[f"shin.{s}"].length)
+                r.pose.bones[f"c_thigh_fk.{s}"].rotation_quaternion = motion._local(
+                    r, f"thigh.{s}", (0, sign, 0), ang)
+            bpy.context.view_layer.update()
         if kind == "tpose":
             for s, sign in (("L", 1), ("R", -1)):
                 d = r.data.bones[f"upperarm.{s}"].vector.normalized()
@@ -622,14 +631,15 @@ def variants(a):
             bpy.context.view_layer.update()
         dg = bpy.context.evaluated_depsgraph_get()
         for m in meshes:
-            me = bpy.data.meshes.new_from_object(m.evaluated_get(dg)) if kind == "tpose" else m.data.copy()
+            baked = kind in ("tpose", "legs_together")
+            me = bpy.data.meshes.new_from_object(m.evaluated_get(dg)) if baked else m.data.copy()
             mw = m.matrix_world.copy()
             m.parent = None
             m.matrix_world = mw
             for mod in list(m.modifiers):
                 if mod.type == "ARMATURE":
                     m.modifiers.remove(mod)
-            if kind == "tpose":
+            if baked:
                 for mod in list(m.modifiers):
                     m.modifiers.remove(mod)
             m.data = me
@@ -720,7 +730,77 @@ def parts_check(a):
     json.dump(results, open(os.path.join(out, "parts.json"), "w"), indent=1)
 
 
-COMMANDS = {"fixtures": fixtures, "rig": rig, "export": do_export, "variants": variants, "parts": parts_check}
+def workflow_check(a):
+    """Everyday student workflows the council found broken in 0.2, each checked by its outcome."""
+    from rigifier import export as rexport
+    out = {}
+    bpy.ops.wm.open_mainfile(filepath=a["fixture"], load_ui=False)
+    meshes = [o for o in bpy.data.objects if o.type == "MESH"]
+    floor = bpy.data.objects.new("floor", bpy.data.meshes.new("floor"))
+    floor.data.from_pydata([(-3, -3, 0), (3, -3, 0), (3, 3, 0), (-3, 3, 0)], [], [(0, 1, 2, 3)])
+    bpy.context.scene.collection.objects.link(floor)
+    for o in bpy.context.selected_objects:
+        o.select_set(False)
+    # 1. Nothing selected: the floor is not taken for part of the character.
+    picked = pipeline.character_meshes(bpy.context)
+    out["floor_skipped"] = floor not in picked
+    r, _ = pipeline.rig_character(bpy.context, picked)
+    body = max(meshes, key=lambda m: len(m.data.vertices))
+    # 2. Re-rig with the rig active rigs only its own meshes.
+    bpy.context.view_layer.objects.active = r
+    out["rerig_takes_own_meshes"] = set(pipeline.character_meshes(bpy.context)) == set(pipeline.skinned_meshes(r))
+    # 3. A user bone with a constraint, a locked weight group: both survive a re-rig.
+    bpy.ops.object.mode_set(mode="EDIT")
+    eb = r.data.edit_bones.new("prop_socket")
+    eb.head = r.data.edit_bones["hand.R"].tail
+    eb.tail = eb.head + Vector((0, -0.1, 0))
+    eb.parent = r.data.edit_bones["hand.R"]
+    bpy.ops.object.mode_set(mode="OBJECT")
+    con = r.pose.bones["prop_socket"].constraints.new("COPY_LOCATION")
+    con.name = "user_con"
+    head = body.vertex_groups["head"]
+    head.lock_weight = True
+    before = {v.index: g.weight for v in body.data.vertices for g in v.groups if g.group == head.index}
+    # 4. Move the rig (and with it the character), then re-rig: bones must stay on the body.
+    r.location = (1.5, 0.7, 0.2)
+    bpy.context.view_layer.update()
+    rest = {b.name: b.head_local.copy() for b in r.data.bones if b.use_deform}
+    pipeline.rig_character(bpy.context, pipeline.skinned_meshes(r))
+    moved = max((r.data.bones[n].head_local - p).length for n, p in rest.items() if n in r.data.bones)
+    out["rerig_after_move_mm"] = round(moved * 1000, 2)
+    out["user_constraint_kept"] = "user_con" in r.pose.bones["prop_socket"].constraints
+    head = body.vertex_groups["head"]
+    after = {v.index: g.weight for v in body.data.vertices for g in v.groups if g.group == head.index}
+    out["locked_group_kept"] = head.lock_weight and max(
+        (abs(after.get(i, 0) - w) for i, w in before.items()), default=0) < 0.002
+    # 5. Two characters in one file: each export holds only its own clips.
+    motion.start(bpy.context, r)
+    mine = r.animation_data.action
+    mine.name = "mine_walk"
+    mine.use_fake_user = True
+    other = r.copy()
+    other.data = r.data.copy()
+    bpy.context.scene.collection.objects.link(other)
+    other.animation_data.action = mine.copy()
+    other.animation_data.action.name = "other_dance"
+    r.animation_data.action = mine
+    clips = [act.name for act in rexport.rig_actions(r)]
+    out["export_own_clips_only"] = clips == ["mine_walk"]
+    path = os.path.join(a["out"], "two_rigs.glb")
+    rexport.export(bpy.context, r, "GODOT", path)
+    import json as _json
+    import struct
+    with open(path, "rb") as f:
+        f.read(12)
+        n, _ = struct.unpack("<II", f.read(8))
+        anims = [x["name"] for x in _json.loads(f.read(n)).get("animations", [])]
+    out["glb_clips"] = anims
+    out["active_action_restored"] = r.animation_data.action == mine
+    log("workflow", json.dumps(out))
+    json.dump(out, open(os.path.join(a["out"], "workflow.json"), "w"), indent=1)
+
+
+COMMANDS = {"workflow": workflow_check, "fixtures": fixtures, "rig": rig, "export": do_export, "variants": variants, "parts": parts_check}
 
 if __name__ == "__main__":
     argv = sys.argv[sys.argv.index("--") + 1:]

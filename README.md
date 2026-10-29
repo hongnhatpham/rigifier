@@ -6,7 +6,7 @@ Select your character and press **Rig Character**. Rigifier finds the joints its
 
 ## Install
 
-Blender 4.2 or newer (tested on 5.2). Build the zip with `python tools/dev.py build`, then in Blender: Edit > Preferences > Get Extensions > the arrow menu > Install from Disk, and pick `dist/rigifier-0.2.0.zip`. The panel is in the 3D view sidebar (N), under the **Rigifier** tab.
+Blender 4.2 or newer (tested on 5.2). Build the zip with `python tools/dev.py build`, then in Blender: Edit > Preferences > Get Extensions > the arrow menu > Install from Disk, and pick `dist/rigifier-0.3.0.zip`. The panel is in the 3D view sidebar (N), under the **Rigifier** tab.
 
 ## Use
 
@@ -15,7 +15,7 @@ Blender 4.2 or newer (tested on 5.2). Build the zip with `python tools/dev.py bu
 3. **Add parts.** For a tail, ear, horn, antenna or extra limb, put the 3D cursor on its tip (Shift+Right-click) and press **Add Part**. Rigifier traces it into the body and adds the mirror twin when there is one (both ears at once). Each part gets FK controls and a Curl slider. Select a part's control to remove it.
 4. **Export.** Pick the engine and press **Export**. Leave the file field empty to save next to the `.blend`.
 
-Re-rigging rebuilds the same rig, so animation and bones you added yourself stay.
+Your own work survives a rebuild: re-rigging keeps the same rig, its animation, and bones you added (with their constraints). Weight groups you lock in Blender keep their weights, and Add Part only re-weights the skin the new part moves. With the rig selected, Re-rig uses that character's meshes only.
 
 ## Posing
 
@@ -31,7 +31,8 @@ The character should stand upright in a T or A pose. If it faces away from Blend
 
 - **Finds the joints** from the mesh alone: hips, knees, ankles, heels, toes, spine, neck, head, clavicles, shoulders, elbows, wrists, each finger's three joints, and eyeballs. Fingers are found by slicing across the hand, so even fingers that touch are told apart; mitten hands get a single hand bone.
 - **Skins robustly.** Texture seams are welded first, so AI-generated meshes work. Pieces with bones inside them (body, gloves, a separate head) get Blender's bone heat weights, solved at a safe scale; any piece where bone heat fails is solved again on a watertight voxel copy. Pieces without bones (clothes, hair, belts) take the weights of the body under them, and small ones (eyes, buttons, earrings) follow a single bone so they stay rigid. Every vertex gets weights, at most 4 by default, as engines want.
-- **Keeps engines happy.** Only the deform skeleton is exported, with the controls and IK baked into each animation. Bones are renamed for the engine during export and back afterwards, so your `.blend` never changes.
+- **Forearms that twist.** A twist bone in each forearm turns with the hand, and the forearm's skin shares it from elbow to wrist, so a turned wrist does not pinch.
+- **Keeps engines happy.** Only the deform skeleton is exported, with the controls and IK baked into each animation, and only this character's clips (another character's never slip in). Bones are renamed for the engine during export and back afterwards, so your `.blend` never changes.
 
 ## Export
 

@@ -35,6 +35,15 @@ def _settings(context):
     return context.scene.rigifier
 
 
+def _failed(op, what, err):
+    """Report a failure plainly. Operators are undoable, so Ctrl+Z clears any partial change."""
+    msg = str(err) if isinstance(err, (DetectError, RuntimeError)) else f"{type(err).__name__}: {err}"
+    op.report({"ERROR"}, f"{what} failed: {msg}. Ctrl+Z undoes anything half done.")
+    import traceback
+    traceback.print_exc()
+    return {"CANCELLED"}
+
+
 def _active_rig(context):
     return pipeline.rig_of(context.active_object)
 
@@ -57,9 +66,8 @@ class RIGIFIER_OT_rig(bpy.types.Operator):
         try:
             rig, summary = pipeline.rig_character(context, meshes, fingers=s.fingers,
                                                   max_influences=s.max_influences)
-        except DetectError as e:
-            self.report({"ERROR"}, str(e))
-            return {"CANCELLED"}
+        except Exception as e:  # noqa: BLE001 - report every failure in plain words
+            return _failed(self, "Rigging", e)
         finally:
             wm.progress_end()
         self.report({"INFO"}, summary[0])
@@ -98,7 +106,10 @@ class RIGIFIER_OT_apply_joints(bpy.types.Operator):
 
     def execute(self, context):
         rig = _active_rig(context)
-        lines = pipeline.apply_joints(context, rig, _settings(context).max_influences)
+        try:
+            lines = pipeline.apply_joints(context, rig, _settings(context).max_influences)
+        except Exception as e:  # noqa: BLE001
+            return _failed(self, "Applying joints", e)
         self.report({"INFO"}, lines[-1] if lines else "Joints applied")
         return {"FINISHED"}
 
@@ -115,7 +126,10 @@ class RIGIFIER_OT_reskin(bpy.types.Operator):
         return _active_rig(context) is not None
 
     def execute(self, context):
-        lines = pipeline.reskin(context, _active_rig(context), _settings(context).max_influences)
+        try:
+            lines = pipeline.reskin(context, _active_rig(context), _settings(context).max_influences)
+        except Exception as e:  # noqa: BLE001
+            return _failed(self, "Skinning", e)
         self.report({"INFO"}, lines[-1])
         return {"FINISHED"}
 
@@ -208,8 +222,11 @@ class RIGIFIER_OT_add_part(bpy.types.Operator):
     def execute(self, context):
         s = _settings(context)
         rig = _active_rig(context)
-        lines = pipeline.add_part(context, rig, tuple(context.scene.cursor.location), s.part_name.strip(),
-                                  s.max_influences)
+        try:
+            lines = pipeline.add_part(context, rig, tuple(context.scene.cursor.location), s.part_name.strip(),
+                                      s.max_influences)
+        except Exception as e:  # noqa: BLE001
+            return _failed(self, "Adding the part", e)
         if not lines:
             self.report({"ERROR"}, "No part at the 3D cursor. Put it on the tip of the part (Shift+Right-click)")
             return {"CANCELLED"}
@@ -232,7 +249,10 @@ class RIGIFIER_OT_remove_part(bpy.types.Operator):
         return _active_rig(context) is not None
 
     def execute(self, context):
-        pipeline.remove_part(context, _active_rig(context), self.name, _settings(context).max_influences)
+        try:
+            pipeline.remove_part(context, _active_rig(context), self.name, _settings(context).max_influences)
+        except Exception as e:  # noqa: BLE001
+            return _failed(self, "Removing the part", e)
         return {"FINISHED"}
 
 
@@ -255,9 +275,8 @@ class RIGIFIER_OT_export(bpy.types.Operator):
             self.report({"WARNING"}, "Save the .blend first, or pick a file to export to")
         try:
             lines = export.export(context, rig, s.engine, path, animations=s.animations)
-        except RuntimeError as e:
-            self.report({"ERROR"}, str(e))
-            return {"CANCELLED"}
+        except Exception as e:  # noqa: BLE001
+            return _failed(self, "Export", e)
         rig["rf_export"] = "\n".join(lines)
         self.report({"INFO"}, lines[0])
         return {"FINISHED"}

@@ -26,17 +26,51 @@ def _keep_offset(rig, ctl, deform, deform_pose):
     return deform_pose @ bones[deform].matrix_local.inverted() @ bones[ctl].matrix_local
 
 
-def _key(context, rig, names, prop_owner, prop):
-    if not context.scene.tool_settings.use_keyframe_insert_auto:
+def _fcurve(rig, path):
+    ad = rig.animation_data
+    act = ad.action if ad else None
+    if act is None:
+        return None
+    try:
+        curves = [fc for layer in act.layers for st in layer.strips for bag in st.channelbags for fc in bag.fcurves]
+    except AttributeError:  # Blender before slotted actions
+        curves = list(getattr(act, "fcurves", []))
+    return next((fc for fc in curves if fc.data_path == path), None)
+
+
+def _key(context, rig, names, prop_owner, prop, old_value):
+    """Key the switch so it holds in animation: the old value on the frame before, the new one on
+    this frame, both stepped, plus the controls that moved. Keys when auto-key is on or the switch
+    is already animated."""
+    path = f'pose.bones["{prop_owner}"]["{prop}"]'
+    if not (context.scene.tool_settings.use_keyframe_insert_auto or _fcurve(rig, path)):
         return
     frame = context.scene.frame_current
+    owner = rig.pose.bones[prop_owner]
+    new_value = owner[prop]
+    owner[prop] = old_value
+    owner.keyframe_insert(f'["{prop}"]', frame=frame - 1)
+    owner[prop] = new_value
+    owner.keyframe_insert(f'["{prop}"]', frame=frame)
+    fc = _fcurve(rig, path)
+    if fc:
+        for kp in fc.keyframe_points:
+            if kp.co.x in (frame - 1, frame):
+                kp.interpolation = "CONSTANT"
     for n in names:
         p = rig.pose.bones[n]
         p.keyframe_insert("location", frame=frame)
         p.keyframe_insert("rotation_quaternion" if p.rotation_mode == "QUATERNION" else "rotation_euler",
                           frame=frame)
         p.keyframe_insert("scale", frame=frame)
-    rig.pose.bones[prop_owner].keyframe_insert(f'["{prop}"]', frame=frame)
+
+
+def _show(rig, limb, to_ik):
+    """Show the controls the limb now uses (switching one side must not hide its handles)."""
+    cols = rig.data.collections
+    name = ("Arm " if limb == "arm" else "Leg ") + ("IK" if to_ik else "FK")
+    if name in cols:
+        cols[name].is_visible = True
 
 
 def snap_limb(context, rig, limb, side, to_ik):
@@ -49,6 +83,7 @@ def snap_limb(context, rig, limb, side, to_ik):
         return
     _update(context)
     pose = {n: pb[n].matrix.copy() for n in deform}
+    old = pb[ctl]["ik"]
     changed = []
     if to_ik:
         if limb == "leg":  # with no roll or bank the control maps straight onto the foot
@@ -74,7 +109,8 @@ def snap_limb(context, rig, limb, side, to_ik):
             changed.append(n)
         pb[ctl]["ik"] = 0.0
     _update(context, rig)
-    _key(context, rig, changed, ctl, "ik")
+    _key(context, rig, changed, ctl, "ik", old)
+    _show(rig, limb, to_ik)
 
 
 def switch_space(context, rig, ctl, value):
@@ -82,11 +118,12 @@ def switch_space(context, rig, ctl, value):
     pb = rig.pose.bones[ctl]
     _update(context)
     m = pb.matrix.copy()
+    old = pb["space"]
     pb["space"] = int(value)
     _update(context, rig)
     pb.matrix = m
     _update(context)
-    _key(context, rig, [ctl], ctl, "space")
+    _key(context, rig, [ctl], ctl, "space", old)
 
 
 def is_ik(rig, limb, side):
