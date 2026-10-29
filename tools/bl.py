@@ -408,15 +408,16 @@ def animator_check(rig):
         snap.switch_space(ctx, rig, ctl, val)
         sp[f"{ctl}={val}"] = mm(before.translation, pb[ctl].matrix.translation)
     out["space_jump"] = max(sp.values())
-    # A hand in Chest space follows the chest; in Root space it stays put when the chest turns.
+    # An IK hand control in Chest space follows the chest; in Root space it stays put when the chest
+    # turns. (The control, not the hand: a nearly straight arm cannot always reach it.)
     snap.snap_limb(ctx, rig, "arm", "L", True)
     for val, name in ((2, "chest"), (0, "root")):
         snap.switch_space(ctx, rig, "c_hand_ik.L", val)
-        before = pb["hand.L"].matrix.translation.copy()
+        before = pb["c_hand_ik.L"].matrix.translation.copy()
         q = pb["c_spine_03"].rotation_quaternion.copy()
         pb["c_spine_03"].rotation_quaternion = motion._local(rig, "spine_03", (0, 0, 1), 0.5)
         ctx.view_layer.update()
-        out[f"hand_moves_with_{name}_turn_mm"] = mm(before, pb["hand.L"].matrix.translation)
+        out[f"hand_moves_with_{name}_turn_mm"] = mm(before, pb["c_hand_ik.L"].matrix.translation)
         pb["c_spine_03"].rotation_quaternion = q
         ctx.view_layer.update()
     # Foot roll on a planted IK foot.

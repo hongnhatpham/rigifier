@@ -26,7 +26,7 @@ One character, one check. A character is measured once per version of the code (
 | Check | Passes when |
 | --- | --- |
 | `rigs` | Rig Character makes a rig with no error |
-| `pose` (arms_up, reach, squat, twist) | no more than `max_tears` tears: edges stretched past 3x that end up longer than 0.4% of the height |
+| `pose` (arms_up, reach, squat, twist) | no tear longer than 1% of height, at most 20 longer than 0.4% (a tear: an edge stretched past 3x). Crumpled skin is reported but not judged: fold angles depend on mesh density, so the council judges it from the sheets |
 | `weights` | every vertex weighted, at most 4 bones each |
 | `controls` | rest drift, IK/FK snap and space switches under 0.1 mm, the foot rolls on its pivots, simple drivers only |
 | `export` | Unity, Unreal and Godot files re-import with the test motion within 0.1 mm |

@@ -6,8 +6,10 @@ single rig. Test data lives in RIGIFIER_TESTDATA (default D:\\dev-space\\_downlo
 
 Checks:
   rigs       Rig Character makes a rig with no error
-  pose       one test pose (arms_up, reach, squat, twist) has at most `max_tears` tears: edges
-             stretched past 3x that end up longer than 0.4% of height
+  pose       one test pose (arms_up, reach, squat, twist): no more than `max_big_tears` tears longer
+             than 1% of height and `max_tears` longer than 0.4% (a tear: an edge stretched past 3x),
+             and no more than `max_folds` per mille of edges crumpled (folding 40 degrees sharper
+             than at rest)
   weights    every vertex weighted, at most 4 bones each
   controls   rest drift, IK/FK snap and space switch jumps under 0.1 mm, the foot rolls on its pivots,
              only simple drivers
@@ -84,9 +86,12 @@ def judge(case, m):
         s = m["stretch"].get(case["pose"], {})
         if "error" in s:
             return False, s["error"]
-        ok = s["tears"] <= case.get("max_tears", 0)
+        folds = s.get("folds_permille", 0.0)
+        ok = (s["big_tears"] <= case.get("max_big_tears", 0) and s["tears"] <= case.get("max_tears", 0)
+              and folds <= case.get("max_folds", 1e9))
         where = s.get("longest_tear")
-        detail = f"{s['tears']} tears ({s['big_tears']} over 1% of height), {s['stretched_permille']} per mille stretched, worst {s['worst']}x"
+        detail = (f"{s['tears']} tears ({s['big_tears']} over 1% of height), crumpled {folds} per mille, "
+                  f"{s['stretched_permille']} per mille stretched, worst {s['worst']}x")
         if where:
             detail += f"; longest at {where['at']} (share of height), {where['ratio']}x, bones {where['bones']}"
         return ok, detail

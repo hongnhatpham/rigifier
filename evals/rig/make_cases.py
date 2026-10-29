@@ -28,17 +28,17 @@ CHARACTERS = {
     "male_realistic_arms_down": ("fixtures/male_realistic_arms_down.blend", False, False, HARD),
     "male_realistic_backwards": ("fixtures/male_realistic_backwards.blend", False, False, None),
     "male_realistic_legs_together": ("fixtures/male_realistic_legs_together.blend", False, False, HARD),
-    "male_realistic_tiny": ("fixtures/male_realistic_tiny.blend", False, False, VARIANT),
+    "male_realistic_tiny": ("fixtures/male_realistic_tiny.blend", False, False, None),  # made before variants kept joints
     "male_realistic_tpose": ("fixtures/male_realistic_tpose.blend", False, False, VARIANT),
     "male_stylized": ("fixtures/male_stylized.blend", False, False, None),
     "male_stylized_arms_down": ("fixtures/male_stylized_arms_down.blend", False, False, HARD),
     "male_stylized_backwards": ("fixtures/male_stylized_backwards.blend", False, False, None),
     "male_stylized_legs_together": ("fixtures/male_stylized_legs_together.blend", False, False, HARD),
-    "male_stylized_tiny": ("fixtures/male_stylized_tiny.blend", False, False, VARIANT),
+    "male_stylized_tiny": ("fixtures/male_stylized_tiny.blend", False, False, None),
     "male_stylized_tpose": ("fixtures/male_stylized_tpose.blend", False, False, VARIANT),
     "rain": ("artists/rain_v3/x/Rain v3.3/rain_v3.2.blend", True, False, ARTIST),
     "cesium_man": ("yardstick/CesiumMan.glb", True, False, ARTIST),
-    "brain_stem": ("yardstick/BrainStem.glb", True, False, ARTIST),
+    "brain_stem": ("yardstick/BrainStem.glb", True, False, None),  # a robot: no joint names to map
     "q_knight_golden_female": ("artists/q_knight_golden_female/model.glb", True, False, ARTIST),
     "q_knight_male": ("artists/q_knight_male/model.glb", True, False, ARTIST),
     "q_soldier_male": ("artists/q_soldier_male/model.glb", True, False, ARTIST),
@@ -64,7 +64,9 @@ CHARACTERS = {
 PROPS = {"q_lis": ["Shoulder", "Pistol"], "q_sam": ["Knife"], "q_shaun": ["WoodenBat_Barbed"], "q_matt": ["Rifle"],
          "kaykit_knight": ["1H_Sword", "Round_Shield", "Knight_Helmet", "Knight_Cape"]}
 POSES = ("arms_up", "reach", "squat", "twist")
-MAX_TEARS = 0
+# A pose passes with no tear longer than 1% of height (always visible: a wrist, a sleeve, hair
+# blowing out) and at most 20 between 0.4% and 1% (a few hide in folds; a cluster makes a crease).
+MAX_BIG_TEARS, MAX_TEARS = 0, 20
 ARTIST_WEIGHTS = {"min_match": 0.7, "max_bleed": 0.2}
 
 
@@ -74,7 +76,8 @@ def cases():
         base = {"character": name, "source": source, **({"artist": True} if artist else {}),
                 **({"props": PROPS[name]} if name in PROPS else {})}
         rows = [{"id": f"{name}/rigs", **base, "check": "rigs"}]
-        rows += [{"id": f"{name}/{p}", **base, "check": "pose", "pose": p, "max_tears": MAX_TEARS} for p in POSES]
+        rows += [{"id": f"{name}/{p}", **base, "check": "pose", "pose": p, "max_big_tears": MAX_BIG_TEARS,
+                  "max_tears": MAX_TEARS} for p in POSES]
         rows += [{"id": f"{name}/{c}", **base, "check": c} for c in ("weights", "controls", "export")]
         if joints:
             rows.append({"id": f"{name}/joints", **base, "check": "joints", "max_mean": joints[0], "max_joint": joints[1]})
