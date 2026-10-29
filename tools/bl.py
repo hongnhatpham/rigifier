@@ -12,7 +12,7 @@ import traceback
 
 import bpy
 import numpy as np
-from mathutils import Matrix, Vector
+from mathutils import Matrix, Vector, Quaternion
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
@@ -370,6 +370,21 @@ def adjust_check(rig):
     return drift
 
 
+def _local(rig, name, axis, angle):
+    """A rotation about a world axis, expressed in the bone's own rest frame (a copy of the add-on's,
+    so the checks do not depend on code the add-on may change)."""
+    R = rig.data.bones[name].matrix_local.to_3x3()
+    return Quaternion((R.inverted() @ Vector(axis)).normalized(), angle)
+
+
+def _clear_pose(rig):
+    for p in rig.pose.bones:
+        p.location = Vector()
+        p.rotation_quaternion = Quaternion()
+        p.rotation_euler = (0, 0, 0)
+        p.scale = Vector((1, 1, 1))
+
+
 def animator_check(rig):
     """Snap IK/FK on posed limbs, switch spaces, roll the foot: report how far things jump (mm)."""
     from rigifier import snap
@@ -378,36 +393,41 @@ def animator_check(rig):
     h = float(rig["rf_height"])
     mm = lambda a, b: round((a - b).length * 1000, 3)  # noqa: E731
     out = {}
-    motion._clear_pose(rig)
+    _clear_pose(rig)
     # Pose FK arms and IK legs away from rest, then snap each way and measure the hand / foot.
     for s, sign in (("L", 1), ("R", -1)):
-        pb[f"c_upperarm_fk.{s}"].rotation_quaternion = motion._local(rig, f"upperarm.{s}", (0, 0, 1), -sign * 0.6)
+        pb[f"c_upperarm_fk.{s}"].rotation_quaternion = _local(rig, f"upperarm.{s}", (0, 0, 1), -sign * 0.6)
         pb[f"c_forearm_fk.{s}"].rotation_euler = (-1.0, 0.3, 0)
-        pb[f"c_hand_fk.{s}"].rotation_quaternion = motion._local(rig, f"hand.{s}", (1, 0, 0), 0.4)
+        pb[f"c_hand_fk.{s}"].rotation_quaternion = _local(rig, f"hand.{s}", (1, 0, 0), 0.4)
         pb[f"c_foot_ik.{s}"].location = (0.05 * h, 0.1 * h, 0.12 * h)
     pb["c_hips"].location = (0, -0.08 * h, 0.03 * h)
-    pb["c_spine_02"].rotation_quaternion = motion._local(rig, "spine_02", (0, 0, 1), 0.4)
+    pb["c_spine_02"].rotation_quaternion = _local(rig, "spine_02", (0, 0, 1), 0.4)
     ctx.view_layer.update()
     worst = {}
+    switched = []
     for limb, end in (("arm", "hand"), ("leg", "foot")):
         for s in ("L", "R"):
             for to_ik in ((True, False) if limb == "arm" else (False, True)):
                 b = f"{end}.{s}"
                 before = pb[b].matrix.copy()
                 snap.snap_limb(ctx, rig, limb, s, to_ik)
+                switched.append((pb[f"{'c_hand_ik' if limb == 'arm' else 'c_foot_ik'}.{s}"]["ik"] >= 0.5) == to_ik)
                 after = pb[b].matrix
                 err = max(mm(before.translation, after.translation),
                           round(max(abs((before.to_3x3() - after.to_3x3())[i][j]) for i in range(3) for j in range(3)) * 1000, 3))
                 key = f"{limb}_{'to_ik' if to_ik else 'to_fk'}"
                 worst[key] = max(worst.get(key, 0), err)
     out["snap"] = worst
+    out["snap_switched"] = all(switched)
     # Space switches keep the control (and so the hand/head) in place.
     sp = {}
     for ctl, val in (("c_hand_ik.L", 2), ("c_hand_ik.L", 3), ("c_foot_ik.R", 1), ("c_head", 1), ("c_upperarm_fk.L", 1)):
         before = pb[ctl].matrix.copy()
         snap.switch_space(ctx, rig, ctl, val)
+        switched.append(int(pb[ctl]["space"]) == val)
         sp[f"{ctl}={val}"] = mm(before.translation, pb[ctl].matrix.translation)
     out["space_jump"] = max(sp.values())
+    out["space_switched"] = all(switched)
     # An IK hand control in Chest space follows the chest; in Root space it stays put when the chest
     # turns. (The control, not the hand: a nearly straight arm cannot always reach it.)
     snap.snap_limb(ctx, rig, "arm", "L", True)
@@ -415,13 +435,13 @@ def animator_check(rig):
         snap.switch_space(ctx, rig, "c_hand_ik.L", val)
         before = pb["c_hand_ik.L"].matrix.translation.copy()
         q = pb["c_spine_03"].rotation_quaternion.copy()
-        pb["c_spine_03"].rotation_quaternion = motion._local(rig, "spine_03", (0, 0, 1), 0.5)
+        pb["c_spine_03"].rotation_quaternion = _local(rig, "spine_03", (0, 0, 1), 0.5)
         ctx.view_layer.update()
         out[f"hand_moves_with_{name}_turn_mm"] = mm(before, pb["c_hand_ik.L"].matrix.translation)
         pb["c_spine_03"].rotation_quaternion = q
         ctx.view_layer.update()
     # Foot roll on a planted IK foot.
-    motion._clear_pose(rig)
+    _clear_pose(rig)
     for s in ("L", "R"):
         pb[f"c_foot_ik.{s}"]["ik"] = 1.0
     ctx.view_layer.update()
@@ -431,7 +451,7 @@ def animator_check(rig):
         return {"ankle": foot.head.copy(), "ball": toe.head.copy(), "tip": toe.tail.copy()}
 
     rest = pts()
-    roll = {}
+    roll, moved = {}, {}
     for name, key, val in (("heel_back", "roll", -0.35), ("ball", "roll", 0.3), ("toe_tip", "roll", 1.0),
                            ("bank_out", "bank", 0.3), ("bank_in", "bank", -0.3)):
         ctl["roll"] = 0.0
@@ -441,11 +461,13 @@ def animator_check(rig):
         ctx.view_layer.update()
         now = pts()
         roll[name] = {k: [round(c * 1000, 1) for c in (now[k] - rest[k])] for k in now}
+        moved[name] = round((now["ankle"] - rest["ankle"]).length * 1000, 2)
     ctl["roll"] = 0.0
     ctl["bank"] = 0.0
     ctx.view_layer.update()
     out["roll"] = roll
-    motion._clear_pose(rig)
+    out["roll_moves_ankle_mm"] = moved  # a roll that drives nothing moves nothing, and slides nothing
+    _clear_pose(rig)
     controls.set_ik(rig, "arm", 0)
     controls.set_ik(rig, "leg", 1)
     for c in ("c_hand_ik.L", "c_hand_ik.R", "c_foot_ik.L", "c_foot_ik.R", "c_head", "c_upperarm_fk.L", "c_upperarm_fk.R"):
@@ -560,17 +582,19 @@ def rig(a):
         log("  ", line)
 
 
-CHECK_FRAMES = (1, 14, 38, 50, 62)
+CHECK_FRAMES = range(1, 75)  # every frame of the test motion
 
 
-def _pose_positions(rig, engine):
-    """World positions of every deform bone head at the check frames, keyed by engine name."""
+def _pose_positions(rig, engine, frames=CHECK_FRAMES):
+    """World positions of every exported deform bone head at every frame, keyed by engine name.
+    Unity and Godot files fold forearm twist into the forearm, so those bones are not expected."""
     from rigifier.skeleton import ROLE, engine_name
+    folded = ("forearm_twist",) if engine in ("UNITY", "GODOT") else ()
     out = {}
-    for f in CHECK_FRAMES:
+    for f in frames:
         bpy.context.scene.frame_set(f)
         out[f] = {engine_name(b[ROLE], engine): np.array(rig.matrix_world @ rig.pose.bones[b.name].head)
-                  for b in rig.data.bones if b.use_deform}
+                  for b in rig.data.bones if b.use_deform and not b[ROLE].startswith(folded)}
     return out
 
 
@@ -580,7 +604,14 @@ def do_export(a):
     results = {}
     for engine in a["engines"]:
         want = None
-        if a.get("motion"):
+        if a.get("keyer"):  # the caller keys its own motion and says which frames it fills
+            frames = a["keyer"](r)
+            act = r.animation_data.action
+            act.name = "TestMotion_export"
+            act.use_fake_user = True
+            want = _pose_positions(r, engine, frames)
+            bpy.context.scene.frame_set(frames[0])
+        elif a.get("motion"):
             motion.start(bpy.context, r)
             act = r.animation_data.action
             act.name = "TestMotion_export"
@@ -589,7 +620,7 @@ def do_export(a):
             bpy.context.scene.frame_set(1)
         path = os.path.join(a["out"], f"character_{engine.lower()}{export.EXT[engine]}")
         lines = export.export(bpy.context, r, engine, path)
-        if a.get("motion"):  # export() stopped the motion; the export keeps its own copy
+        if a.get("motion") or a.get("keyer"):  # export() stopped the motion; the export keeps its own copy
             r.animation_data.action = None
         results[engine] = {"lines": lines, "check": _reimport(path, want)}
         log(engine, json.dumps(results[engine]["check"]))
@@ -646,6 +677,8 @@ def _reimport(path, want=None):
         info["pose_error_mm"] = round(worst * 1000, 2)
     meshes = [o for o in new if o.type == "MESH"]
     info["mesh_groups"] = sum(len(m.vertex_groups) for m in meshes)
+    info["skinned_meshes"] = sum(1 for m in meshes if any(md.type == "ARMATURE" and md.object for md in m.modifiers)
+                                 and len(m.vertex_groups))
     for o in new:
         bpy.data.objects.remove(o, do_unlink=True)
     for act in new_acts:
@@ -720,8 +753,9 @@ def variants(a):
                 m.matrix_world = Matrix.Translation((3, 2, 0)) @ Matrix.Rotation(math.pi, 4, "Z") @ m.matrix_world
         if kind == "tiny":
             answer = {k: list(Matrix.Scale(0.01, 4) @ Vector(v)) for k, v in answer.items()}
-        if kind == "backwards":
-            answer = None  # turned and moved: the rig's own check covers it
+        if kind == "backwards":  # the answer turns and moves with the character
+            T = Matrix.Translation((3, 2, 0)) @ Matrix.Rotation(math.pi, 4, "Z")
+            answer = {k: list(T @ Vector(v)) for k, v in answer.items()}
         if answer:
             bpy.context.scene["rf_answer"] = json.dumps(answer)
         name = a["name"] + "_" + kind

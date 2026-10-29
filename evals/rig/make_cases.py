@@ -33,13 +33,13 @@ CHARACTERS = {
     "male_blockout": ("fixtures/male_blockout.blend", False, None, None),
     "male_realistic": ("fixtures/male_realistic.blend", False, None, None),
     "male_realistic_arms_down": ("fixtures/male_realistic_arms_down.blend", False, "HARD", None),
-    "male_realistic_backwards": ("fixtures/male_realistic_backwards.blend", False, None, None),
+    "male_realistic_backwards": ("fixtures/male_realistic_backwards.blend", False, "VARIANT", None),
     "male_realistic_legs_together": ("fixtures/male_realistic_legs_together.blend", False, "HARD", None),
     "male_realistic_tiny": ("fixtures/male_realistic_tiny.blend", False, None, None),  # made before variants kept joints
     "male_realistic_tpose": ("fixtures/male_realistic_tpose.blend", False, "VARIANT", None),
     "male_stylized": ("fixtures/male_stylized.blend", False, None, None),
     "male_stylized_arms_down": ("fixtures/male_stylized_arms_down.blend", False, "HARD", None),
-    "male_stylized_backwards": ("fixtures/male_stylized_backwards.blend", False, None, None),
+    "male_stylized_backwards": ("fixtures/male_stylized_backwards.blend", False, "VARIANT", None),
     "male_stylized_legs_together": ("fixtures/male_stylized_legs_together.blend", False, "HARD", None),
     "male_stylized_tiny": ("fixtures/male_stylized_tiny.blend", False, None, None),
     "male_stylized_tpose": ("fixtures/male_stylized_tpose.blend", False, "VARIANT", None),
@@ -65,7 +65,8 @@ POSE_LINES = {
     # an armpit opening), at most 20 between 0.4% and 1% (a few hide in folds; a cluster creases).
     "max_big_tears": 0, "max_tears": 20, "max_big_gaps": 0, "max_gaps": 20,
     "max_stretched": 2.0,  # per mille of edges past 2.5x: clean poses stay at or under 1
-    "max_rigid_bent": 0,  # small pieces (helmets, cuffs) bending more than 5%
+    "max_rigid_bent": 0,  # small pieces (helmets, cuffs) bending more than 5%, unless they span a joint
+    "max_lag": 0.02,  # mid-limb skin may drift 2% of height from where its bone carries it (90th percentile)
     # Surface smeared past 3x its area (a tear spread over a dense mesh): clean poses stay under 0.5
     # per mille. Collapse (faces under 0.3x) does not tell a clean hip crease from a crumpled one:
     # reported only, the council judges crumpling from the sheets.
@@ -95,10 +96,15 @@ if __name__ == "__main__":
         f.write("".join(json.dumps(r) + "\n" for r in visible))
     print(len(visible), "visible cases,", len(CHARACTERS), "characters")
     lead = os.path.join(LEAD, "hidden_characters.json")
-    if os.path.exists(lead):
+    if os.path.exists(lead):  # the lead's own copy of the suite, with the held-out cases, outside the repo
+        import shutil
         held = json.load(open(lead, encoding="utf-8"))
         hidden = [r for name, (src, artist, joints, props) in held.items()
                   for r in rows(name, os.path.join(LEAD, "data", src), artist, joints, props)]
-        with open(os.path.join(HERE, "hidden.jsonl"), "w", encoding="utf-8") as f:
+        suite = os.path.join(LEAD, "suite")
+        os.makedirs(suite, exist_ok=True)
+        shutil.copy(os.path.join(HERE, "cases.jsonl"), suite)
+        shutil.copy(os.path.join(HERE, "suite.json"), suite)
+        with open(os.path.join(suite, "hidden.jsonl"), "w", encoding="utf-8") as f:
             f.write("".join(json.dumps(r) + "\n" for r in hidden))
-        print(len(hidden), "hidden cases,", len(held), "characters")
+        print(len(hidden), "hidden cases,", len(held), "characters, in", suite)

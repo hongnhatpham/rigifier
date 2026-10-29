@@ -82,6 +82,8 @@ git checkout -q -B {branch} origin/{branch}""")
 
 
 def bench(args):
+    if "--hidden" in args:
+        sys.exit("The held-out cases are the lead's alone; the climb scores the visible suite.")
     sync()
     quoted = " ".join(f"'{a}'" for a in args)
     out = ps(f"""$env:RIGIFIER_TESTDATA='{DATA}'
@@ -110,6 +112,9 @@ python -c "import sys; sys.argv=['x']; sys.path.insert(0,'evals/rig'); import ru
 
 
 def fetch(names, files=("result.json",)):
+    visible = {json.loads(line)["character"] for line in open(os.path.join(LOCAL, "evals", "rig", "cases.jsonl"))}
+    if set(names) - visible:
+        sys.exit(f"Not in the visible suite: {sorted(set(names) - visible)}")
     h = _cache()
     for n in names:
         dst = os.path.join(LOCAL, "out", "hp", n)

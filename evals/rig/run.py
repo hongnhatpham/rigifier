@@ -25,7 +25,7 @@ Checks (millimetre lines scale with the character's height, measured from its me
              group on at least `min_match` of vertices, bleed under `max_bleed`, weight difference
              under `max_error`
 
-    python evals/rig/run.py --measure NAME...   measure characters ahead (all cases' characters with no NAME)
+    python evals/rig/run.py --measure NAME...   measure visible characters ahead (all of them with no NAME)
 """
 
 import hashlib
@@ -39,6 +39,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 DATA = os.environ.get("RIGIFIER_TESTDATA", r"D:\dev-space\_downloads\rigifier-testdata")
 BLENDER = os.environ.get("BLENDER", r"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe")
+CACHE = os.environ.get("RIG_CACHE", os.path.join(HERE, ".cache"))  # the lead keeps held-out results elsewhere
 
 
 def code_hash():
@@ -58,7 +59,7 @@ def measured(case):
     src = os.path.join(DATA, case["source"])
     stamp = hashlib.sha1(json.dumps([DATA, case["source"], os.path.getsize(src), os.path.getmtime(src),
                                      case.get("props")]).encode()).hexdigest()[:8]  # the test file itself
-    out = os.path.join(HERE, ".cache", code_hash(), f"{case['character']}-{stamp}")
+    out = os.path.join(CACHE, code_hash(), f"{case['character']}-{stamp}")
     result = os.path.join(out, "result.json")
     lock = os.path.join(out, ".lock")
     os.makedirs(out, exist_ok=True)
@@ -96,6 +97,8 @@ def judge(case, m):
             bad.append(f"meshes left unskinned: {m['unskinned']}")
         if m["topology_changed"]:
             bad.append(f"meshes whose points changed: {m['topology_changed']}")
+        if not m.get("faces_front"):
+            bad.append("the rig faces away (its toes point back): the character was turned the wrong way")
         if abs(m["rig_height"] - m["height"]) > 0.1 * m["height"]:
             bad.append(f"the rig thinks the character is {m['rig_height']} tall, it is {m['height']}")
         return not bad, "; ".join(bad) or f"rigged in {m.get('seconds')} s"
@@ -104,8 +107,12 @@ def judge(case, m):
         if "error" in s:
             return False, s["error"]
         bad = []
+        if s["missing_controls"]:
+            bad.append(f"controls the pose sets are missing: {s['missing_controls']}")
         if s["not_reached"]:
             bad.append(f"the pose was not reached: {s['not_reached']} ({s['reached']})")
+        if s["lag"] > case["max_lag"]:
+            bad.append(f"skin lags its bone: {s['lag_bone']} by {s['lag']} of height")
         if s["big_tears"] > case["max_big_tears"] or s["tears"] > case["max_tears"]:
             bad.append(f"{s['tears']} tears, {s['big_tears']} over 1% of height")
         if s["big_gaps"] > case["max_big_gaps"] or s["gaps"] > case["max_gaps"]:
@@ -113,7 +120,7 @@ def judge(case, m):
         if s["stretched_permille"] > case["max_stretched"]:
             bad.append(f"{s['stretched_permille']} per mille of edges stretched past 2.5x")
         if s["rigid_bent"] > case["max_rigid_bent"]:
-            bad.append(f"{s['rigid_bent']} of {s['small_pieces']} small pieces bend")
+            bad.append(f"{s['rigid_bent']} of {s['small_pieces']} small pieces bend: {s['bent_pieces']}")
         if s["collapsed_permille"] > case["max_collapsed"] or s["smeared_permille"] > case["max_smeared"]:
             bad.append(f"surface collapsed {s['collapsed_permille']}, smeared {s['smeared_permille']} per mille")
         where = [f"longest tear at {s['longest_tear']['at']} ({s['longest_tear']['mesh']})"] if "longest_tear" in s else []
@@ -136,6 +143,13 @@ def judge(case, m):
                 bad.append(f"snap {k} jumps {v} mm")
         if a["space_jump"] > tol:
             bad.append(f"space switch jumps {a['space_jump']} mm")
+        if not a.get("snap_switched"):
+            bad.append("an IK/FK snap did not switch the limb")
+        if not a.get("space_switched"):
+            bad.append("a space switch did not change the space")
+        lifts = {k: v for k, v in a.get("roll_moves_ankle_mm", {}).items() if v < 2 * H}
+        if lifts:
+            bad.append(f"foot roll or bank moves nothing: {lifts}")
         if a["hand_moves_with_root_turn_mm"] > tol:
             bad.append("an IK hand in Root space moves when the chest turns")
         if a["hand_moves_with_chest_turn_mm"] < 10 * tol:
@@ -151,16 +165,14 @@ def judge(case, m):
         return not bad, "; ".join(bad) or "all within 0.1 mm"
     if check == "export":
         e = m.get("export") or {}
-        def missing(k):  # Unity and Godot files fold forearm twist into the forearm on purpose (ROADMAP 0.4)
-            return [b for b in e[k]["missing_bones"] if not (k in ("UNITY", "GODOT") and "Twist" in b)]
-
-        bad = [k for k in ("UNITY", "UNREAL", "GODOT") if k not in e or missing(k) or not e[k]["clips"]
-               or not e[k]["anim"] or e[k]["pose_error_mm"] is None or e[k]["pose_error_mm"] > 0.1 * H]
+        bad = [k for k in ("UNITY", "UNREAL", "GODOT") if k not in e or e[k]["missing_bones"] or not e[k]["clips"]
+               or not e[k]["anim"] or e[k]["pose_error_mm"] is None or e[k]["pose_error_mm"] > 0.1 * H
+               or (e[k].get("skinned_meshes") or 0) < m.get("export_meshes", 1)]
         return not bad, ("failed: " + ", ".join(bad) + "; " if bad else "") + json.dumps(e)
     if check == "joints":
         j = m.get("joints")
-        if not j or "error" in j:
-            return False, f"joints not found: {j and j.get('error')}"
+        if not j or "error" in j or not j.get("errors"):
+            return False, f"joints not found: {j and (j.get('error') or j.get('missing'))}"
         worst = j["max"]
         ok = j["mean"] <= case["max_mean"] and worst[1] <= case["max_joint"] and not j["missing"]
         return ok, f"mean {j['mean']:.4f}, worst {worst[0]} {worst[1]:.4f} of height, missing {j['missing']}"
@@ -177,8 +189,7 @@ def judge(case, m):
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == "--measure":
         from concurrent.futures import ThreadPoolExecutor
-        cases = [json.loads(l) for f in ("cases.jsonl", "hidden.jsonl") if os.path.exists(os.path.join(HERE, f))
-                 for l in open(os.path.join(HERE, f), encoding="utf-8") if l.strip()]
+        cases = [json.loads(l) for l in open(os.path.join(HERE, "cases.jsonl"), encoding="utf-8") if l.strip()]
         chars = {c["character"]: c for c in cases if not sys.argv[2:] or c["character"] in sys.argv[2:]}
         with ThreadPoolExecutor(4) as pool:
             for name, m in zip(chars, pool.map(measured, chars.values())):

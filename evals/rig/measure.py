@@ -201,6 +201,23 @@ def _angle(a, b):
     return math.degrees(math.acos(max(-1.0, min(1.0, float(np.dot(a, b))))))
 
 
+def _turn(rig, name):
+    """How far a deform bone has turned from rest, as (yaw about world up, total angle) in degrees."""
+    b = rig.data.bones[name]
+    R = (rig.matrix_world.to_3x3() @ rig.pose.bones[name].matrix.to_3x3()) @ (
+        rig.matrix_world.to_3x3() @ b.matrix_local.to_3x3()).inverted()
+    x = R @ Vector((1, 0, 0))
+    return abs(math.degrees(math.atan2(x.y, x.x))), math.degrees(R.to_quaternion().angle)
+
+
+def _relative_turn(rig, child, parent):
+    """Total angle (degrees) a child bone turned relative to its parent since rest."""
+    def delta(n):
+        b = rig.data.bones[n]
+        return rig.pose.bones[n].matrix.to_3x3() @ b.matrix_local.to_3x3().inverted()
+    return math.degrees((delta(parent).inverted() @ delta(child)).to_quaternion().angle)
+
+
 def reached(rig, kind, rest_hips):
     """What the deform bones did, and whether the pose happened (a rig that limits or ignores a
     control would otherwise pass by not moving)."""
@@ -216,6 +233,14 @@ def reached(rig, kind, rest_hips):
             need[f"upperarm.{s} off forward"] = -35
             got[f"elbow.{s} bend"] = _angle(_dir(rig, f"upperarm.{s}"), _dir(rig, f"forearm.{s}"))
             need[f"elbow.{s} bend"] = 70
+            got[f"wrist.{s} turn"] = _relative_turn(rig, f"hand.{s}", f"forearm.{s}")
+            need[f"wrist.{s} turn"] = 60
+            curls = [_angle(_dir(rig, f"{f}_0{i}.{s}"), _dir(rig, f"{f}_0{i + 1}.{s}"))
+                     for f in ("index", "middle", "ring", "pinky") for i in (1, 2)
+                     if f"{f}_0{i + 1}.{s}" in rig.data.bones]
+            if curls:
+                got[f"fingers.{s} curl"] = float(np.mean(curls))
+                need[f"fingers.{s} curl"] = 45
     elif kind == "squat":
         leg = rig.data.bones["thigh.L"].length + rig.data.bones["shin.L"].length
         hips = (rig.matrix_world @ rig.pose.bones["pelvis"].head).z
@@ -224,9 +249,15 @@ def reached(rig, kind, rest_hips):
         for s in "LR":
             got[f"knee.{s} bend"] = _angle(_dir(rig, f"thigh.{s}"), _dir(rig, f"shin.{s}"))
             need[f"knee.{s} bend"] = 50
+        got["chest bend"] = _turn(rig, "spine_03")[1]
+        need["chest bend"] = 15
     elif kind == "twist":
         got["thigh.L raised"] = _angle(_dir(rig, "thigh.L"), down)
         need["thigh.L raised"] = 35
+        got["chest turn"] = _turn(rig, "spine_03")[0]
+        need["chest turn"] = 25
+        got["head turn"] = _turn(rig, "head")[0]
+        need["head turn"] = 45
     elif kind == "sit":
         for s in "LR":
             got[f"thigh.{s} raised"] = _angle(_dir(rig, f"thigh.{s}"), down)
@@ -241,6 +272,9 @@ def reached(rig, kind, rest_hips):
 
 
 def apply_pose(rig, kind):
+    """Set the controls for a pose. Returns the controls the pose needs that the rig lacks (a
+    finger control only counts when the rig has that finger)."""
+    missing = []
     for pb in rig.pose.bones:
         pb.matrix_basis.identity()
         for p in ("roll", "bank"):
@@ -254,6 +288,8 @@ def apply_pose(rig, kind):
     for name, (what, v) in values.items():
         pb = rig.pose.bones.get(name)
         if pb is None:
+            if name[2:] in rig.data.bones or not name.startswith(("c_thumb", "c_index", "c_middle", "c_ring", "c_pinky")):
+                missing.append(name)
             continue
         if what == "loc":
             pb.location = v
@@ -266,6 +302,31 @@ def apply_pose(rig, kind):
             pb.rotation_euler = v.to_euler(pb.rotation_mode)
     rig.update_tag()
     bpy.context.view_layer.update()
+    return missing
+
+
+DEFORMERS = {"CORRECTIVE_SMOOTH", "SMOOTH", "LAPLACIANSMOOTH", "SURFACE_DEFORM", "MESH_DEFORM", "LATTICE",
+             "SHRINKWRAP", "HOOK", "CAST", "WARP", "WAVE", "SIMPLE_DEFORM", "DATA_TRANSFER"}
+
+
+def key_poses(rig):
+    """Key the rest pose and the frozen test poses on the rig, nine frames apart, for the export
+    check (not the add-on's own test motion, which the climb may change). Returns the frames."""
+    frames = []
+    for i, kind in enumerate(("rest",) + POSES):
+        f = 1 + 9 * i
+        apply_pose(rig, kind)
+        for pb in rig.pose.bones:
+            if not pb.name.startswith("c_"):
+                continue
+            pb.keyframe_insert("location", frame=f)
+            pb.keyframe_insert({"QUATERNION": "rotation_quaternion", "AXIS_ANGLE": "rotation_axis_angle"}.get(
+                pb.rotation_mode, "rotation_euler"), frame=f)
+            pb.keyframe_insert("scale", frame=f)
+            if "ik" in pb:
+                pb.keyframe_insert('["ik"]', frame=f)
+        frames.append(f)
+    return list(range(frames[0], frames[-1] + 1))
 
 
 def islands(n, E):
@@ -361,15 +422,25 @@ def deform(rig, meshes, height):
     for i, p in enumerate(P0):
         kd.insert(p, i)
     kd.balance()
-    r = 0.002 * height
+    r = 0.001 * height  # touching: within a thousandth of the height
     for i, p in enumerate(P0):
-        for _, j, _ in kd.find_range(p, r):
-            if j > i and lab[j] != lab[i]:
-                pa.append(i)
-                pb_.append(j)
-                break
+        near = [(d, j) for _, j, d in kd.find_range(p, r) if j > i and lab[j] != lab[i]]
+        if near:
+            pa.append(i)
+            pb_.append(min(near)[1])
     pa, pb_ = np.array(pa, np.int64), np.array(pb_, np.int64)
-    D0 = np.linalg.norm(P0[pa] - P0[pb_], axis=1) if len(pa) else np.zeros(0)
+    twins = len(order[same])  # the first pairs are seam twins: each side's only partner is the other
+    R = 0.01 * height
+    near_b, near_a = [], []
+    for k, (a, b) in enumerate(zip(pa, pb_)):
+        if k < twins:
+            near_b.append(np.array([b]))
+            near_a.append(np.array([a]))
+            continue
+        near_b.append(np.array([j for _, j, _ in kd.find_range(P0[b], R) if lab[j] == lab[b]][:24] or [b]))
+        near_a.append(np.array([j for _, j, _ in kd.find_range(P0[a], R) if lab[j] == lab[a]][:24] or [a]))
+    da0 = np.array([np.linalg.norm(P0[nb] - P0[a], axis=1).min() for a, nb in zip(pa, near_b)]) if len(pa) else np.zeros(0)
+    db0 = np.array([np.linalg.norm(P0[nb] - P0[b], axis=1).min() for b, nb in zip(pb_, near_a)]) if len(pa) else np.zeros(0)
     # Small pieces (a helmet, a buckle, a cuff) should move rigidly.
     ids, inv = np.unique(lab, return_inverse=True)
     lo = np.full((len(ids), 3), np.inf)
@@ -377,10 +448,45 @@ def deform(rig, meshes, height):
     np.minimum.at(lo, inv, P0)
     np.maximum.at(hi, inv, P0)
     small = np.linalg.norm(hi - lo, axis=1) < 0.1 * height
+    joints = np.array([np.array(rig.matrix_world @ b.head_local) for b in rig.data.bones if b.use_deform]
+                      + [np.array(rig.matrix_world @ b.tail_local) for b in rig.data.bones if b.use_deform])
+    pad = 0.02 * height
+    spans = np.array([((joints >= lo[k] - pad) & (joints <= hi[k] + pad)).all(1).any() for k in range(len(ids))]) \
+        if len(joints) else np.zeros(len(ids), bool)
     edge_piece = inv[E[:, 0]] if len(E) else np.zeros(0, np.int64)
+    # Points in the middle of each limb bone, chosen by geometry: they should ride along with it.
+    # Compared in the bone's own frame by distance along and from its axis, so a forearm twisting
+    # its skin (as it should) is not counted.
+    mw = rig.matrix_world
+    deform = [b for b in rig.data.bones if b.use_deform and b.get("rf_role") != "root"]
+    segs = [(np.array(mw @ b.head_local), np.array(mw @ b.tail_local)) for b in deform]
+
+    def seg_dist(pts, h, t):
+        d = t - h
+        u = np.clip((pts - h) @ d / max(d @ d, 1e-12), 0, 1)
+        return np.linalg.norm(pts - (h + u[:, None] * d), axis=1), u
+
+    dist_all = np.stack([seg_dist(P0, h, t)[0] for h, t in segs], 1) if segs else np.zeros((len(P0), 0))
+    nearest = dist_all.argmin(1) if len(segs) else np.zeros(len(P0), int)
+    riders = {}
+    for j, b in enumerate(deform):
+        base = b.get("rf_role", "").partition(".")[0]
+        if base not in ("upperarm", "forearm", "thigh", "shin"):
+            continue
+        d, u = seg_dist(P0, *segs[j])
+        pick = np.flatnonzero((nearest == j) & (u > 0.3) & (u < 0.7) & (d < 0.1 * height))
+        if len(pick) >= 8:
+            riders[b.name] = pick
+
+    def local(name, pts, posed):
+        M = np.array(mw @ (rig.pose.bones[name].matrix if posed else rig.data.bones[name].matrix_local))
+        q = (np.linalg.inv(M) @ np.c_[pts, np.ones(len(pts))].T).T[:, :3]
+        return q[:, 1], np.hypot(q[:, 0], q[:, 2])  # along the bone, out from its axis
+
+    rest_local = {n: local(n, P0[idx], False) for n, idx in riders.items()}
     res = {}
     for kind in POSES:
-        apply_pose(rig, kind)
+        missing = apply_pose(rig, kind)
         got, short = reached(rig, kind, rest_hips)
         P, _, _, B1, B2, _ = geometry()
         if len(P) != len(P0):
@@ -390,17 +496,34 @@ def deform(rig, meshes, height):
         ratio = L / L0
         torn = ratio > 3.0
         S = area(P, F) / np.maximum(S0, 1e-15)
-        D = np.linalg.norm(P[pa] - P[pb_], axis=1) - D0 if len(pa) else np.zeros(0)
+        lag = {}
+        for n, idx in riders.items():
+            y0, r0 = rest_local[n]
+            y1, r1 = local(n, P[idx], True)
+            lag[n] = float(np.percentile(np.hypot(y1 - y0, r1 - r0), 90)) / height
+        worst_lag = max(lag.items(), key=lambda kv: kv[1]) if lag else ("", 0.0)
+        # Gaps: both sides of a pair lose the other piece (sliding layers keep one side covered).
+        if len(pa):
+            da = np.array([np.linalg.norm(P[nb] - P[a], axis=1).min() for a, nb in zip(pa, near_b)])
+            db = np.array([np.linalg.norm(P[nb] - P[b], axis=1).min() for b, nb in zip(pb_, near_a)])
+            D = np.minimum(da - da0, db - db0)
+        else:
+            D = np.zeros(0)
         bend = np.zeros(len(ids))
         if len(E):
             np.maximum.at(bend, edge_piece, np.abs(ratio - 1.0))
         out = {
-            "reached": got, "not_reached": short,
+            "reached": got, "not_reached": short, "missing_controls": missing,
             "stretched_permille": round(float((ratio > 2.5).mean() * 1000), 2) if len(E) else 0.0,
             "worst": round(float(ratio.max()), 1) if len(E) else 1.0,
             "tears": int((torn & (L > 0.004 * height)).sum()), "big_tears": int((torn & (L > 0.01 * height)).sum()),
             "gaps": int((D > 0.004 * height).sum()), "big_gaps": int((D > 0.01 * height).sum()),
-            "rigid_bent": int((small & (bend > 0.05)).sum()), "small_pieces": int(small.sum()),
+            "rigid_bent": int((small & ~spans & (bend > 0.05)).sum()), "small_pieces": int(small.sum()),
+            "bent_pieces": [{"center": [round(c / height, 3) for c in (lo[k] + hi[k]) / 2],
+                             "size": round(float(np.linalg.norm(hi[k] - lo[k])) / height, 3),
+                             "bend": round(float(bend[k]), 3)}
+                            for k in np.flatnonzero(small & ~spans & (bend > 0.05))[:8]],
+            "lag": round(worst_lag[1], 4), "lag_bone": worst_lag[0],
             "collapsed_permille": round(float(S0[S < 0.3].sum() / total * 1000), 2),
             "smeared_permille": round(float(S0[S > 3.0].sum() / total * 1000), 2),
         }
@@ -548,11 +671,16 @@ JOINT_OF_ROLE = {"upperarm": "shoulder", "forearm": "elbow", "hand": "wrist", "t
 
 def rig_joints(rig, answer, height):
     """The finished rig's deform bones against the answer, as a share of height: what the user gets."""
-    errs = {}
+    errs, seen = {}, set()
     for b in rig.data.bones:
+        if not b.use_deform:  # only what deforms the skin counts
+            continue
         base, _, side = b.get("rf_role", "").partition(".")
         key = f"{JOINT_OF_ROLE.get(base)}.{side}"
         if key in answer:
+            if key in seen:
+                return {"error": f"two deform bones claim {key}"}
+            seen.add(key)
             errs[key] = round(float(np.linalg.norm(np.array(rig.matrix_world @ b.head_local) - np.array(answer[key]))) / height, 4)
     missing = sorted(k for k in answer if k not in errs)
     return {"mean": round(float(np.mean(list(errs.values()))), 4) if errs else None,
@@ -563,14 +691,16 @@ def deform_weights(rig, meshes):
     """Per vertex, only the weights on the rig's deform bones: vertices with none, the most bones on
     one vertex, and vertices whose weights do not add up to one."""
     deform = {b.name for b in rig.data.bones if b.use_deform}
+    root = {b.name for b in rig.data.bones if b.get("rf_role") == "root"}  # it never moves in a pose
     out = {"vertices": 0, "unweighted": 0, "max_influences": 0, "bad_sum": 0}
     for m in meshes:
         idx = {g.index for g in m.vertex_groups if g.name in deform}
+        body = {g.index for g in m.vertex_groups if g.name in deform and g.name not in root}
         for v in m.data.vertices:
             w = [g.weight for g in v.groups if g.group in idx and g.weight > 0.001]
             out["vertices"] += 1
             out["max_influences"] = max(out["max_influences"], len(w))
-            if not w:
+            if not any(g.group in body and g.weight > 0.001 for g in v.groups):
                 out["unweighted"] += 1
             elif abs(sum(w) - 1.0) > 0.02:
                 out["bad_sum"] += 1
@@ -589,6 +719,24 @@ def main():
         else:
             bpy.ops.wm.open_mainfile(filepath=a["source"], load_ui=False)
             answer = answer_from_variant()
+        # Nothing that holds the answer may reach the rigger: the variant's stored joints, the
+        # stripped artist skeleton and its actions. Then save to a neutral file and reopen it, so
+        # neither its path nor any name gives the character away.
+        bpy.context.scene.pop("rf_answer", None)
+        for coll in (bpy.data.armatures, bpy.data.actions):
+            for item in list(coll):
+                coll.remove(item)
+        for i, m in enumerate(bpy.data.materials):
+            m.name = f"mat{i:02d}"
+        for i, c in enumerate(bpy.data.collections):
+            c.name = f"col{i:02d}"
+        for i, im in enumerate(bpy.data.images):
+            im.name = f"img{i:02d}"
+        for o in bpy.data.objects:  # deformers engines do not run (they would hide tears)
+            if o.type == "MESH":
+                for md in o.modifiers:
+                    if md.type in DEFORMERS:
+                        md.show_viewport = False
         # The character, fixed before Rigifier runs: every visible mesh with faces, renamed so no
         # name can be special-cased, its point counts and its height measured here.
         meshes = [o for o in bpy.data.objects if o.type == "MESH" and o.visible_get() and len(o.data.polygons)]
@@ -597,6 +745,12 @@ def main():
                 artist[1][f"mesh{i:02d}"] = artist[1].pop(o.name)
             o.name = f"mesh{i:02d}"
             o.data.name = f"mesh{i:02d}"
+        bpy.data.orphans_purge(do_local_ids=True, do_linked_ids=True, do_recursive=True)
+        import tempfile
+        neutral = os.path.join(tempfile.mkdtemp(), "character.blend")
+        bpy.ops.wm.save_as_mainfile(filepath=neutral)
+        bpy.ops.wm.open_mainfile(filepath=neutral, load_ui=False)
+        meshes = [bpy.data.objects[f"mesh{i:02d}"] for i in range(len(meshes))]
         counts = {o.name: len(o.data.vertices) for o in meshes}
         before = meshes[0].matrix_world.copy()
         mods = {o.name: {md.name for md in o.modifiers} for o in meshes}
@@ -636,6 +790,9 @@ def main():
                                                  for h, t in artist[2]], artist[3])
         skinned = set(pipeline.skinned_meshes(rig))
         res["unskinned"] = sorted(o.name for o in meshes if o not in skinned)
+        toes = [b for b in rig.data.bones if b.get("rf_role", "").startswith("toe.")]
+        res["faces_front"] = bool(toes) and all((rig.matrix_world.to_3x3() @ (b.tail_local - b.head_local)).y < 0
+                                               for b in toes)
         res["topology_changed"] = sorted(o.name for o in meshes if len(o.data.vertices) != counts[o.name])
         if answer:
             res["answer"] = answer
@@ -656,10 +813,11 @@ def main():
         blend = os.path.join(out, "rigged.blend")
         bpy.ops.wm.save_as_mainfile(filepath=blend)
         if a.get("export", True):
-            bl.do_export({"blend": blend, "out": out, "engines": ["UNITY", "UNREAL", "GODOT"], "motion": True})
+            bl.do_export({"blend": blend, "out": out, "engines": ["UNITY", "UNREAL", "GODOT"], "keyer": key_poses})
             exp = json.load(open(os.path.join(out, "export.json")))
-            res["export"] = {e: {k: v["check"].get(k) for k in ("pose_error_mm", "missing_bones", "clips", "anim", "bones")}
-                             for e, v in exp.items()}
+            res["export"] = {e: {k: v["check"].get(k) for k in ("pose_error_mm", "missing_bones", "clips", "anim", "bones",
+                                                                 "skinned_meshes")} for e, v in exp.items()}
+            res["export_meshes"] = len(skinned)
     except Exception as e:  # noqa: BLE001
         res["error"] = f"{type(e).__name__}: {e}"
         res["trace"] = traceback.format_exc()[-2000:]
