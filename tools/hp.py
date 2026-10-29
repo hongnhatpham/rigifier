@@ -67,12 +67,14 @@ git fetch -q origin
 git checkout -q -B {branch} origin/{branch}
 git reset -q --hard origin/{branch}
 git clean -q -fd -e evals/rig/.cache -e evals/rig/history.jsonl""")
-    changed = [f for f in git("status", "--porcelain", "--untracked-files=all").splitlines()]
+    status = subprocess.run(["git", "-C", LOCAL, "status", "--porcelain", "--untracked-files=all"],
+                            capture_output=True, text=True, check=True).stdout  # unstripped: columns matter
+    changed = [line for line in status.splitlines() if line.strip()]
     for line in changed:
         path = line[3:].strip().strip('"')
         if line[:2].strip() == "D" or not os.path.isfile(os.path.join(LOCAL, path)):
             continue
-        remote = REPO + "\\" + path.replace("/", "\\")
+        remote = (REPO + "/" + path).replace("\\", "/")
         ps(f"New-Item -ItemType Directory -Force '{os.path.dirname(remote)}' | Out-Null")
         scp(os.path.join(LOCAL, path), remote)
     print(f"HP on {branch} at {git('rev-parse', '--short', 'HEAD')}" + (f" plus {len(changed)} changed file(s)" if changed else ""))
