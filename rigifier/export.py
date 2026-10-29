@@ -98,10 +98,14 @@ def export(context, rig, engine, filepath, animations=True):
     for o in [rig, *meshes]:
         o.hide_set(False)
         o.select_set(True)
+    missed = [o.name for o in [rig, *meshes] if not o.select_get()]
+    if missed:
+        raise RuntimeError(f"Can't export {', '.join(missed)}: show it in the viewport and include its collection")
     context.view_layer.objects.active = rig
     actions = rig_actions(rig) if animations else []
     shape_keys = any(m.data.shape_keys for m in meshes)
     tracks = _clip_tracks(rig, actions)
+    folded = _fold_twist(rig, meshes) if engine in ("UNITY", "GODOT") else None
     try:
         with _Renamed(rig, engine):
             if engine in ("UNITY", "UNREAL"):
@@ -145,6 +149,7 @@ def export(context, rig, engine, filepath, animations=True):
                     export_rest_position_armature=True,
                 )
     finally:
+        _unfold_twist(rig, meshes, folded)
         _remove_tracks(rig, tracks)
         context.scene.frame_set(frame)
         for o, h in hidden.items():
@@ -160,6 +165,54 @@ def export(context, rig, engine, filepath, animations=True):
     return lines
 
 
+def _group(ob, name):
+    vg = ob.vertex_groups.get(name)
+    if vg is None:
+        return {}
+    return {v.index: g.weight for v in ob.data.vertices for g in v.groups if g.group == vg.index}
+
+
+def _fold_twist(rig, meshes):
+    """Engines that retarget onto a humanoid profile leave extra bones still, so a twist bone would
+    pinch retargeted clips: hand its skin back to the forearm and leave it out of the file."""
+    saved = {}
+    for s in ("L", "R"):
+        tw, fa = f"forearm_twist.{s}", f"forearm.{s}"
+        if tw not in rig.data.bones:
+            continue
+        rig.data.bones[tw].use_deform = False
+        for m in meshes:
+            t, f = _group(m, tw), _group(m, fa)
+            if not t:
+                continue
+            saved[(m.name, s)] = (t, f)
+            vg = m.vertex_groups.get(fa) or m.vertex_groups.new(name=fa)
+            for i, w in t.items():
+                vg.add([i], f.get(i, 0.0) + w, "REPLACE")
+            m.vertex_groups.remove(m.vertex_groups[tw])
+    return saved
+
+
+def _unfold_twist(rig, meshes, saved):
+    if saved is None:
+        return
+    for s in ("L", "R"):
+        if f"forearm_twist.{s}" in rig.data.bones:
+            rig.data.bones[f"forearm_twist.{s}"].use_deform = True
+    by_name = {m.name: m for m in meshes}
+    for (mname, s), (t, f) in saved.items():
+        m = by_name[mname]
+        fa = m.vertex_groups[f"forearm.{s}"]
+        for i in t:
+            if i in f:
+                fa.add([i], f[i], "REPLACE")
+            else:
+                fa.remove([i])
+        tw = m.vertex_groups.new(name=f"forearm_twist.{s}")
+        for i, w in t.items():
+            tw.add([i], w, "REPLACE")
+
+
 def _paths(act):
     try:
         return [fc.data_path for layer in act.layers for strip in layer.strips
@@ -173,7 +226,7 @@ def _used_by(ob):
     if not ad:
         return set()
     acts = {ad.action} if ad.action else set()
-    acts |= {st.action for tr in ad.nla_tracks for st in tr.strips if st.action}
+    acts |= {st.action for tr in ad.nla_tracks if not tr.mute for st in tr.strips if st.action and not st.mute}
     return acts
 
 
@@ -209,6 +262,8 @@ def _clip_tracks(rig, actions):
             st.action_slot = act.slots[0]
         made.append(tr)
     rig["rf_export_action"] = ad.action.name if ad.action else ""
+    slot = getattr(ad, "action_slot", None)
+    rig["rf_export_slot"] = slot.identifier if slot else ""
     ad.action = None  # the active action would play on top of every strip
     return made
 
@@ -220,14 +275,21 @@ def _remove_tracks(rig, tracks):
     prev = rig.get("rf_export_action")
     if prev and prev in bpy.data.actions:
         ad.action = bpy.data.actions[prev]
-        if hasattr(ad, "action_slot") and ad.action_slot is None and len(ad.action.slots):
-            ad.action_slot = ad.action.slots[0]
-    if "rf_export_action" in rig:
-        del rig["rf_export_action"]
+        if hasattr(ad, "action_slot"):
+            slot = next((sl for sl in ad.action.slots if sl.identifier == rig.get("rf_export_slot")), None)
+            if slot is not None:
+                ad.action_slot = slot
+            elif ad.action_slot is None and len(ad.action.slots):
+                ad.action_slot = ad.action.slots[0]
+    for k in ("rf_export_action", "rf_export_slot"):
+        if k in rig:
+            del rig[k]
 
 
 TIPS = {
     "UNITY": ["Unity: Rig > Animation Type: Humanoid", "Model > tick Bake Axis Conversion"],
+    # Twist bones are folded into the forearms for Unity and Godot (their retargeting leaves extra
+    # bones still) and kept for Unreal, whose mannequin has the same twist bones.
     "UNREAL": ["Unreal: import as Skeletal Mesh", "UE mannequin clips retarget by name"],
     "GODOT": ["Godot: Advanced Import > Skeleton3D", "Bone Map: SkeletonProfileHumanoid"],
 }

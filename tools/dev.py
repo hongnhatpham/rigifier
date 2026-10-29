@@ -62,6 +62,7 @@ def main():
     ap.add_argument("command", choices=["fixtures", "variants", "rig", "parts", "workflow", "yardstick", "export", "build", "ui", "list"])
     ap.add_argument("names", nargs="*")
     ap.add_argument("--no-render", action="store_true")
+    ap.add_argument("--kinds", default="", help="variants to make, comma separated (default: all)")
     ap.add_argument("--no-fingers", action="store_true")
     ap.add_argument("--method", default="heat", choices=["heat", "voxel"],
                     help="skin weights: Blender bone heat, or distance through the body")
@@ -75,7 +76,8 @@ def main():
     elif a.command == "variants":
         bad = 0
         for n in names(a.names or ["male_realistic", "male_stylized"]):
-            bad |= blender("variants", {"rigged": os.path.join(OUT, n, "rigged.blend"), "name": n, "out": FIXTURES})
+            bad |= blender("variants", {"rigged": os.path.join(OUT, n, "rigged.blend"), "name": n, "out": FIXTURES,
+                                        **({"kinds": a.kinds.split(",")} if a.kinds else {})})
         sys.exit(bad)
     elif a.command == "yardstick":
         # Characters with artist weights: Rigifier's weights are scored against them per method.

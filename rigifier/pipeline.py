@@ -34,23 +34,43 @@ def skinned_meshes(rig):
     return [o for o in bpy.data.objects if o.type == "MESH" and rig_of(o) == rig]
 
 
+def _box(o):
+    pts = np.array([o.matrix_world @ Vector(c) for c in o.bound_box])
+    return pts.min(0), pts.max(0)
+
+
+def _overlaps(o, others):
+    lo, hi = _box(o)
+    for m in others:
+        a, b = _box(m)
+        if (lo <= b).all() and (a <= hi).all():
+            return True
+    return False
+
+
 def character_meshes(context):
-    """What to rig: with a rig active, its own meshes (plus any extra selected mesh); otherwise
-    the selected meshes, or every visible mesh that is not a floor or another rig's."""
+    """What to rig: with a rig active, its own meshes (plus selected meshes that touch them);
+    otherwise the selected meshes, or every visible mesh that is not a floor or another rig's."""
     sel = [o for o in context.selected_objects if o.type == "MESH"]
     rig = rig_of(context.active_object)
     if rig is not None and all(rig_of(o) in (rig, None) for o in sel):
         own = skinned_meshes(rig)
-        return own + [o for o in sel if o not in own]
+        return own + [o for o in sel if o not in own and _overlaps(o, own)]
     if sel:
         return sel
+    cand = [o for o in context.visible_objects
+            if o.type == "MESH" and not o.name.startswith("WGT-") and rig_of(o) is None]
+    if not cand:
+        return []
+    lows = {o: _box(o)[0][2] for o in cand}
     out = []
-    for o in context.visible_objects:
-        if o.type != "MESH" or o.name.startswith("WGT-") or rig_of(o) is not None:
-            continue
-        d = sorted(o.dimensions)
-        if d[2] > 0 and d[0] < 0.01 * d[2] and len(o.data.vertices) < 100:
-            continue  # a ground plane or a card, not a character
+    for o in cand:
+        lo, hi = _box(o)
+        d = hi - lo
+        flat = d[2] < 0.02 * max(d[0], d[1])
+        others_low = min((z for m, z in lows.items() if m is not o), default=lo[2])
+        if flat and hi[2] <= others_low + 0.01 * max(d[0], d[1]):
+            continue  # a ground plane under the character (lash and hair cards stay)
         out.append(o)
     return out
 

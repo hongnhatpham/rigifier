@@ -38,12 +38,33 @@ def _fcurve(rig, path):
     return next((fc for fc in curves if fc.data_path == path), None)
 
 
+def _keying(context, rig, prop_owner, prop):
+    """Switches are keyed when auto-key is on or the switch is already animated."""
+    path = f'pose.bones["{prop_owner}"]["{prop}"]'
+    return context.scene.tool_settings.use_keyframe_insert_auto or _fcurve(rig, path) is not None
+
+
+def _hold_before(context, rig, names):
+    """Key controls on the frame before a space switch, as they are there, so they do not drift
+    toward the switch's compensated values over the frames leading up to it."""
+    scene = context.scene
+    frame = scene.frame_current
+    scene.frame_set(frame - 1)
+    for n in names:
+        p = rig.pose.bones[n]
+        p.keyframe_insert("location", frame=frame - 1)
+        p.keyframe_insert("rotation_quaternion" if p.rotation_mode == "QUATERNION" else "rotation_euler",
+                          frame=frame - 1)
+        p.keyframe_insert("scale", frame=frame - 1)
+    scene.frame_set(frame)
+
+
 def _key(context, rig, names, prop_owner, prop, old_value):
     """Key the switch so it holds in animation: the old value on the frame before, the new one on
     this frame, both stepped, plus the controls that moved. Keys when auto-key is on or the switch
     is already animated."""
     path = f'pose.bones["{prop_owner}"]["{prop}"]'
-    if not (context.scene.tool_settings.use_keyframe_insert_auto or _fcurve(rig, path)):
+    if not _keying(context, rig, prop_owner, prop):
         return
     frame = context.scene.frame_current
     owner = rig.pose.bones[prop_owner]
@@ -116,6 +137,8 @@ def snap_limb(context, rig, limb, side, to_ik):
 def switch_space(context, rig, ctl, value):
     """Make control `ctl` follow another space while it stays exactly where it is."""
     pb = rig.pose.bones[ctl]
+    if _keying(context, rig, ctl, "space"):
+        _hold_before(context, rig, [ctl])
     _update(context)
     m = pb.matrix.copy()
     old = pb["space"]

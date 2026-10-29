@@ -483,7 +483,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         if only_near:
             cols = [j for j, nm in enumerate(names) if nm in only_near]
             keep = Wo[:, cols].sum(1) <= 0 if cols else None
-        _write(ob, Wo, names, keep)
+        _write(ob, Wo, names, keep, max_influences)
         _hook(ob, rig)
     return rep.done()
 
@@ -521,16 +521,24 @@ def _read(ob, names):
     return W
 
 
-def _write(ob, W, names, keep_rows=None):
+def _write(ob, W, names, keep_rows=None, max_influences=4):
     """Replace ob's weights for `names` with W. Locked vertex groups keep their weights (the rest
-    of each vertex shares what is left), and rows in keep_rows keep all their old weights."""
-    old = _read(ob, names)
+    of each vertex shares what is left, within the weight limit), and rows in keep_rows keep all
+    their old weights."""
     locked = {vg.name for vg in ob.vertex_groups if vg.name in names and vg.lock_weight}
     W = W.copy()
+    if locked or keep_rows is not None:
+        old = _read(ob, names)
     if locked:
         lk = np.array([n in locked for n in names])
+        n_locked = np.minimum((old[:, lk] > 0).sum(1), max_influences)
         free = np.clip(1.0 - old[:, lk].sum(1, keepdims=True), 0.0, 1.0)
         rest = W[:, ~lk]
+        # Locked weights count toward the limit: keep only as many new bones as still fit.
+        for k in range(max_influences + 1):
+            rows = n_locked == k
+            if rows.any():
+                rest[rows] = clean(rest[rows], max(max_influences - k, 0) or 1, 0.0) * (k < max_influences)
         tot = rest.sum(1, keepdims=True)
         W[:, ~lk] = np.divide(rest, tot, out=np.zeros_like(rest), where=tot > 0) * free
         W[:, lk] = old[:, lk]

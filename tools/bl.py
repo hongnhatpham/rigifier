@@ -609,7 +609,7 @@ def _reimport(path, want=None):
 def variants(a):
     """Fixtures made from a rigged one: T pose (arms lifted level), tiny scale, facing +Y."""
     src = a["rigged"]
-    for kind in ("tpose", "tiny", "backwards", "legs_together"):
+    for kind in a.get("kinds", ("tpose", "tiny", "backwards", "legs_together")):
         bpy.ops.wm.open_mainfile(filepath=src, load_ui=False)
         r = next(o for o in bpy.data.objects if pipeline.is_rig(o))
         meshes = pipeline.skinned_meshes(r)
@@ -622,6 +622,14 @@ def variants(a):
                 r.pose.bones[f"c_thigh_fk.{s}"].rotation_quaternion = motion._local(
                     r, f"thigh.{s}", (0, sign, 0), ang)
             bpy.context.view_layer.update()
+        if kind == "arms_down":  # arms hanging close to the hips, elbows a little bent
+            for s, sign in (("L", 1), ("R", -1)):
+                d = r.data.bones[f"upperarm.{s}"].vector.normalized()
+                ang = math.radians(78) - math.asin(-d.z)
+                r.pose.bones[f"c_upperarm_fk.{s}"].rotation_quaternion = motion._local(
+                    r, f"upperarm.{s}", (0, sign, 0), ang)
+                r.pose.bones[f"c_forearm_fk.{s}"].rotation_euler = (-0.25, 0, 0)
+            bpy.context.view_layer.update()
         if kind == "tpose":
             for s, sign in (("L", 1), ("R", -1)):
                 d = r.data.bones[f"upperarm.{s}"].vector.normalized()
@@ -631,7 +639,7 @@ def variants(a):
             bpy.context.view_layer.update()
         dg = bpy.context.evaluated_depsgraph_get()
         for m in meshes:
-            baked = kind in ("tpose", "legs_together")
+            baked = kind in ("tpose", "legs_together", "arms_down")
             me = bpy.data.meshes.new_from_object(m.evaluated_get(dg)) if baked else m.data.copy()
             mw = m.matrix_world.copy()
             m.parent = None
@@ -773,6 +781,32 @@ def workflow_check(a):
     after = {v.index: g.weight for v in body.data.vertices for g in v.groups if g.group == head.index}
     out["locked_group_kept"] = head.lock_weight and max(
         (abs(after.get(i, 0) - w) for i, w in before.items()), default=0) < 0.002
+    # 4b. A space switch mid-animation must not make the hand drift on the frames before it.
+    from rigifier import snap as rsnap
+    scene = bpy.context.scene
+    scene.tool_settings.use_keyframe_insert_auto = True
+    rsnap.snap_limb(bpy.context, r, "arm", "L", True)
+    hand = r.pose.bones["c_hand_ik.L"]
+    for f, dz in ((1, 0.0), (20, 0.15)):
+        scene.frame_set(f)
+        hand.location = (0, 0, dz)
+        hand.keyframe_insert("location", frame=f)
+    seen = {}
+    for f in (10, 19):
+        scene.frame_set(f)
+        seen[f] = (r.matrix_world @ r.pose.bones["hand.L"].head).copy()
+    scene.frame_set(20)
+    rsnap.switch_space(bpy.context, r, "c_hand_ik.L", 2)
+    drift = 0.0
+    for f in (10, 19):
+        scene.frame_set(f)
+        drift = max(drift, ((r.matrix_world @ r.pose.bones["hand.L"].head) - seen[f]).length)
+    out["space_switch_drift_mm"] = round(drift * 1000, 3)
+    scene.tool_settings.use_keyframe_insert_auto = False
+    test_act = r.animation_data.action
+    r.animation_data.action = None
+    bpy.data.actions.remove(test_act)  # the check's own keys are not a clip to export
+    motion._clear_pose(r)
     # 5. Two characters in one file: each export holds only its own clips.
     motion.start(bpy.context, r)
     mine = r.animation_data.action
@@ -787,7 +821,17 @@ def workflow_check(a):
     clips = [act.name for act in rexport.rig_actions(r)]
     out["export_own_clips_only"] = clips == ["mine_walk"]
     path = os.path.join(a["out"], "two_rigs.glb")
-    rexport.export(bpy.context, r, "GODOT", path)
+
+    def groups():
+        return {n: rexport._group(body, n) for n in ("forearm.L", "forearm_twist.L")}
+
+    before_groups = groups()
+    rexport.export(bpy.context, r, "GODOT", path)  # Godot folds twist bones for the file only
+    after_groups = groups()
+    out["twist_weights_restored"] = all(
+        set(before_groups[n]) == set(after_groups[n])
+        and max((abs(before_groups[n][i] - after_groups[n][i]) for i in before_groups[n]), default=0) < 1e-4
+        for n in before_groups) and bool(before_groups["forearm_twist.L"])
     import json as _json
     import struct
     with open(path, "rb") as f:
