@@ -1,0 +1,859 @@
+"""Find a humanoid's joints from its meshes alone, with no markers to place.
+
+The character stands upright (Z up) in a T or A pose and faces -Y, Blender's front view. Everything
+here works on a point cloud sampled from the surface and on its front silhouette, so it does not
+care whether the meshes are closed, split into pieces, or layered with clothes.
+
+All positions are world space. Joint names use a `.L` / `.R` suffix for the character's own sides:
+`.L` is +X.
+"""
+
+from __future__ import annotations
+
+
+import numpy as np
+
+FINGERS = ("thumb", "index", "middle", "ring", "pinky")
+DEBUG: dict = {}  # tools/ fill this to inspect the hand pictures
+
+
+class DetectError(Exception):
+    """Raised when the meshes do not look like a standing humanoid."""
+
+
+# --- geometry helpers --------------------------------------------------------------------------
+
+
+def sample_surface(V, T, spacing, seed=0):
+    """Vertices plus random points on every triangle, about four per spacing-sized square."""
+    a, b, c = V[T[:, 0]], V[T[:, 1]], V[T[:, 2]]
+    area = 0.5 * np.linalg.norm(np.cross(b - a, c - a), axis=1)
+    n = np.minimum(np.ceil(area / (spacing * spacing) * 4.0), 5000).astype(np.int64)
+    idx = np.repeat(np.arange(len(T)), n)
+    rng = np.random.default_rng(seed)
+    r1 = np.sqrt(rng.random(len(idx)))
+    r2 = rng.random(len(idx))
+    w0, w1, w2 = 1.0 - r1, r1 * (1.0 - r2), r1 * r2
+    P = a[idx] * w0[:, None] + b[idx] * w1[:, None] + c[idx] * w2[:, None]
+    return np.concatenate([V, P]).astype(np.float64)
+
+
+def _runs(row):
+    """(start, end) pairs of True runs in a 1D bool array, end inclusive."""
+    d = np.flatnonzero(np.diff(np.concatenate(([0], row.astype(np.int8), [0]))))
+    return list(zip(d[0::2].tolist(), (d[1::2] - 1).tolist()))
+
+
+def _dilate(m):
+    o = m.copy()
+    o[1:] |= m[:-1]
+    o[:-1] |= m[1:]
+    o[:, 1:] |= m[:, :-1]
+    o[:, :-1] |= m[:, 1:]
+    return o
+
+
+def _close(m):
+    return ~_dilate(~_dilate(m))
+
+
+def _smooth(a, k=3):
+    if len(a) < k:
+        return a
+    pad = k // 2
+    p = np.pad(a, pad, mode="edge")
+    return np.array([np.median(p[i:i + k]) for i in range(len(a))])
+
+
+def _mirror(p, cx):
+    return np.array([2.0 * cx - p[0], p[1], p[2]])
+
+
+def _unit(v):
+    n = np.linalg.norm(v)
+    return v / n if n > 1e-12 else v
+
+
+# --- the detector ------------------------------------------------------------------------------
+
+
+class Body:
+    """A sampled character with its front silhouette, and the queries detection needs."""
+
+    def __init__(self, V, T):
+        if len(V) < 8 or len(T) < 4:
+            raise DetectError("The selection has almost no geometry.")
+        lo, hi = V.min(0), V.max(0)
+        self.H = float(hi[2] - lo[2])
+        if self.H <= 1e-6:
+            raise DetectError("The selection is flat, so there is no height to rig.")
+        self.zmin = float(lo[2])
+        self.vs = self.H / 160.0
+        self.P = sample_surface(V, T, self.vs * 0.5)
+        self.V, self.T = V, T
+        self.lo, self.hi = self.P.min(0), self.P.max(0)
+        P, vs = self.P, self.vs
+        ix = np.floor((P[:, 0] - self.lo[0]) / vs).astype(int)
+        iz = np.floor((P[:, 2] - self.lo[2]) / vs).astype(int)
+        F = np.zeros((ix.max() + 1, iz.max() + 1), bool)
+        F[ix, iz] = True
+        self.F = _close(F)
+        self.nx, self.nz = self.F.shape
+        self.warnings: list[str] = []
+
+    # grid <-> world
+    def x(self, i):
+        return self.lo[0] + (i + 0.5) * self.vs
+
+    def z(self, k):
+        return self.lo[2] + (k + 0.5) * self.vs
+
+    def col(self, x):
+        return int(np.clip((x - self.lo[0]) / self.vs, 0, self.nx - 1))
+
+    def row(self, z):
+        return int(np.clip((z - self.lo[2]) / self.vs, 0, self.nz - 1))
+
+    def fz(self, f):
+        """Row at a fraction of the height."""
+        return self.row(self.zmin + f * self.H)
+
+    def run_at(self, k, c):
+        """The silhouette run of row k that holds column c, or the nearest one."""
+        runs = _runs(self.F[:, k])
+        if not runs:
+            return None
+        for s, e in runs:
+            if s <= c <= e:
+                return s, e
+        return min(runs, key=lambda r: min(abs(r[0] - c), abs(r[1] - c)))
+
+    def pts(self, x0=-np.inf, x1=np.inf, z0=-np.inf, z1=np.inf, y0=-np.inf, y1=np.inf):
+        P = self.P
+        m = (P[:, 0] >= x0) & (P[:, 0] <= x1) & (P[:, 2] >= z0) & (P[:, 2] <= z1)
+        if y0 > -np.inf or y1 < np.inf:
+            m &= (P[:, 1] >= y0) & (P[:, 1] <= y1)
+        return P[m]
+
+    def yspan(self, x0, x1, z0, z1):
+        q = self.pts(x0, x1, z0, z1)
+        if len(q) < 3:
+            return None
+        return float(q[:, 1].min()), float(q[:, 1].max())
+
+
+def detect(V, T, fingers=True):
+    """Return (joints, info) for a humanoid made of world-space vertices V and triangles T."""
+    b = Body(np.asarray(V, np.float64), np.asarray(T, np.int64))
+    H, vs, F = b.H, b.vs, b.F
+    J: dict[str, np.ndarray] = {}
+
+    # Centre line and crotch: legs apart leave the centre column empty up to the crotch.
+    cx = 0.5 * (b.lo[0] + b.hi[0])
+    c = b.col(cx)
+    crotch_k = None
+    for k in range(b.fz(0.12), b.fz(0.68)):
+        if F[c - 1:c + 2, k:k + 3].all():
+            crotch_k = k
+            break
+    legs_apart = (
+        crotch_k is not None
+        and crotch_k > b.fz(0.2)
+        and (~F[c, b.fz(0.06):crotch_k]).mean() > 0.75
+    )
+    if not legs_apart:
+        b.warnings.append("Legs not apart: hips estimated")
+        crotch_k = b.fz(0.47)
+
+    # Refine the centre on the belly, where only the torso is in the central run.
+    centres = []
+    for k in range(crotch_k + b.row(b.zmin + 0.04 * H) - b.row(b.zmin), crotch_k + b.fz(0.2) - b.fz(0.0)):
+        r = b.run_at(min(k, b.nz - 1), c)
+        if r:
+            centres.append(b.x(0.5 * (r[0] + r[1])))
+    if centres:
+        cx = float(np.median(centres))
+        c = b.col(cx)
+
+    # Head top: highest silhouette near the centre.
+    near = F[max(c - 3, 0):c + 4]
+    k_top = int(np.flatnonzero(near.any(0)).max())
+    top_z = b.z(k_top) + 0.5 * vs
+
+    # Width of the central run from the crotch up.
+    ks = np.arange(crotch_k, k_top + 1)
+    runs = [b.run_at(k, c) for k in ks]
+    w = np.array([(r[1] - r[0] + 1) if r else 0 for r in runs], float)
+    ws = _smooth(w, 3)
+
+    # Neck: the narrowest row that is narrow against both the head above and the shoulders below.
+    n = len(ws)
+    above = np.array([ws[i + 1:].max() if i + 1 < n else 0 for i in range(n)])
+    below = np.array([ws[:i].max() if i > 0 else 0 for i in range(n)])
+    lo_i = int(0.45 * n)
+    best, neck_i = 9.0, None
+    for i in range(lo_i, n - 2):
+        ref = min(above[i], below[i])
+        if ref <= 0:
+            continue
+        r = ws[i] / ref
+        if r < best:
+            best, neck_i = r, i
+    if neck_i is None or best > 0.92:
+        b.warnings.append("No clear neck: neck estimated")
+        neck_i = int(0.73 * n)
+    neck_k = int(ks[neck_i])
+    neck_z = b.z(neck_k)
+    sh_i = neck_i
+    while sh_i > 0 and ws[sh_i] < 2.0 * ws[neck_i]:
+        sh_i -= 1
+    neck_base_z = 0.5 * (neck_z + b.z(int(ks[sh_i])))
+    neck_base_z = min(neck_base_z, neck_z - 0.01 * H)
+    head_z = neck_z + 0.18 * (top_z - neck_z)
+
+    # Arms: the outermost silhouette above the knees is each hand's tip.
+    tips, armpits = {}, {}
+    k_min = b.fz(0.25)
+    for side, sign in (("L", 1), ("R", -1)):
+        sl = F[c + 1:, k_min:] if sign > 0 else F[:c, k_min:]
+        cols = np.flatnonzero(sl.any(1))
+        if len(cols) == 0:
+            raise DetectError("Could not find the arms.")
+        i_tip = (c + 1 + cols.max()) if sign > 0 else int(cols.min())
+        rows_at = np.flatnonzero(F[i_tip, k_min:]) + k_min
+        tips[side] = (b.x(i_tip) + sign * 0.5 * vs, b.z(int(np.median(rows_at))))
+        # Armpit: going down from the shoulders, where the arm leaves the central run.
+        thr = max(3, int(0.025 * H / vs))
+        k_ap = None
+        prev = None
+        for i in range(sh_i, 0, -1):
+            r = runs[i]
+            if not r:
+                continue
+            edge = r[1] if sign > 0 else r[0]
+            if prev is not None and sign * (prev - edge) > thr:
+                k_ap = int(ks[i])
+                break
+            prev = edge
+        armpits[side] = k_ap
+    arm_reach = min(abs(tips["L"][0] - cx), abs(tips["R"][0] - cx))
+    if arm_reach < 0.2 * H:
+        b.warnings.append("Arms low: T or A pose works best")
+
+    def torso_y(z, frac=0.62, half=None):
+        """A point between the front and back of the torso at height z (0 = front, 1 = back)."""
+        r = b.run_at(b.row(z), c)
+        hw = half if half is not None else (0.35 * (r[1] - r[0] + 1) * vs if r else 0.05 * H)
+        sp = b.yspan(cx - hw, cx + hw, z - vs, z + vs)
+        if sp is None:
+            return 0.5 * (b.lo[1] + b.hi[1])
+        return sp[0] + frac * (sp[1] - sp[0])
+
+    side_joints = {}
+    for side, sign in (("L", 1), ("R", -1)):
+        side_joints[side] = _arm(b, side, sign, cx, c, tips[side], armpits[side], neck_base_z, fingers)
+        side_joints[side].update(_leg(b, side, sign, cx, c, crotch_k, legs_apart))
+
+    # Symmetrise: average each left joint with the mirrored right one.
+    names_l = set(side_joints["L"])
+    names_r = set(side_joints["R"])
+    fl = {k for k in names_l if k.split("_")[0] in FINGERS}
+    fr = {k for k in names_r if k.split("_")[0] in FINGERS}
+    if fl != fr:
+        # Finger detection disagreed between hands: keep the hand with more fingers on both.
+        keep = "L" if len(fl) >= len(fr) else "R"
+        other = "R" if keep == "L" else "L"
+        for k in fl | fr:
+            side_joints[other].pop(k, None)
+        for k in (fl if keep == "L" else fr):
+            side_joints[other][k] = _mirror(side_joints[keep][k], cx)
+        side_joints[other]["hand_end"] = _mirror(side_joints[keep]["hand_end"], cx)
+    for k in side_joints["L"]:
+        if k.startswith("_"):
+            continue
+        avg = 0.5 * (side_joints["L"][k] + _mirror(side_joints["R"][k], cx))
+        J[k + ".L"] = avg
+        J[k + ".R"] = _mirror(avg, cx)
+    for k in ("_palm_n",):
+        nl = side_joints["L"][k]
+        nr = side_joints["R"][k] * np.array([-1.0, 1.0, 1.0])
+        J[k + ".L"] = _unit(nl + nr)
+        J[k + ".R"] = J[k + ".L"] * np.array([-1.0, 1.0, 1.0])
+
+    # Spine, from the hips to the base of the neck.
+    hip_z = 0.5 * (J["hip.L"][2] + J["hip.R"][2])
+    spine = {"hips": 0.0, "spine1": 0.22, "spine2": 0.45, "spine3": 0.7, "neck": 1.0}
+    for name, f in spine.items():
+        z = hip_z + f * (neck_base_z - hip_z)
+        J[name] = np.array([cx, torso_y(z, 0.6 if name != "neck" else 0.55), z])
+    neck_r = b.run_at(neck_k, c)
+    neck_hw = 0.4 * (neck_r[1] - neck_r[0] + 1) * vs if neck_r else 0.03 * H
+    sp = b.yspan(cx - neck_hw, cx + neck_hw, neck_z - vs, neck_z + vs)
+    neck_y = 0.5 * (sp[0] + sp[1]) if sp else J["neck"][1]
+    J["head"] = np.array([cx, neck_y, head_z])
+    J["head_top"] = np.array([cx, neck_y, top_z])
+    J["root"] = np.array([cx, J["hips"][1], b.zmin])
+
+    # Clavicles start near the top of the sternum.
+    for side in ("L", "R"):
+        s = J["shoulder." + side]
+        z = 0.5 * (s[2] + neck_base_z)
+        J["clavicle." + side] = np.array([cx + 0.14 * (s[0] - cx), torso_y(z, 0.4), z])
+
+    eyes = _eyes(b, cx, J["head"][2], top_z)
+    if eyes:
+        J.update(eyes)
+
+    # Facing: toes should stick out further in front of the ankle than the heel does behind it.
+    fwd = (J["ankle.L"][1] - J["toe.L"][1]) + (J["ankle.R"][1] - J["toe.R"][1])
+    back = (J["heel.L"][1] - J["ankle.L"][1]) + (J["heel.R"][1] - J["ankle.R"][1])
+    facing_back = fwd < back * 0.8
+    if facing_back:
+        b.warnings.append("Faces +Y, away from the front view")
+
+    info = {
+        "height": H,
+        "warnings": b.warnings,
+        "legs_apart": bool(legs_apart),
+        "facing_back": bool(facing_back),
+        "fingers": sorted({k.split("_")[0] for k in J if k.split("_")[0] in FINGERS}),
+        "eyes": "eye.L" in J,
+        "centre_x": cx,
+    }
+    return J, info
+
+
+# --- eyes --------------------------------------------------------------------------------------
+
+
+def _eyes(b, cx, head_z, top_z):
+    """A mirrored pair of small, round loose pieces in the head: eyeballs."""
+    zt = b.V[b.T][:, :, 2]
+    T = b.T[(zt.min(1) > head_z - 0.02 * b.H) & (zt.max(1) < top_z)]
+    if len(T) == 0:
+        return None
+    used = np.unique(T)
+    remap = np.full(len(b.V), -1)
+    remap[used] = np.arange(len(used))
+    V, T = b.V[used], remap[T]
+    key = np.floor(V / (1e-5 * b.H)).astype(np.int64)
+    _, inv = np.unique(key, axis=0, return_inverse=True)
+    inv = inv.ravel()
+    Tw = inv[T]
+    n = int(inv.max()) + 1
+    lab = np.arange(n)
+    e = np.concatenate([Tw[:, [0, 1]], Tw[:, [1, 2]], Tw[:, [2, 0]]])
+    while True:
+        m = np.minimum(lab[e[:, 0]], lab[e[:, 1]])
+        new = lab.copy()
+        np.minimum.at(new, e[:, 0], m)
+        np.minimum.at(new, e[:, 1], m)
+        new = new[new]
+        if (new == lab).all():
+            break
+        lab = new
+    pos = np.zeros((n, 3))
+    pos[inv] = V
+    comp = lab
+    cands = []
+    for c in np.unique(comp):
+        P = pos[comp == c]
+        if len(P) < 12:
+            continue
+        lo, hi = P.min(0), P.max(0)
+        d = hi - lo
+        size = d.max()
+        ctr = 0.5 * (lo + hi)
+        if not (0.004 * b.H < size < 0.07 * b.H and head_z < ctr[2] < top_z):
+            continue
+        if d.min() < 0.6 * size or abs(ctr[0] - cx) < 0.3 * size:
+            continue
+        cands.append((ctr, size))
+    best = None
+    for c1, s1 in cands:
+        if c1[0] <= cx:
+            continue
+        for c2, s2 in cands:
+            if c2[0] >= cx:
+                continue
+            err = np.linalg.norm(_mirror(c2, cx) - c1)
+            if err < 0.25 * s1 and abs(s1 - s2) < 0.25 * s1 and (best is None or err < best[0]):
+                best = (err, c1, s1)
+    if best is None:
+        return None
+    _, c, size = best
+    out = {}
+    for side, p in (("L", c), ("R", _mirror(c, cx))):
+        out[f"eye.{side}"] = p
+        out[f"eye_end.{side}"] = p + np.array([0.0, -0.6 * size, 0.0])
+    return out
+
+
+# --- legs --------------------------------------------------------------------------------------
+
+
+def _leg(b, side, sign, cx, c, crotch_k, legs_apart):
+    H, vs = b.H, b.vs
+    crotch_z = b.z(crotch_k)
+    k_t = max(crotch_k - max(2, int(0.03 * H / vs)), 1)
+    # The thigh's silhouette run just under the crotch.
+    runs = [r for r in _runs(b.F[:, k_t]) if (r[0] > c if sign > 0 else r[1] < c)]
+    if runs and legs_apart:
+        s, e = min(runs, key=lambda r: abs(0.5 * (r[0] + r[1]) - c))
+        thigh_w = (e - s + 1) * vs
+        hip_x = b.x(0.5 * (s + e))
+    else:
+        thigh_w = 0.1 * H
+        hip_x = cx + sign * 0.09 * H
+    hip_z = crotch_z + 0.45 * thigh_w
+    leg_len = hip_z - b.zmin
+
+    def leg_points(z0, z1, xc=None, half=None):
+        if sign > 0:
+            x0, x1 = cx + 0.25 * vs, np.inf
+        else:
+            x0, x1 = -np.inf, cx - 0.25 * vs
+        if xc is not None:
+            x0, x1 = max(x0, xc - half), min(x1, xc + half)
+        return b.pts(x0, x1, z0, z1)
+
+    def centre(z, xc, half):
+        q = leg_points(z - vs, z + vs, xc, half)
+        if len(q) < 3:
+            return None
+        return np.array([0.5 * (q[:, 0].min() + q[:, 0].max()), 0.5 * (q[:, 1].min() + q[:, 1].max()), z])
+
+    hip = centre(hip_z, hip_x, 0.6 * thigh_w)
+    hip = np.array([hip_x, hip[1] if hip is not None else 0.0, hip_z])
+
+    # Foot: depth (front to back) of each slice near the floor shrinks to shin depth above the ankle.
+    shin_lo, shin_hi = b.zmin + 0.25 * leg_len, b.zmin + 0.4 * leg_len
+    depths = []
+    for z in np.arange(shin_lo, shin_hi, vs):
+        q = leg_points(z - 0.5 * vs, z + 0.5 * vs)
+        if len(q) > 3:
+            depths.append(q[:, 1].max() - q[:, 1].min())
+    shin_d = float(np.median(depths)) if depths else 0.06 * H
+    ankle_z = None
+    for z in np.arange(b.zmin + 0.015 * H, b.zmin + 0.3 * leg_len, 0.5 * vs):
+        q = leg_points(z - 0.5 * vs, z + 0.5 * vs)
+        if len(q) > 3 and (q[:, 1].max() - q[:, 1].min()) < 1.35 * shin_d:
+            ankle_z = z
+            break
+    if ankle_z is None:
+        ankle_z = b.zmin + 0.09 * leg_len
+    ankle_z = float(np.clip(ankle_z, b.zmin + 0.025 * H, b.zmin + 0.3 * leg_len))
+    ankle = centre(ankle_z, None, None)
+    sole = leg_points(b.zmin - vs, b.zmin + 0.45 * (ankle_z - b.zmin))
+    if ankle is None or len(sole) < 4:
+        raise DetectError("Could not find the feet.")
+    t = sole[np.argmin(sole[:, 1])]
+    h = sole[np.argmax(sole[:, 1])]
+    toe = np.array([t[0], t[1], b.zmin + 0.25 * (ankle_z - b.zmin)])
+    heel = np.array([ankle[0], h[1], b.zmin])
+    ball = heel + 0.72 * (toe - heel)
+    ball[2] = b.zmin + 0.3 * (ankle_z - b.zmin)
+
+    # Knee halfway down the leg, at the leg's own centre there.
+    knee_z = ankle_z + 0.5 * (hip_z - ankle_z)
+    xm = 0.5 * (hip[0] + ankle[0])
+    knee = centre(knee_z, xm, 0.6 * thigh_w)
+    if knee is None:
+        knee = 0.5 * (hip + ankle)
+    knee = _bend(hip, knee, ankle, np.array([0.0, -1.0, 0.0]), 0.015)
+    return {"hip": hip, "knee": knee, "ankle": ankle, "ball": ball, "toe": toe, "heel": heel}
+
+
+# --- arms --------------------------------------------------------------------------------------
+
+
+def _arm(b, side, sign, cx, c, tip2, k_ap, neck_base_z, want_fingers):
+    H, vs, F = b.H, b.vs, b.F
+    tx, tz = tip2
+    if k_ap is None:
+        k_ap = b.row(neck_base_z - 0.12 * H)
+    r = b.run_at(k_ap, c)
+    edge_x = b.x(r[1] if sign > 0 else r[0]) + sign * 0.5 * vs if r else cx + sign * 0.12 * H
+    ap_z = b.z(k_ap)
+
+    # Trace the arm's centre line in the front silhouette, across the arm at each step.
+    S0 = np.array([edge_x, ap_z + 0.03 * H])
+    T0 = np.array([tx, tz])
+    d = _unit(T0 - S0)
+    perp = np.array([-d[1], d[0]])
+    mids, thick = [], []
+    span = np.arange(-0.15 * H, 0.15 * H, 0.5 * vs)
+    for f in np.linspace(0.12, 0.95, 40):
+        Q = S0 + f * (T0 - S0)
+        line = Q[None, :] + span[:, None] * perp[None, :]
+        ii = np.clip(((line[:, 0] - b.lo[0]) / vs).astype(int), 0, b.nx - 1)
+        kk = np.clip(((line[:, 1] - b.lo[2]) / vs).astype(int), 0, b.nz - 1)
+        on = F[ii, kk]
+        rr = _runs(on)
+        if not rr:
+            continue
+        mid = len(span) // 2
+        s, e = min(rr, key=lambda q: 0 if q[0] <= mid <= q[1] else min(abs(q[0] - mid), abs(q[1] - mid)))
+        mids.append((f, line[(s + e) // 2]))
+        thick.append((f, (e - s + 1) * 0.5 * vs))
+    up = [m for f, m in mids if f <= 0.45]
+    t_up = float(np.median([t for f, t in thick if f <= 0.45])) if thick else 0.06 * H
+    if len(up) >= 3:
+        A = np.array(up)
+        mean = A.mean(0)
+        _, _, vt = np.linalg.svd(A - mean)
+        ax = vt[0] if vt[0] @ d > 0 else -vt[0]
+    else:
+        mean, ax = S0, d
+    sx = edge_x + sign * 0.25 * t_up
+    if abs(ax[0]) > 0.2:
+        sz = mean[1] + ax[1] * (sx - mean[0]) / ax[0]
+    else:
+        sz = ap_z + 0.5 * t_up
+    sz = float(np.clip(sz, ap_z + 0.2 * t_up, neck_base_z - 0.02 * H))
+
+    def ymid_near(px, pz, rad):
+        q = b.pts(px - rad, px + rad, pz - rad, pz + rad)
+        if len(q) < 3:
+            return None
+        return 0.5 * (q[:, 1].min() + q[:, 1].max())
+
+    up_pt = mids[min(len(mids) - 1, 4)][1] if mids else S0
+    sy = ymid_near(up_pt[0], up_pt[1], 0.6 * t_up)
+    sy = sy if sy is not None else 0.0
+    S = np.array([sx, sy, sz])
+    ty = ymid_near(tx - sign * 0.02 * H, tz, 0.03 * H)
+    T = np.array([tx, ty if ty is not None else sy, tz])
+
+    # Girth along the arm: the wrist is the narrowest point before the hand widens.
+    a = _unit(T - S)
+    L = float(np.linalg.norm(T - S))
+    e1 = _unit(np.cross(a, [0.0, 1.0, 0.0]))
+    if np.linalg.norm(e1) < 0.5:
+        e1 = np.array([0.0, 0.0, 1.0])
+    e2 = _unit(np.cross(e1, a))
+    rel = b.P - S
+    along = rel @ a
+    radial = np.linalg.norm(rel - np.outer(along, a), axis=1)
+    beyond = (b.P[:, 0] - edge_x) * sign > -0.02 * H
+    keep = (radial < 0.07 * H) & beyond & (along > 0.3 * L) & (along < 1.02 * L)
+    q, qa = rel[keep], along[keep]
+    steps = np.arange(0.35, 1.0, 0.01) * L
+    girth, centres = [], []
+    for s in steps:
+        m = np.abs(qa - s) < 0.008 * L
+        if m.sum() < 4:
+            girth.append(np.nan)
+            centres.append(None)
+            continue
+        p1, p2 = q[m] @ e1, q[m] @ e2
+        girth.append((p1.max() - p1.min()) + (p2.max() - p2.min()))
+        centres.append(S + s * a + 0.5 * (p1.max() + p1.min()) * e1 + 0.5 * (p2.max() + p2.min()) * e2)
+    g = np.array(girth)
+    win = (steps >= 0.6 * L) & (steps <= 0.9 * L) & ~np.isnan(g)
+    if win.any():
+        gs = g.copy()
+        gs[np.isnan(gs)] = np.nanmax(g)
+        gs = _smooth(gs, 5)
+        wi = int(np.flatnonzero(win)[np.argmin(gs[win])])
+        s_w = steps[wi]
+    else:
+        s_w, wi = 0.76 * L, None
+    wrist = centres[wi] if wi is not None and centres[wi] is not None else S + s_w * a
+    s_e = 0.56 * s_w
+    ei = int(np.argmin(np.abs(steps - s_e)))
+    elbow = centres[ei] if centres[ei] is not None else S + s_e * a
+    elbow = _bend(S, np.array(elbow, float), np.array(wrist, float), np.array([0.0, 1.0, 0.0]), 0.015)
+
+    out = {"shoulder": S, "elbow": elbow, "wrist": np.array(wrist, float)}
+    hand = _hand(b, sign, out["wrist"], T, edge_x) if want_fingers else None
+    if hand:
+        out.update(hand)
+    else:
+        out["hand_end"] = T
+        out["_palm_n"] = _palm_normal(T - out["wrist"], None, sign)
+    return out
+
+
+def _bend(a, mid, c, toward, min_frac):
+    """Put a middle joint (knee, elbow) in the plane its limb bends in, bent a little `toward`.
+
+    Limbs bend straight forward or back; a joint off that plane would make IK swing sideways."""
+    d = _unit(c - a)
+    f = _unit(toward - (toward @ d) * d)
+    n = np.cross(d, f)
+    mid = mid - ((mid - a) @ n) * n
+    t = (mid - a) @ d
+    off = (mid - a - t * d) @ f
+    length = np.linalg.norm(c - a)
+    if off < min_frac * length:
+        mid = mid + (min_frac * length - off) * f
+    return mid
+
+
+def _palm_normal(u, pca_n, sign=1, flat=True):
+    """The back of the hand: the measured palm normal when the hand is flat, else a guess.
+
+    The back of a T or A pose hand faces up and outward, which also settles the measured normal's
+    sign."""
+    u = _unit(u)
+    guess = np.zeros(3)
+    for w in (np.array([0.0, 0.0, 1.0]), np.array([float(sign), 0.0, 0.0])):
+        guess += w - (w @ u) * u
+    if np.linalg.norm(guess) < 1e-6:
+        guess = np.array([0.0, 1.0, 0.0])
+    guess = _unit(guess - (guess @ u) * u)
+    if pca_n is None or not flat:
+        return guess
+    n = _unit(pca_n - (pca_n @ u) * u)
+    return n if n @ guess > 0 else -n
+
+
+# --- hands -------------------------------------------------------------------------------------
+
+
+def _hand(b, sign, W, T, edge_x):
+    """Fingers from slices across the hand.
+
+    Each slice of the mesh at a fixed distance from the wrist falls into one closed loop per finger,
+    even where fingers touch, because touching fingers are still separate surfaces. Walking from the
+    fingertips toward the wrist, each loop's centre traces a finger's axis until it joins the palm
+    at the web between fingers."""
+    V, Tr = b.V, b.T
+    A = V[Tr]
+    cen = A.mean(1)
+
+    def near_hand(u, Lh):
+        rel = cen - W
+        al = rel @ u
+        rad = np.linalg.norm(rel - np.outer(al, u), axis=1)
+        return (al > -0.2 * Lh) & (al < 1.4 * Lh) & (rad < 0.8 * Lh) & ((cen[:, 0] - edge_x) * sign > 0)
+
+    # The hand's own axis runs from the wrist to its farthest point (the longest fingertip), which
+    # on a hanging hand is not the arm's outermost point.
+    u = _unit(T - W)
+    Lh = float(np.linalg.norm(T - W))
+    if Lh < 1e-6:
+        return None
+    for _ in range(2):
+        sel = near_hand(u, Lh)
+        if sel.sum() < 8:
+            return None
+        pts = A[sel].reshape(-1, 3)
+        ahead = pts[(pts - W) @ u > 0]
+        far = ahead[np.argmax(np.linalg.norm(ahead - W, axis=1))]
+        u, Lh = _unit(far - W), float(np.linalg.norm(far - W))
+    sel = near_hand(u, Lh)
+    A = A[sel]
+    # Weld by position: generated meshes are split along texture seams, which would break each
+    # slice into pieces.
+    flat = A.reshape(-1, 3)
+    _, first, tri = np.unique(np.round(flat / (1e-5 * b.H)).astype(np.int64), axis=0,
+                              return_index=True, return_inverse=True)
+    tri = tri.reshape(-1, 3)
+    Vh = flat[first]
+
+    # Palm normal from the spread of the hand's surface across its own axis.
+    P = sample_surface(Vh, tri, Lh / 100.0, seed=1)
+    q = P - W
+    qa = q @ u
+    q = q[(qa > 0.1 * Lh) & (qa < 0.9 * Lh)] - np.outer(qa[(qa > 0.1 * Lh) & (qa < 0.9 * Lh)], u)
+    if len(q) > 10:
+        ev, evec = np.linalg.eigh(np.cov(q.T))
+        n = _palm_normal(u, evec[:, 1], sign, flat=ev[1] < 0.5 * ev[2])
+    else:
+        n = _palm_normal(u, None, sign)
+    v = _unit(np.cross(n, u))
+    if v[1] < 0:  # v points from the thumb side (front) toward the little finger
+        v = -v
+
+    S = (A - W) @ u  # (m, 3) distance of each triangle corner along the hand
+    step = Lh / 60.0
+    tracks, done = [], []
+    for sv in np.arange(min(S.max(), 1.3 * Lh) - 0.5 * step, 0.12 * Lh, -step) + 1e-7 * Lh:
+        loops = _slice_loops(A, tri, S, sv)
+        alive = [t for t in tracks if t["alive"]]
+        claims = {}
+        for li, (c, r) in enumerate(loops):
+            for t in alive:
+                pc, pr = t["pts"][-1][1], t["pts"][-1][2]
+                if np.linalg.norm(c - pc) < 0.75 * (r + pr) + 0.5 * step:
+                    claims.setdefault(li, []).append(t)
+        taken = {}
+        for li, ts in claims.items():
+            for t in ts:
+                taken.setdefault(id(t), []).append(li)
+        for t in alive:
+            if id(t) not in taken:
+                t["alive"] = False
+        for li, (c, r) in enumerate(loops):
+            ts = claims.get(li, [])
+            if len(ts) == 1 and len(taken[id(ts[0])]) == 1:
+                ts[0]["pts"].append((sv, c, r))
+            elif len(ts) >= 2:
+                for t in ts:
+                    t["alive"] = False
+                    t["web"] = (sv, c)
+                    done.append(t)
+                tracks.append({"pts": [(sv, c, r)], "alive": True, "merged": True})
+            elif not ts:
+                tracks.append({"pts": [(sv, c, r)], "alive": True, "merged": False})
+            else:  # one track split into several loops going down: keep the nearest
+                t = ts[0]
+                best = min(taken[id(t)], key=lambda k: np.linalg.norm(loops[k][0] - t["pts"][-1][1]))
+                if best == li:
+                    t["pts"].append((sv, c, r))
+                else:
+                    tracks.append({"pts": [(sv, c, r)], "alive": True, "merged": False})
+        tracks = [t for t in tracks if t["alive"]]
+
+    fingers = []
+    for t in done:
+        if t.get("merged"):
+            continue
+        pts = t["pts"]
+        length = pts[0][0] - t["web"][0]
+        if length < 0.12 * Lh or len(pts) < 4:
+            continue
+        line = np.array([p[1] for p in pts])
+        d = _unit(line[0] - line[-1])
+        tip = line[0] + d * 0.5 * step
+        fingers.append({"line": line, "tip": tip, "web_s": t["web"][0], "len": length,
+                        "t": float(np.mean((line - W) @ v)), "dir": d})
+    # Double-walled meshes slice into two loops per finger: keep one.
+    uniq = []
+    for f in sorted(fingers, key=lambda f: -f["len"]):
+        if all(np.linalg.norm(f["line"].mean(0) - g["line"].mean(0)) > 0.05 * Lh for g in uniq):
+            uniq.append(f)
+    fingers = uniq
+    if len(fingers) < 2:
+        return None
+
+    # Thumb: joins the palm nearest the wrist, on the front edge.
+    fingers.sort(key=lambda f: f["t"])
+    thumb = None
+    others = [f["web_s"] for f in fingers[1:]]
+    if fingers[0]["web_s"] < 0.85 * float(np.median(others)):
+        thumb = fingers[0]
+    rest = [f for f in fingers if f is not thumb]
+    rest = sorted(sorted(rest, key=lambda f: -f["len"])[:4], key=lambda f: f["t"])
+    names = ["index", "middle", "ring", "pinky"][: len(rest)]
+
+    out = {}
+    for name, f in zip(names, rest):
+        # The knuckle sits behind the web, about a third of the visible finger.
+        pts = [f["tip"]] + list(f["line"])
+        base = f["line"][-1] - f["dir"] * 0.29 * f["len"]
+        pts = pts[::-1]
+        pts.insert(0, base)
+        for k, p in enumerate(_split(pts, (0.0, 0.45, 0.75, 1.0)), 1):
+            out[f"{name}_{k}"] = p
+    if thumb is not None:
+        pts = [thumb["tip"]] + list(thumb["line"])
+        pts = pts[::-1]
+        mcp = pts[0]
+        ip_tip = _split(pts, (0.0, 0.55, 1.0))
+        out["thumb_1"] = W + 0.35 * (mcp - W) - v * 0.06 * Lh
+        out["thumb_2"] = ip_tip[0]
+        out["thumb_3"] = ip_tip[1]
+        out["thumb_4"] = ip_tip[2]
+    if DEBUG.get("on"):
+        DEBUG.setdefault("hands", []).append({"fingers": fingers, "thumb": thumb is not None, "W": W, "u": u,
+                                              "v": v, "n": n, "Lh": Lh})
+    mids = [out[f"{nm}_1"] for nm in ("middle", "index") if f"{nm}_1" in out]
+    out["hand_end"] = mids[0] if mids else W + 0.5 * (T - W)
+    out["_palm_n"] = n
+    return out
+
+
+def _slice_loops(A, tri, S, sv):
+    """Closed (or open) curves where the plane s = sv cuts the triangles: (centre, radius) each."""
+    lo, hi = S.min(1), S.max(1)
+    m = (lo < sv) & (hi > sv)
+    if not m.any():
+        return []
+    A, tri, S = A[m], tri[m], S[m]
+    pts = []
+    for a, b2 in ((0, 1), (1, 2), (2, 0)):
+        sa, sb = S[:, a], S[:, b2]
+        cross = (sa - sv) * (sb - sv) < 0
+        f = np.where(cross, (sv - sa) / np.where(cross, sb - sa, 1.0), 0.0)
+        p = A[:, a] + f[:, None] * (A[:, b2] - A[:, a])
+        ka = np.minimum(tri[:, a], tri[:, b2])
+        kb = np.maximum(tri[:, a], tri[:, b2])
+        pts.append((cross, p, ka * (1 << 31) + kb))
+    seg_pts, seg_keys = [], []
+    for i in range(len(A)):
+        e = [(p[i], k[i]) for c, p, k in pts if c[i]]
+        if len(e) == 2:
+            seg_pts.append((e[0][0], e[1][0]))
+            seg_keys.append((int(e[0][1]), int(e[1][1])))
+    parent = {}
+
+    def find(x):
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for k1, k2 in seg_keys:
+        r1, r2 = find(k1), find(k2)
+        if r1 != r2:
+            parent[r1] = r2
+    groups = {}
+    for (p1, p2), (k1, _) in zip(seg_pts, seg_keys):
+        groups.setdefault(find(k1), []).extend((p1, p2))
+    loops = []
+    for g in groups.values():
+        if len(g) < 8:
+            continue
+        g = np.array(g)
+        c = g.mean(0)
+        loops.append((c, float(np.linalg.norm(g - c, axis=1).max())))
+    if loops:
+        big = max(r for _, r in loops)
+        loops = [(c, r) for c, r in loops if r > 0.08 * big]
+    return loops
+
+
+def _split(pts, fracs):
+    """Points at the given fractions of a polyline's length."""
+    pts = [np.asarray(p, float) for p in pts]
+    seg = [np.linalg.norm(pts[i + 1] - pts[i]) for i in range(len(pts) - 1)]
+    total = sum(seg) or 1.0
+    cum = np.concatenate([[0.0], np.cumsum(seg)]) / total
+    out = []
+    for f in fracs:
+        i = int(np.clip(np.searchsorted(cum, f) - 1, 0, len(seg) - 1))
+        t = (f - cum[i]) / max(cum[i + 1] - cum[i], 1e-9)
+        out.append(pts[i] + np.clip(t, 0, 1) * (pts[i + 1] - pts[i]))
+    return out
+
+
+def gather(objects, depsgraph):
+    """World-space vertices and triangles of evaluated mesh objects, as numpy arrays."""
+    verts, tris, offset = [], [], 0
+    for ob in objects:
+        ev = ob.evaluated_get(depsgraph)
+        me = ev.to_mesh()
+        try:
+            me.calc_loop_triangles()
+            nv = len(me.vertices)
+            if nv == 0 or len(me.loop_triangles) == 0:
+                continue
+            co = np.empty(nv * 3, np.float64)
+            me.vertices.foreach_get("co", co)
+            co = co.reshape(-1, 3)
+            mw = np.array(ev.matrix_world)
+            co = co @ mw[:3, :3].T + mw[:3, 3]
+            t = np.empty(len(me.loop_triangles) * 3, np.int64)
+            me.loop_triangles.foreach_get("vertices", t)
+            verts.append(co)
+            tris.append(t.reshape(-1, 3) + offset)
+            offset += nv
+        finally:
+            ev.to_mesh_clear()
+    if not verts:
+        raise DetectError("Select the character's meshes first.")
+    return np.concatenate(verts), np.concatenate(tris)

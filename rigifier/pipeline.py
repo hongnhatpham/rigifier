@@ -1,0 +1,284 @@
+"""One click: find the joints, build the skeleton and controls, skin every mesh."""
+
+from __future__ import annotations
+
+import math
+import time
+from contextlib import contextmanager
+
+import bpy
+from mathutils import Matrix, Vector
+
+from . import controls, detect, parts, skeleton, skin
+
+MARK = "rigifier"
+
+
+def is_rig(ob):
+    return ob is not None and ob.type == "ARMATURE" and MARK in ob
+
+
+def rig_of(ob):
+    """The Rigifier rig an object belongs to: itself, or the rig its Armature modifier uses."""
+    if is_rig(ob):
+        return ob
+    if ob is not None and ob.type == "MESH":
+        for m in ob.modifiers:
+            if m.type == "ARMATURE" and is_rig(m.object):
+                return m.object
+    return None
+
+
+def skinned_meshes(rig):
+    return [o for o in bpy.data.objects if o.type == "MESH" and rig_of(o) == rig]
+
+
+def character_meshes(context):
+    """Selected meshes, or every visible mesh when nothing is selected."""
+    sel = [o for o in context.selected_objects if o.type == "MESH"]
+    if sel:
+        return sel
+    return [o for o in context.visible_objects if o.type == "MESH" and not o.name.startswith("WGT-")]
+
+
+@contextmanager
+def armatures_off(objects):
+    """Detect on the rest shape: switch off Armature modifiers for a moment."""
+    off = []
+    for ob in objects:
+        for m in ob.modifiers:
+            if m.type == "ARMATURE" and m.show_viewport:
+                m.show_viewport = False
+                off.append(m)
+    try:
+        yield
+    finally:
+        for m in off:
+            m.show_viewport = True
+
+
+def rig_character(context, objects, fingers=True, max_influences=4):
+    """Rig and skin `objects` as one humanoid. Returns (rig, summary lines)."""
+    t0 = time.time()
+    if context.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    old = {rig_of(o) for o in objects} - {None}
+    def find():
+        with armatures_off(objects):
+            dg = context.evaluated_depsgraph_get()
+            dg.update()
+            V, T = detect.gather(objects, dg)
+            return V, T, *detect.detect(V, T, fingers=fingers)
+
+    V, T, joints, info = find()
+    # Re-rigging rebuilds the same rig object, so its animation and anything users added stay.
+    reuse = next(iter(old)) if len(old) == 1 else None
+    for r in old - {reuse}:
+        _remove_rig(r, objects)
+    turned = False
+    if info["facing_back"]:
+        # Engines expect the character to face -Y; turn it around its own centre and look again.
+        c = (V.min(0) + V.max(0)) / 2
+        turn = (Matrix.Translation((c[0], c[1], 0)) @ Matrix.Rotation(math.pi, 4, "Z")
+                @ Matrix.Translation((-c[0], -c[1], 0)))
+        for o in objects:
+            if o.parent not in objects:
+                o.matrix_world = turn @ o.matrix_world
+        context.view_layer.update()
+        V, T, joints, info = find()
+        turned = True
+
+    if reuse is not None:
+        rig, arm = reuse, reuse.data
+    else:
+        base = max(objects, key=lambda o: len(o.data.vertices)).name
+        arm = bpy.data.armatures.new(f"{base}_rig")
+        rig = bpy.data.objects.new(f"{base}_rig", arm)
+        context.scene.collection.objects.link(rig)
+        for c in objects[0].users_collection:
+            if c != context.scene.collection:
+                c.objects.link(rig)
+                context.scene.collection.objects.unlink(rig)
+                break
+    rig[MARK] = 1
+    rig["rf_height"] = float(info["height"])
+    rig["rf_floor"] = float(V[:, 2].min())
+
+    context.view_layer.objects.active = rig
+    for o in context.selected_objects:
+        o.select_set(False)
+    rig.select_set(True)
+    rig.hide_set(False)
+    controls.strip_constraints(rig)
+    bpy.ops.object.mode_set(mode="EDIT")
+    arm.use_mirror_x = False
+    user_parents = _clear_generated(rig)
+    skeleton.build_deform(arm, joints, info["height"])
+    parts.build_deform(arm, parts.load(rig), info["height"])
+    bpy.ops.object.mode_set(mode="OBJECT")
+    controls.build(context, rig, V)
+    if user_parents:
+        bpy.ops.object.mode_set(mode="EDIT")
+        for name, parent in user_parents.items():
+            if name in arm.edit_bones and parent in arm.edit_bones:
+                arm.edit_bones[name].parent = arm.edit_bones[parent]
+        bpy.ops.object.mode_set(mode="OBJECT")
+    lines = skin.skin(context, rig, objects, max_influences=max_influences)
+
+    for o in context.selected_objects:
+        o.select_set(False)
+    rig.select_set(True)
+    context.view_layer.objects.active = rig
+    # Short lines for the panel ("! " marks a warning); the skinning details go to the console.
+    found = info["fingers"]
+    summary = [f"Rigged in {time.time() - t0:.1f} s, {sum(1 for b in arm.bones if b.use_deform)} bones",
+               (f"Fingers: {len(found)}" if found else "Hands without fingers")
+               + (", eyes" if info.get("eyes") else "")]
+    if turned:
+        summary.append("! Turned to face front (-Y)")
+    summary += ["! " + w for w in info["warnings"] if not (turned and "+Y" in w)]
+    c = (V.min(0) + V.max(0)) / 2
+    if abs(c[0]) > 0.05 * info["height"] or abs(c[1]) > 0.05 * info["height"]:
+        summary.append("! Off the world origin")
+    for line in lines:
+        print("[rigifier]", line)
+    rig["rf_summary"] = "\n".join(summary)
+    return rig, summary + lines
+
+
+def _clear_generated(rig):
+    """In edit mode: delete every bone Rigifier made; return {user bone: parent} to restore."""
+    eb = rig.data.edit_bones
+    made = [b for b in eb if skeleton.ROLE in b or controls.GEN in b
+            or (not b.use_deform and b.name.startswith(("c_", "mch_")))]
+    names = {b.name for b in made}
+    keep = {b.name: b.parent.name for b in eb if b.name not in names and b.parent}
+    for b in made:
+        eb.remove(b)
+    return keep
+
+
+def _remove_rig(rig, keep_objects):
+    """Delete an old Rigifier rig, keeping the meshes and any animation it had."""
+    if rig.animation_data and rig.animation_data.action:
+        rig.animation_data.action.use_fake_user = True
+    for o in bpy.data.objects:
+        if o.parent == rig:
+            mw = o.matrix_world.copy()
+            o.parent = None
+            o.matrix_world = mw
+        if o.type == "MESH":
+            for m in list(o.modifiers):
+                if m.type == "ARMATURE" and m.object == rig:
+                    o.modifiers.remove(m)
+    arm = rig.data
+    bpy.data.objects.remove(rig, do_unlink=True)
+    if arm.users == 0:
+        bpy.data.armatures.remove(arm)
+
+
+def edit_joints(context, rig):
+    """Show only the deform bones in edit mode, mirrored, for the user to move joints."""
+    if context.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    for o in context.selected_objects:
+        o.select_set(False)
+    rig.hide_set(False)
+    rig.select_set(True)
+    context.view_layer.objects.active = rig
+    vis = {c.name: c.is_visible for c in rig.data.collections}
+    rig["rf_vis"] = vis
+    for c in rig.data.collections:
+        c.is_visible = c.name == "Deform"
+    rig.data.use_mirror_x = True
+    rig.data.display_type = "OCTAHEDRAL"
+    bpy.ops.object.mode_set(mode="EDIT")
+
+
+def apply_joints(context, rig, max_influences=4):
+    """Rebuild controls and skin from the edited deform bones."""
+    if context.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    context.view_layer.objects.active = rig
+    rig.data.use_mirror_x = False
+    bpy.ops.object.mode_set(mode="EDIT")
+    for b in rig.data.edit_bones:
+        if b.use_deform and "rf_z" in b:
+            b.align_roll(Vector(b["rf_z"]))
+    bpy.ops.object.mode_set(mode="OBJECT")
+    parts.save(rig, parts.sync_from_bones(rig, parts.load(rig)))
+    meshes = skinned_meshes(rig)
+    with armatures_off(meshes):
+        dg = context.evaluated_depsgraph_get()
+        dg.update()
+        V, _ = detect.gather(meshes, dg) if meshes else (None, None)
+    controls.build(context, rig, V)
+    vis = rig.get("rf_vis")
+    if vis:
+        for c in rig.data.collections:
+            if c.name in vis:
+                c.is_visible = bool(vis[c.name])
+    lines = skin.skin(context, rig, meshes, max_influences=max_influences) if meshes else []
+    return lines
+
+
+def reskin(context, rig, max_influences=4):
+    meshes = skinned_meshes(rig)
+    if context.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    return skin.skin(context, rig, meshes, max_influences=max_influences)
+
+
+def _mesh_points(context, meshes):
+    with armatures_off(meshes):
+        dg = context.evaluated_depsgraph_get()
+        dg.update()
+        return detect.gather(meshes, dg)
+
+
+def rebuild_parts(context, rig, max_influences=4):
+    """Recreate every part's bones from the plan, then the controls and the skin."""
+    if context.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    context.view_layer.objects.active = rig
+    controls.strip_constraints(rig)
+    bpy.ops.object.mode_set(mode="EDIT")
+    rig.data.use_mirror_x = False
+    eb = rig.data.edit_bones
+    for b in [b for b in eb if str(b.get(skeleton.ROLE, "")).startswith(parts.PREFIX)]:
+        eb.remove(b)
+    parts.build_deform(rig.data, parts.load(rig), float(rig["rf_height"]))
+    bpy.ops.object.mode_set(mode="OBJECT")
+    meshes = skinned_meshes(rig)
+    V, _ = _mesh_points(context, meshes)
+    controls.build(context, rig, V)
+    return skin.skin(context, rig, meshes, max_influences=max_influences)
+
+
+def add_part(context, rig, tip, name="", max_influences=4):
+    """Trace a part from a point near its tip (the 3D cursor), add it (and its mirror twin)."""
+    meshes = skinned_meshes(rig)
+    V, T = _mesh_points(context, meshes)
+    cx = float(rig.data.bones["pelvis"].head_local.x) if "pelvis" in rig.data.bones else 0.0
+    new = parts.make_part(V, T, tip, float(rig["rf_height"]), rig, cx, name)
+    if not new:
+        return None
+    plan = parts.load(rig)
+    taken = {p["name"] for p in plan}
+    base = new[0]["name"]
+    k = 2
+    while new[0]["name"] in taken:
+        for p in new:
+            p["name"] = f"{base}{k}"
+        k += 1
+    parts.save(rig, plan + new)
+    lines = rebuild_parts(context, rig, max_influences)
+    sides = " and ".join(p["side"] for p in new if p["side"])
+    return [f"Added {new[0]['name']}" + (f" ({sides})" if sides else "")
+            + f", {len(new[0]['joints']) - 1} joints"] + lines
+
+
+def remove_part(context, rig, name, max_influences=4):
+    plan = [p for p in parts.load(rig) if p["name"] != name]
+    parts.save(rig, plan)
+    return rebuild_parts(context, rig, max_influences)

@@ -1,0 +1,730 @@
+"""Runs inside Blender for tools/dev.py: build fixtures, rig them, render checks, export.
+
+    blender -b --factory-startup --python tools/bl.py -- <command> <json args>
+"""
+
+import json
+import math
+import os
+import sys
+import time
+import traceback
+
+import bpy
+import numpy as np
+from mathutils import Matrix, Vector
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO)
+
+from rigifier import controls, export, motion, pipeline  # noqa: E402
+
+
+def log(*a):
+    print("[bl]", *a, flush=True)
+
+
+# --- fixtures ----------------------------------------------------------------------------------
+
+BUNDLE_SETS = {
+    "male_realistic": "Body Male - Realistic",
+    "female_realistic": "Body Female - Realistic",
+    "female_stylized": "Body Female - Stylized",
+    "male_stylized": "Body Male - Stylized",
+    "male_blockout": "Body Male - Primitve (Realistic)",
+    "female_blockout": "Body Female - Primitive (Stylized)",
+}
+
+
+def _keep_only(objs):
+    keep = set(objs)
+    for o in list(bpy.data.objects):
+        if o not in keep:
+            bpy.data.objects.remove(o, do_unlink=True)
+    scene = bpy.context.scene
+    for o in keep:
+        o.animation_data_clear()
+        if o.name not in scene.collection.objects:
+            scene.collection.objects.link(o)
+        for c in list(o.users_collection):
+            if c != scene.collection:
+                c.objects.unlink(o)
+        o.hide_set(False)
+        o.hide_viewport = False
+        o.hide_render = False
+    for c in list(bpy.data.collections):
+        bpy.data.collections.remove(c)
+    bpy.ops.outliner.orphans_purge(do_recursive=True)
+
+
+def _centre(objs):
+    pts = np.array([o.matrix_world @ Vector(c) for o in objs if o.type == "MESH" for c in o.bound_box])
+    lo, hi = pts.min(0), pts.max(0)
+    shift = Vector((-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, -lo[2]))
+    for o in objs:
+        if o.parent is None:
+            o.location += shift
+
+
+def fixtures(a):
+    out = a["out"]
+    os.makedirs(out, exist_ok=True)
+    for name, coll in BUNDLE_SETS.items():
+        bpy.ops.wm.open_mainfile(filepath=a["bundle"], load_ui=False)
+        objs = [o for o in bpy.data.collections[coll].all_objects if o.type == "MESH"]
+        _keep_only(objs)
+        _centre(objs)
+        path = os.path.join(out, name + ".blend")
+        bpy.ops.wm.save_as_mainfile(filepath=path)
+        log(name, len(objs), "objects", tuple(round(d, 3) for d in _dims(objs)))
+    for name, glb in a.get("glbs", {}).items():
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        bpy.ops.import_scene.gltf(filepath=glb)
+        objs = [o for o in bpy.data.objects if o.type == "MESH"]
+        for o in list(bpy.data.objects):
+            if o.type != "MESH":
+                if o.type != "EMPTY":
+                    bpy.data.objects.remove(o, do_unlink=True)
+        for o in objs:
+            mw = o.matrix_world.copy()
+            o.parent = None
+            o.matrix_world = mw
+            for m in list(o.modifiers):
+                o.modifiers.remove(m)
+            o.vertex_groups.clear()
+        for o in list(bpy.data.objects):
+            if o.type == "EMPTY":
+                bpy.data.objects.remove(o, do_unlink=True)
+        _centre(objs)
+        path = os.path.join(out, name + ".blend")
+        bpy.ops.wm.save_as_mainfile(filepath=path)
+        log(name, len(objs), "objects", tuple(round(d, 3) for d in _dims(objs)))
+
+
+def _dims(objs):
+    pts = np.array([o.matrix_world @ Vector(c) for o in objs if o.type == "MESH" for c in o.bound_box])
+    return pts.max(0) - pts.min(0)
+
+
+# --- rendering ---------------------------------------------------------------------------------
+
+
+def _bone_viz(rig):
+    """Octahedral sticks for the deform bones, as a mesh the renderer can see."""
+    V, F = [], []
+    for b in rig.data.bones:
+        if not b.use_deform:
+            continue
+        h, t = rig.matrix_world @ b.head_local, rig.matrix_world @ b.tail_local
+        d = t - h
+        ln = d.length
+        if ln < 1e-6:
+            continue
+        m = b.matrix_local.to_3x3()
+        x, z = (rig.matrix_world.to_3x3() @ m.col[0]).normalized(), (rig.matrix_world.to_3x3() @ m.col[2]).normalized()
+        r = 0.1 * ln
+        mid = h + d * 0.1
+        i = len(V)
+        V += [h, mid + x * r, mid + z * r, mid - x * r, mid - z * r, t]
+        F += [(i, i + 1, i + 2), (i, i + 2, i + 3), (i, i + 3, i + 4), (i, i + 4, i + 1),
+              (i + 5, i + 2, i + 1), (i + 5, i + 3, i + 2), (i + 5, i + 4, i + 3), (i + 5, i + 1, i + 4)]
+    me = bpy.data.meshes.new("viz")
+    me.from_pydata([tuple(v) for v in V], [], F)
+    ob = bpy.data.objects.new("viz_bones", me)
+    bpy.context.scene.collection.objects.link(ob)
+    ob.color = (1.0, 0.25, 0.1, 1.0)
+    return ob
+
+
+def _camera(view, lo, hi, res_long=900):
+    scene = bpy.context.scene
+    cam = scene.camera
+    if cam is None:
+        cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+        scene.collection.objects.link(cam)
+        scene.camera = cam
+    cam.data.type = "ORTHO"
+    c = (lo + hi) / 2
+    size = hi - lo
+    if view == "front":
+        cam.location = (c[0], lo[1] - 10, c[2])
+        cam.rotation_euler = (math.pi / 2, 0, 0)
+        w, h = size[0], size[2]
+    elif view == "side":
+        cam.location = (hi[0] + 10, c[1], c[2])
+        cam.rotation_euler = (math.pi / 2, 0, math.pi / 2)
+        w, h = size[1], size[2]
+    elif view == "three":
+        d = 12
+        cam.location = (c[0] + d * 0.6, c[1] - d * 0.8, c[2] + d * 0.15)
+        cam.rotation_euler = (math.radians(82), 0, math.radians(37))
+        w, h = max(size[0], size[1]) * 1.1, size[2]
+    w, h = max(w, 0.2 * h), h
+    cam.data.ortho_scale = max(w, h) * 1.08
+    cam.data.clip_end = 100
+    scene.render.resolution_x = int(res_long * min(1, w / h) * 1.08) if w < h else res_long
+    scene.render.resolution_y = res_long if w < h else int(res_long * h / w * 1.08)
+
+
+def _render(path, xray=None, transparent=False):
+    scene = bpy.context.scene
+    scene.render.engine = "BLENDER_WORKBENCH"
+    sh = scene.display.shading
+    sh.light = "STUDIO"
+    sh.color_type = "OBJECT"
+    sh.show_xray = xray is not None
+    if xray is not None:
+        sh.xray_alpha = xray
+    scene.render.film_transparent = transparent
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.image_settings.color_mode = "RGBA"
+    scene.render.filepath = path
+    bpy.ops.render.render(write_still=True)
+
+
+def _load(path):
+    img = bpy.data.images.load(path)
+    a = np.array(img.pixels[:], np.float32).reshape(img.size[1], img.size[0], 4)
+    bpy.data.images.remove(img)
+    return a
+
+
+def _save(a, path):
+    h, w = a.shape[:2]
+    img = bpy.data.images.new("out", w, h, alpha=True)
+    img.pixels.foreach_set(a.ravel())
+    img.filepath_raw = path
+    img.file_format = "PNG"
+    img.save()
+    bpy.data.images.remove(img)
+
+
+def _row(images, pad=8):
+    h = max(i.shape[0] for i in images)
+    out = []
+    for i in images:
+        p = np.ones((h, i.shape[1] + pad, 4), np.float32)
+        p[h - i.shape[0]:, :i.shape[1]] = i
+        out.append(p)
+    return np.concatenate(out, 1)
+
+
+def _over(top, bottom):
+    a = top[..., 3:4]
+    o = bottom.copy()
+    o[..., :3] = top[..., :3] * a + bottom[..., :3] * (1 - a)
+    o[..., 3] = 1
+    return o
+
+
+def joint_sheet(rig, meshes, path, tmp):
+    viz = _bone_viz(rig)
+    for m in meshes:
+        m.color = (0.75, 0.75, 0.78, 1)
+    pts = np.array([m.matrix_world @ Vector(c) for m in meshes for c in m.bound_box])
+    lo, hi = pts.min(0), pts.max(0)
+    imgs = []
+    for view in ("front", "side"):
+        _camera(view, lo, hi)
+        viz.hide_render = True
+        rig.hide_render = True
+        _render(os.path.join(tmp, f"m_{view}.png"), xray=0.45)
+        for m in meshes:
+            m.hide_render = True
+        viz.hide_render = False
+        _render(os.path.join(tmp, f"b_{view}.png"), transparent=True)
+        for m in meshes:
+            m.hide_render = False
+        imgs.append(_over(_load(os.path.join(tmp, f"b_{view}.png")), _load(os.path.join(tmp, f"m_{view}.png"))))
+    _save(_row(imgs), path)
+    bpy.data.objects.remove(viz, do_unlink=True)
+
+
+def hand_sheet(rig, meshes, path, tmp):
+    """Close-up of the left hand seen from the back of the hand, mesh ghosted, bones on top."""
+    viz = _bone_viz(rig)
+    hand = rig.data.bones["hand.L"]
+    mw = rig.matrix_world
+    w = mw @ hand.head_local
+    tips = [mw @ b.tail_local for b in rig.data.bones if b.use_deform and b.name.endswith("_03.L")]
+    far = max(tips, key=lambda p: (p - w).length) if tips else mw @ hand.tail_local
+    c = (w + far) / 2
+    size = (far - w).length * 1.6 + 0.02
+    n = (mw.to_3x3() @ hand.matrix_local.to_3x3().col[2]).normalized()
+    imgs = []
+    for k, look in enumerate((n, Vector((0, -1, 0)))):
+        scene = bpy.context.scene
+        cam = scene.camera
+        cam.data.type = "ORTHO"
+        cam.location = c + look * 3
+        cam.rotation_euler = (-look).to_track_quat("-Z", "Y").to_euler()
+        cam.data.ortho_scale = size
+        scene.render.resolution_x = scene.render.resolution_y = 600
+        viz.hide_render = True
+        _render(os.path.join(tmp, f"hm{k}.png"), xray=0.5)
+        for m in meshes:
+            m.hide_render = True
+        viz.hide_render = False
+        _render(os.path.join(tmp, f"hb{k}.png"), transparent=True)
+        for m in meshes:
+            m.hide_render = False
+        imgs.append(_over(_load(os.path.join(tmp, f"hb{k}.png")), _load(os.path.join(tmp, f"hm{k}.png"))))
+    _save(_row(imgs), path)
+    bpy.data.objects.remove(viz, do_unlink=True)
+
+
+def pose_sheet(rig, meshes, path, tmp, view="front"):
+    keys, poses = motion.start(bpy.context, rig)
+    for m in meshes:
+        m.color = (0.75, 0.72, 0.68, 1)
+    bpy.context.view_layer.update()
+    pts = np.array([m.matrix_world @ Vector(c) for m in meshes for c in m.bound_box])
+    lo, hi = pts.min(0), pts.max(0)
+    h = hi[2] - lo[2]
+    lo2, hi2 = lo - Vector((0.15 * h, 0.15 * h, 0)), hi + Vector((0.15 * h, 0.15 * h, 0.25 * h))
+    imgs = []
+    for f, kind in zip(keys, poses):
+        if kind == "rest" and f != keys[0]:
+            continue
+        bpy.context.scene.frame_set(f)
+        for v in ((view,) if kind != "squat" else (view, "side")):
+            _camera(v, lo2, hi2, 700)
+            p = os.path.join(tmp, f"pose_{f}_{v}.png")
+            _render(p)
+            imgs.append(_load(p))
+    _save(_row(imgs), path)
+    motion.stop(bpy.context, rig)
+
+
+def closeup_sheet(rig, meshes, path, tmp):
+    """Zoomed renders of the joints that break first, each in the pose that stresses it."""
+    keys, poses = motion.start(bpy.context, rig)
+    frame = dict(zip(poses, keys))
+    h = float(rig["rf_height"])
+    shots = [("arms_up", "upperarm.L", "front", 0.32), ("arms_up", "upperarm.L", "back", 0.32),
+             ("reach", "forearm.L", "three", 0.3), ("reach", "hand.L", "three", 0.16),
+             ("squat", "pelvis", "front", 0.36), ("squat", "shin.L", "side", 0.36),
+             ("twist", "thigh.L", "three", 0.36)]
+    dirs = {"front": Vector((0, -1, 0)), "back": Vector((0, 1, 0)), "side": Vector((1, 0, 0)),
+            "three": Vector((0.6, -0.8, 0.15)).normalized()}
+    scene = bpy.context.scene
+    cam = scene.camera
+    imgs = []
+    for i, (pose, bone, view, size) in enumerate(shots):
+        scene.frame_set(frame[pose])
+        bpy.context.view_layer.update()
+        c = rig.matrix_world @ rig.pose.bones[bone].head
+        d = dirs[view]
+        cam.data.type = "ORTHO"
+        cam.location = c + d * 5
+        cam.rotation_euler = (-d).to_track_quat("-Z", "Y").to_euler()
+        cam.data.ortho_scale = size * h
+        scene.render.resolution_x = scene.render.resolution_y = 420
+        p = os.path.join(tmp, f"close_{i}.png")
+        _render(p)
+        imgs.append(_load(p))
+    _save(_row(imgs), path)
+    motion.stop(bpy.context, rig)
+
+
+# --- checks ------------------------------------------------------------------------------------
+
+
+def rest_drift(rig):
+    """How far each deform bone moves with no keys at all, with limbs in FK and in IK."""
+    out = {}
+    for val in (0, 1):
+        for limb in ("arm", "leg"):
+            controls.set_ik(rig, limb, val)
+        bpy.context.view_layer.update()
+        worst = 0.0
+        name = ""
+        for b in rig.data.bones:
+            if not b.use_deform:
+                continue
+            pb = rig.pose.bones[b.name]
+            d = (pb.matrix - b.matrix_local)
+            err = max(abs(d[i][j]) for i in range(4) for j in range(4))
+            if err > worst:
+                worst, name = err, b.name
+        out["ik" if val else "fk"] = (round(worst, 6), name)
+    controls.set_ik(rig, "arm", 0)
+    controls.set_ik(rig, "leg", 1)
+    bpy.context.view_layer.update()
+    return out
+
+
+def adjust_check(rig):
+    """Move both elbows like a user would, rebuild, and measure rest drift; then undo the move."""
+    pipeline.edit_joints(bpy.context, rig)
+    rig.data.use_mirror_x = False
+    for s in ("L", "R"):
+        rig.data.edit_bones[f"forearm.{s}"].head += Vector((0, 0.02, -0.01)) * float(rig["rf_height"])
+    pipeline.apply_joints(bpy.context, rig)
+    drift = rest_drift(rig)
+    pipeline.edit_joints(bpy.context, rig)
+    rig.data.use_mirror_x = False
+    for s in ("L", "R"):
+        rig.data.edit_bones[f"forearm.{s}"].head -= Vector((0, 0.02, -0.01)) * float(rig["rf_height"])
+    pipeline.apply_joints(bpy.context, rig)
+    return drift
+
+
+def animator_check(rig):
+    """Snap IK/FK on posed limbs, switch spaces, roll the foot: report how far things jump (mm)."""
+    from rigifier import snap
+    ctx = bpy.context
+    pb = rig.pose.bones
+    h = float(rig["rf_height"])
+    mm = lambda a, b: round((a - b).length * 1000, 3)  # noqa: E731
+    out = {}
+    motion._clear_pose(rig)
+    # Pose FK arms and IK legs away from rest, then snap each way and measure the hand / foot.
+    for s, sign in (("L", 1), ("R", -1)):
+        pb[f"c_upperarm_fk.{s}"].rotation_quaternion = motion._local(rig, f"upperarm.{s}", (0, 0, 1), -sign * 0.6)
+        pb[f"c_forearm_fk.{s}"].rotation_euler = (-1.0, 0.3, 0)
+        pb[f"c_hand_fk.{s}"].rotation_quaternion = motion._local(rig, f"hand.{s}", (1, 0, 0), 0.4)
+        pb[f"c_foot_ik.{s}"].location = (0.05 * h, 0.1 * h, 0.12 * h)
+    pb["c_hips"].location = (0, -0.08 * h, 0.03 * h)
+    pb["c_spine_02"].rotation_quaternion = motion._local(rig, "spine_02", (0, 0, 1), 0.4)
+    ctx.view_layer.update()
+    worst = {}
+    for limb, end in (("arm", "hand"), ("leg", "foot")):
+        for s in ("L", "R"):
+            for to_ik in ((True, False) if limb == "arm" else (False, True)):
+                b = f"{end}.{s}"
+                before = pb[b].matrix.copy()
+                snap.snap_limb(ctx, rig, limb, s, to_ik)
+                after = pb[b].matrix
+                err = max(mm(before.translation, after.translation),
+                          round(max(abs((before.to_3x3() - after.to_3x3())[i][j]) for i in range(3) for j in range(3)) * 1000, 3))
+                key = f"{limb}_{'to_ik' if to_ik else 'to_fk'}"
+                worst[key] = max(worst.get(key, 0), err)
+    out["snap"] = worst
+    # Space switches keep the control (and so the hand/head) in place.
+    sp = {}
+    for ctl, val in (("c_hand_ik.L", 2), ("c_hand_ik.L", 3), ("c_foot_ik.R", 1), ("c_head", 1), ("c_upperarm_fk.L", 1)):
+        before = pb[ctl].matrix.copy()
+        snap.switch_space(ctx, rig, ctl, val)
+        sp[f"{ctl}={val}"] = mm(before.translation, pb[ctl].matrix.translation)
+    out["space_jump"] = max(sp.values())
+    # A hand in Chest space follows the chest; in Root space it stays put when the chest turns.
+    snap.snap_limb(ctx, rig, "arm", "L", True)
+    for val, name in ((2, "chest"), (0, "root")):
+        snap.switch_space(ctx, rig, "c_hand_ik.L", val)
+        before = pb["hand.L"].matrix.translation.copy()
+        q = pb["c_spine_03"].rotation_quaternion.copy()
+        pb["c_spine_03"].rotation_quaternion = motion._local(rig, "spine_03", (0, 0, 1), 0.5)
+        ctx.view_layer.update()
+        out[f"hand_moves_with_{name}_turn_mm"] = mm(before, pb["hand.L"].matrix.translation)
+        pb["c_spine_03"].rotation_quaternion = q
+        ctx.view_layer.update()
+    # Foot roll on a planted IK foot.
+    motion._clear_pose(rig)
+    for s in ("L", "R"):
+        pb[f"c_foot_ik.{s}"]["ik"] = 1.0
+    ctx.view_layer.update()
+    foot, toe, ctl = pb["foot.L"], pb["toe.L"], pb["c_foot_ik.L"]
+
+    def pts():
+        return {"ankle": foot.head.copy(), "ball": toe.head.copy(), "tip": toe.tail.copy()}
+
+    rest = pts()
+    roll = {}
+    for name, key, val in (("heel_back", "roll", -0.35), ("ball", "roll", 0.3), ("toe_tip", "roll", 1.0),
+                           ("bank_out", "bank", 0.3), ("bank_in", "bank", -0.3)):
+        ctl["roll"] = 0.0
+        ctl["bank"] = 0.0
+        ctl[key] = val
+        rig.update_tag()
+        ctx.view_layer.update()
+        now = pts()
+        roll[name] = {k: [round(c * 1000, 1) for c in (now[k] - rest[k])] for k in now}
+    ctl["roll"] = 0.0
+    ctl["bank"] = 0.0
+    ctx.view_layer.update()
+    out["roll"] = roll
+    motion._clear_pose(rig)
+    controls.set_ik(rig, "arm", 0)
+    controls.set_ik(rig, "leg", 1)
+    for c in ("c_hand_ik.L", "c_hand_ik.R", "c_foot_ik.L", "c_foot_ik.R", "c_head", "c_upperarm_fk.L", "c_upperarm_fk.R"):
+        pb[c]["space"] = 0
+    ctx.view_layer.update()
+    out["simple_drivers"] = all(fc.driver.type != "SCRIPTED" or fc.driver.is_simple_expression
+                                for fc in rig.animation_data.drivers)
+    return out
+
+
+def weight_stats(meshes):
+    unweighted = 0
+    most = 0
+    total = 0
+    for m in meshes:
+        for v in m.data.vertices:
+            n = sum(1 for g in v.groups if g.weight > 0)
+            total += 1
+            most = max(most, n)
+            if n == 0:
+                unweighted += 1
+    return {"vertices": total, "unweighted": unweighted, "max_influences": most}
+
+
+def rig(a):
+    bpy.ops.wm.open_mainfile(filepath=a["fixture"], load_ui=False)
+    out = a["out"]
+    tmp = os.path.join(out, "tmp")
+    os.makedirs(tmp, exist_ok=True)
+    meshes = [o for o in bpy.data.objects if o.type == "MESH"]
+    for o in meshes:
+        o.select_set(True)
+    bpy.context.view_layer.objects.active = meshes[0]
+    t0 = time.time()
+    report = {"fixture": os.path.basename(a["fixture"])}
+    try:
+        r, summary = pipeline.rig_character(bpy.context, meshes, fingers=a.get("fingers", True))
+    except Exception as e:  # noqa: BLE001
+        report["error"] = f"{type(e).__name__}: {e}"
+        report["trace"] = traceback.format_exc()
+        json.dump(report, open(os.path.join(out, "report.json"), "w"), indent=1)
+        log("FAILED", report["error"])
+        log(report["trace"])
+        return
+    report["seconds"] = round(time.time() - t0, 2)
+    report["summary"] = summary
+    report["drift"] = rest_drift(r)
+    report["weights"] = weight_stats(meshes)
+    report["bones"] = sum(1 for b in r.data.bones if b.use_deform)
+    report["adjust_drift"] = adjust_check(r)
+    report["animator"] = animator_check(r)
+    report["joints"] = {b.name: [round(c, 4) for c in b.head_local] for b in r.data.bones if b.use_deform}
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out, "rigged.blend"))
+    if a.get("render", True):
+        joint_sheet(r, meshes, os.path.join(out, "joints.png"), tmp)
+        hand_sheet(r, meshes, os.path.join(out, "hand.png"), tmp)
+        pose_sheet(r, meshes, os.path.join(out, "poses.png"), tmp)
+        closeup_sheet(r, meshes, os.path.join(out, "closeups.png"), tmp)
+    json.dump(report, open(os.path.join(out, "report.json"), "w"), indent=1)
+    log(json.dumps({k: report[k] for k in ("seconds", "drift", "adjust_drift", "weights", "bones")}))
+    log("animator", json.dumps(report["animator"]))
+    for line in summary:
+        log("  ", line)
+
+
+CHECK_FRAMES = (1, 14, 38, 50, 62)
+
+
+def _pose_positions(rig, engine):
+    """World positions of every deform bone head at the check frames, keyed by engine name."""
+    from rigifier.skeleton import ROLE, engine_name
+    out = {}
+    for f in CHECK_FRAMES:
+        bpy.context.scene.frame_set(f)
+        out[f] = {engine_name(b[ROLE], engine): np.array(rig.matrix_world @ rig.pose.bones[b.name].head)
+                  for b in rig.data.bones if b.use_deform}
+    return out
+
+
+def do_export(a):
+    bpy.ops.wm.open_mainfile(filepath=a["blend"], load_ui=False)
+    r = next(o for o in bpy.data.objects if pipeline.is_rig(o))
+    results = {}
+    for engine in a["engines"]:
+        want = None
+        if a.get("motion"):
+            motion.start(bpy.context, r)
+            act = r.animation_data.action
+            act.name = "TestMotion_export"
+            act.use_fake_user = True
+            want = _pose_positions(r, engine)
+            bpy.context.scene.frame_set(1)
+        path = os.path.join(a["out"], f"character_{engine.lower()}{export.EXT[engine]}")
+        lines = export.export(bpy.context, r, engine, path)
+        if a.get("motion"):  # export() stopped the motion; the export keeps its own copy
+            r.animation_data.action = None
+        results[engine] = {"lines": lines, "check": _reimport(path, want)}
+        log(engine, json.dumps(results[engine]["check"]))
+        for act in list(bpy.data.actions):
+            if act.name.startswith("TestMotion_export"):
+                bpy.data.actions.remove(act)
+    json.dump(results, open(os.path.join(a["out"], "export.json"), "w"), indent=1)
+
+
+def _reimport(path, want=None):
+    """Load an exported file into an empty scene and describe what an engine would see."""
+    keep = bpy.context.window_manager  # noqa: F841
+    scene = bpy.data.scenes.new("check")
+    old = bpy.context.window.scene if bpy.context.window else None
+    if bpy.context.window:
+        bpy.context.window.scene = scene
+    before = set(bpy.data.objects)
+    acts_before = set(bpy.data.actions)
+    if path.endswith(".fbx"):
+        bpy.ops.import_scene.fbx(filepath=path)
+    else:
+        bpy.ops.import_scene.gltf(filepath=path)
+    new = [o for o in bpy.data.objects if o not in before]
+    arms = [o for o in new if o.type == "ARMATURE"]
+    info = {"objects": [f"{o.type}:{o.name}" for o in new][:12]}
+    if arms:
+        a = arms[0]
+        info["armature_scale"] = [round(s, 4) for s in a.matrix_world.to_scale()]
+        info["bones"] = len(a.data.bones)
+        info["roots"] = [b.name for b in a.data.bones if b.parent is None]
+        info["sample_names"] = [b.name for b in a.data.bones][:8]
+        pts = [a.matrix_world @ b.head_local for b in a.data.bones]
+        zs = [p.z for p in pts]
+        info["skeleton_height"] = round(max(zs) - min(zs), 4)
+    new_acts = [act for act in bpy.data.actions if act not in acts_before]
+    info["clips"] = len(new_acts)
+    if arms and want:
+        a = arms[0]
+        ad = a.animation_data or a.animation_data_create()
+        if ad.action not in new_acts and new_acts:
+            ad.action = new_acts[0]
+            if hasattr(ad, "action_slot") and ad.action_slot is None and ad.action.slots:
+                ad.action_slot = ad.action.slots[0]
+        info["anim"] = ad.action.name if ad.action else None
+        worst = 0.0
+        for f, pos in want.items():
+            bpy.context.scene.frame_set(f)
+            bpy.context.view_layer.update()
+            for name, p in pos.items():
+                pb = a.pose.bones.get(name)
+                if pb is not None:
+                    worst = max(worst, float(np.linalg.norm(np.array(a.matrix_world @ pb.head) - p)))
+        info["pose_error_mm"] = round(worst * 1000, 2)
+    meshes = [o for o in new if o.type == "MESH"]
+    info["mesh_groups"] = sum(len(m.vertex_groups) for m in meshes)
+    for o in new:
+        bpy.data.objects.remove(o, do_unlink=True)
+    for act in new_acts:
+        bpy.data.actions.remove(act)
+    if bpy.context.window and old:
+        bpy.context.window.scene = old
+    return info
+
+
+def variants(a):
+    """Fixtures made from a rigged one: T pose (arms lifted level), tiny scale, facing +Y."""
+    src = a["rigged"]
+    for kind in ("tpose", "tiny", "backwards"):
+        bpy.ops.wm.open_mainfile(filepath=src, load_ui=False)
+        r = next(o for o in bpy.data.objects if pipeline.is_rig(o))
+        meshes = pipeline.skinned_meshes(r)
+        if kind == "tpose":
+            for s, sign in (("L", 1), ("R", -1)):
+                d = r.data.bones[f"upperarm.{s}"].vector.normalized()
+                ang = math.asin(-d.z)
+                r.pose.bones[f"c_upperarm_fk.{s}"].rotation_quaternion = motion._local(
+                    r, f"upperarm.{s}", (0, -sign, 0), ang)
+            bpy.context.view_layer.update()
+        dg = bpy.context.evaluated_depsgraph_get()
+        for m in meshes:
+            me = bpy.data.meshes.new_from_object(m.evaluated_get(dg)) if kind == "tpose" else m.data.copy()
+            mw = m.matrix_world.copy()
+            m.parent = None
+            m.matrix_world = mw
+            for mod in list(m.modifiers):
+                if mod.type == "ARMATURE":
+                    m.modifiers.remove(mod)
+            if kind == "tpose":
+                for mod in list(m.modifiers):
+                    m.modifiers.remove(mod)
+            m.data = me
+            m.vertex_groups.clear()
+        bpy.data.objects.remove(r, do_unlink=True)
+        for o in list(bpy.data.objects):
+            if o.name.startswith("WGT-"):
+                bpy.data.objects.remove(o, do_unlink=True)
+        if kind == "tiny":
+            for m in meshes:
+                m.matrix_world = Matrix.Scale(0.01, 4) @ m.matrix_world
+        if kind == "backwards":
+            for m in meshes:
+                m.matrix_world = Matrix.Translation((3, 2, 0)) @ Matrix.Rotation(math.pi, 4, "Z") @ m.matrix_world
+        name = a["name"] + "_" + kind
+        bpy.ops.wm.save_as_mainfile(filepath=os.path.join(a["out"], name + ".blend"))
+        log(name)
+
+
+def _tail_mesh(lo, hi):
+    """A tapered tail from the lower back, out and down: a test part the body lacks."""
+    import bmesh
+    h = hi[2] - lo[2]
+    bm = bmesh.new()
+    ring = 10
+    pts = []
+    for i in range(13):
+        t = i / 12
+        c = Vector((0, hi[1] * 0.55 + t * 0.5 * h, lo[2] + 0.5 * h - t * 0.12 * h + 0.1 * h * t * t))
+        r = 0.035 * h * (1 - 0.8 * t)
+        pts.append([bm.verts.new(c + Vector((r * math.cos(a), 0, r * math.sin(a))))
+                    for a in np.linspace(0, 2 * math.pi, ring, endpoint=False)])
+    for a, b in zip(pts, pts[1:]):
+        for j in range(ring):
+            bm.faces.new((a[j], a[(j + 1) % ring], b[(j + 1) % ring], b[j]))
+    bm.faces.new(pts[-1][::-1])
+    bm.faces.new(pts[0])
+    me = bpy.data.meshes.new("tail")
+    bm.to_mesh(me)
+    ob = bpy.data.objects.new("tail", me)
+    bpy.context.scene.collection.objects.link(ob)
+    return ob, None
+
+
+def parts_check(a):
+    """Add parts by 3D cursor: ears on the goblin, a tail on a human. Render joints and curl."""
+    out = a["out"]
+    tmp = os.path.join(out, "tmp")
+    os.makedirs(tmp, exist_ok=True)
+    results = {}
+    for name, fixture in (("tail", a["human"]), ("ears", a["goblin"])):
+        bpy.ops.wm.open_mainfile(filepath=fixture, load_ui=False)
+        meshes = [o for o in bpy.data.objects if o.type == "MESH"]
+        pts = np.array([m.matrix_world @ Vector(c) for m in meshes for c in m.bound_box])
+        lo, hi = pts.min(0), pts.max(0)
+        if name == "tail":
+            tail, _ = _tail_mesh(lo, hi)
+            meshes.append(tail)
+        for o in meshes:
+            o.select_set(True)
+        bpy.context.view_layer.objects.active = meshes[0]
+        r, _ = pipeline.rig_character(bpy.context, meshes)
+        V = np.concatenate([np.array([m.matrix_world @ v.co for v in m.data.vertices]) for m in meshes])
+        if name == "tail":
+            tv = np.array([tail.matrix_world @ v.co for v in tail.data.vertices])
+            tip = tv[np.argmax(tv[:, 1])]
+        else:  # the goblin's left ear tip: outermost point high on the head
+            hz = r.data.bones["head"].head_local.z
+            cand = V[V[:, 2] > hz]
+            tip = cand[np.argmax(cand[:, 0])]
+        t0 = time.time()
+        lines = pipeline.add_part(bpy.context, r, tip)
+        plan = __import__("rigifier.parts", fromlist=["load"]).load(r)
+        results[name] = {"lines": lines, "seconds": round(time.time() - t0, 2),
+                         "parts": [(p["name"], p["side"], p["parent"], len(p["joints"]) - 1) for p in plan],
+                         "drift": rest_drift(r), "weights": weight_stats(meshes)}
+        log(name, json.dumps({k: v for k, v in results[name].items() if k != "lines"}))
+        joint_sheet(r, meshes, os.path.join(out, f"part_{name}_joints.png"), tmp)
+        first = [p for p in r.pose.bones if p.get("curl") is not None]
+        for p in first:
+            p["curl"] = 1.2 if name == "tail" else -0.9
+        r.update_tag()
+        bpy.context.view_layer.update()
+        _camera("side" if name == "tail" else "front", lo - Vector((0.3, 0.3, 0)) * (hi[2] - lo[2]),
+                hi + Vector((0.3, 0.3, 0.1)) * (hi[2] - lo[2]), 700)
+        _render(os.path.join(out, f"part_{name}_curl.png"))
+        bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out, f"part_{name}.blend"))
+    json.dump(results, open(os.path.join(out, "parts.json"), "w"), indent=1)
+
+
+COMMANDS = {"fixtures": fixtures, "rig": rig, "export": do_export, "variants": variants, "parts": parts_check}
+
+if __name__ == "__main__":
+    argv = sys.argv[sys.argv.index("--") + 1:]
+    cmd, args = argv[0], json.loads(argv[1]) if len(argv) > 1 else {}
+    try:
+        COMMANDS[cmd](args)
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
+        sys.exit(1)

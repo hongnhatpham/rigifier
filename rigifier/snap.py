@@ -1,0 +1,94 @@
+"""Switch IK/FK and spaces without the pose jumping.
+
+Each switch reads where the deform bones are now, flips the property, and puts the controls back
+so the deform bones land where they were.
+"""
+
+from __future__ import annotations
+
+LIMBS = {
+    "arm": {"ctl": "c_hand_ik", "fk": ("c_upperarm_fk", "c_forearm_fk", "c_hand_fk"),
+            "deform": ("upperarm", "forearm", "hand"), "pole": "c_arm_pole"},
+    "leg": {"ctl": "c_foot_ik", "fk": ("c_thigh_fk", "c_shin_fk", "c_foot_fk"),
+            "deform": ("thigh", "shin", "foot"), "pole": "c_knee_pole"},
+}
+
+
+def _update(context, rig=None):
+    if rig is not None:  # custom property changes do not re-run their drivers on their own
+        rig.update_tag()
+    context.view_layer.update()
+
+
+def _keep_offset(rig, ctl, deform, deform_pose):
+    """Where `ctl` goes so it keeps its rest offset to `deform`, now posed at deform_pose."""
+    bones = rig.data.bones
+    return deform_pose @ bones[deform].matrix_local.inverted() @ bones[ctl].matrix_local
+
+
+def _key(context, rig, names, prop_owner, prop):
+    if not context.scene.tool_settings.use_keyframe_insert_auto:
+        return
+    frame = context.scene.frame_current
+    for n in names:
+        p = rig.pose.bones[n]
+        p.keyframe_insert("location", frame=frame)
+        p.keyframe_insert("rotation_quaternion" if p.rotation_mode == "QUATERNION" else "rotation_euler",
+                          frame=frame)
+        p.keyframe_insert("scale", frame=frame)
+    rig.pose.bones[prop_owner].keyframe_insert(f'["{prop}"]', frame=frame)
+
+
+def snap_limb(context, rig, limb, side, to_ik):
+    """Switch one arm or leg between FK and IK, matching the pose it has now."""
+    spec = LIMBS[limb]
+    pb, bones = rig.pose.bones, rig.data.bones
+    deform = [f"{d}.{side}" for d in spec["deform"]]
+    ctl = f"{spec['ctl']}.{side}"
+    if ctl not in pb:
+        return
+    _update(context)
+    pose = {n: pb[n].matrix.copy() for n in deform}
+    changed = []
+    if to_ik:
+        if limb == "leg":  # with no roll or bank the control maps straight onto the foot
+            pb[ctl]["roll"] = 0.0
+            pb[ctl]["bank"] = 0.0
+            _update(context, rig)
+        pb[ctl].matrix = _keep_offset(rig, ctl, deform[2], pose[deform[2]])
+        # Keep the pole where it sits relative to the upper bone at rest, so IK picks the same bend.
+        pole = f"{spec['pole']}.{side}"
+        up = deform[0]
+        turn = pose[up].to_3x3() @ bones[up].matrix_local.to_3x3().inverted()
+        m = pb[pole].matrix.copy()
+        m.translation = pose[up].translation + turn @ (bones[pole].head_local - bones[up].head_local)
+        pb[pole].matrix = m
+        pb[ctl]["ik"] = 1.0
+        changed = [ctl, pole]
+        _update(context, rig)
+    else:
+        for fk, d in zip(spec["fk"], deform):  # FK controls rest exactly on their deform bones
+            n = f"{fk}.{side}"
+            pb[n].matrix = pose[d]
+            _update(context)
+            changed.append(n)
+        pb[ctl]["ik"] = 0.0
+    _update(context, rig)
+    _key(context, rig, changed, ctl, "ik")
+
+
+def switch_space(context, rig, ctl, value):
+    """Make control `ctl` follow another space while it stays exactly where it is."""
+    pb = rig.pose.bones[ctl]
+    _update(context)
+    m = pb.matrix.copy()
+    pb["space"] = int(value)
+    _update(context, rig)
+    pb.matrix = m
+    _update(context)
+    _key(context, rig, [ctl], ctl, "space")
+
+
+def is_ik(rig, limb, side):
+    p = rig.pose.bones.get(f"{LIMBS[limb]['ctl']}.{side}")
+    return p is not None and p.get("ik", 0.0) >= 0.5

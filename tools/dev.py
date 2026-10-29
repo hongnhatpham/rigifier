@@ -1,0 +1,126 @@
+"""Agent and developer CLI for Rigifier. Runs Blender headless.
+
+    python tools/dev.py fixtures            build test characters from the downloaded bundles
+    python tools/dev.py variants [NAME ...] T-pose, tiny and backwards copies of rigged fixtures
+    python tools/dev.py rig [NAME ...]      rig fixtures -> out/NAME/{rigged.blend, joints.png, poses.png, report.json}
+    python tools/dev.py parts               add a tail to a human and ears to the goblin by 3D cursor; render
+    python tools/dev.py export [NAME ...]   export rigged fixtures for every engine and re-import them
+    python tools/dev.py ui [NAME]           real Blender UI with a throwaway profile: install, rig, screenshot
+    python tools/dev.py build               package the extension zip into dist/
+    python tools/dev.py list                list fixtures
+
+Set BLENDER to pick a Blender; defaults to the 5.2 install.
+"""
+
+import argparse
+import glob
+import json
+import os
+import subprocess
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA = os.environ.get("RIGIFIER_TESTDATA", r"D:\dev-space\_downloads\rigifier-testdata")
+FIXTURES = os.path.join(DATA, "fixtures")
+OUT = os.path.join(REPO, "out")
+BLENDER = os.environ.get("BLENDER", r"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe")
+BUNDLE = os.path.join(DATA, "hbm", "human-base-meshes-bundle-v1.4.1", "human_base_meshes_bundle.blend")
+GLBS = {
+    "goblin": r"D:\dev-space\best-blender-mcp\bench\runs\stage\fixtures\goblin-short-neck\body.glb",
+    "generated_tnc": r"D:\dev-space\best-blender-mcp\bench\runs\stage\neck-option\tnc\model.glb",
+}
+
+
+def blender(cmd, args, quiet=False):
+    line = [BLENDER, "-b", "--factory-startup", "--disable-autoexec", "--python",
+            os.path.join(REPO, "tools", "bl.py"), "--", cmd, json.dumps(args)]
+    p = subprocess.run(line, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    out = [ln for ln in p.stdout.splitlines() if ln.startswith("[bl]") or "Error" in ln or "Traceback" in ln
+           or ln.startswith("  File") or ln.startswith("    ")]
+    if not quiet or p.returncode:
+        print("\n".join(out))
+    if p.returncode:
+        print(p.stderr[-3000:])
+        print("\n".join(p.stdout.splitlines()[-40:]))
+    return p.returncode
+
+
+def names(given):
+    have = sorted(os.path.splitext(os.path.basename(f))[0] for f in glob.glob(os.path.join(FIXTURES, "*.blend")))
+    if not given:
+        return have
+    missing = [n for n in given if n not in have]
+    if missing:
+        sys.exit(f"unknown fixture(s): {missing}; have {have}")
+    return given
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("command", choices=["fixtures", "variants", "rig", "parts", "export", "build", "ui", "list"])
+    ap.add_argument("names", nargs="*")
+    ap.add_argument("--no-render", action="store_true")
+    ap.add_argument("--no-fingers", action="store_true")
+    a = ap.parse_args()
+
+    if a.command == "list":
+        print("\n".join(names([])))
+    elif a.command == "fixtures":
+        glbs = {k: v for k, v in GLBS.items() if os.path.exists(v)}
+        sys.exit(blender("fixtures", {"bundle": BUNDLE, "out": FIXTURES, "glbs": glbs}))
+    elif a.command == "variants":
+        bad = 0
+        for n in names(a.names or ["male_realistic", "male_stylized"]):
+            bad |= blender("variants", {"rigged": os.path.join(OUT, n, "rigged.blend"), "name": n, "out": FIXTURES})
+        sys.exit(bad)
+    elif a.command == "parts":
+        out = os.path.join(OUT, "parts")
+        os.makedirs(out, exist_ok=True)
+        sys.exit(blender("parts", {"human": os.path.join(FIXTURES, "male_stylized.blend"),
+                                   "goblin": os.path.join(FIXTURES, "goblin.blend"), "out": out}))
+    elif a.command == "rig":
+        bad = 0
+        for n in names(a.names):
+            print(f"== {n}")
+            out = os.path.join(OUT, n)
+            os.makedirs(out, exist_ok=True)
+            bad |= blender("rig", {"fixture": os.path.join(FIXTURES, n + ".blend"), "out": out,
+                                   "render": not a.no_render, "fingers": not a.no_fingers})
+        sys.exit(bad)
+    elif a.command == "export":
+        bad = 0
+        for n in names(a.names):
+            print(f"== {n}")
+            out = os.path.join(OUT, n, "export")
+            os.makedirs(out, exist_ok=True)
+            bad |= blender("export", {"blend": os.path.join(OUT, n, "rigged.blend"), "out": out,
+                                      "engines": ["UNITY", "UNREAL", "GODOT"], "motion": True})
+        sys.exit(bad)
+    elif a.command == "ui":
+        # Real UI, throwaway profile: install the built zip, rig through the panel, screenshot.
+        import shutil
+        n = (a.names or ["male_stylized"])[0]
+        out = os.path.join(OUT, "ui")
+        shutil.rmtree(out, ignore_errors=True)
+        os.makedirs(out)
+        blend = os.path.join(out, n + ".blend")
+        shutil.copy(os.path.join(FIXTURES, n + ".blend"), blend)
+        zips = sorted(glob.glob(os.path.join(REPO, "dist", "*.zip")))
+        env = dict(os.environ, BLENDER_USER_RESOURCES=os.path.join(out, "profile"))
+        p = subprocess.run([BLENDER, "--factory-startup", "--disable-autoexec", "--python",
+                            os.path.join(REPO, "tools", "ui_check.py"), "--", zips[-1], out, blend],
+                           env=env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=300)
+        print(chr(10).join(ln for ln in p.stdout.splitlines() if "[ui]" in ln or "Error" in ln or "Trace" in ln))
+        print("screenshots:", sorted(f for f in os.listdir(out) if f.endswith(".png")))
+        sys.exit(p.returncode)
+    elif a.command == "build":
+        os.makedirs(os.path.join(REPO, "dist"), exist_ok=True)
+        p = subprocess.run([BLENDER, "--factory-startup", "--command", "extension", "build",
+                            "--source-dir", os.path.join(REPO, "rigifier"),
+                            "--output-dir", os.path.join(REPO, "dist")])
+        sys.exit(p.returncode)
+
+
+if __name__ == "__main__":
+    main()

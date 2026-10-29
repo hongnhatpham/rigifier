@@ -1,0 +1,13 @@
+# Decisions
+
+Hong's key design decisions for Rigifier, one line each, oldest first within each area: the date, what he decided, his own words when they carry it, and where the detail lives. A decision gets a line when it is hard to reverse, would surprise someone without the context, and came from a real choice between alternatives. Only Hong's own words, or his yes to a specific proposal, make a line. A plain line is agreed; **Rejected** and **Later** say so. A change is a new line, and the old one ends with "(replaced YYYY-MM-DD)"; never rewrite or delete a line.
+
+## Product
+
+- 2026-10-29: One click is the goal: rig and skin a character with a single button and get a good rig most of the time, no markers to place first. Fixing by hand is the exception. Hong: "Make so easy that allows the user to rig something up and get a perfect rig most of the time with just a single click. bullshit Technicality shouldn't held back creativity!" [README.md](README.md)
+- 2026-10-29: Export to Unity, Unreal and Godot is a must, not an extra. Hong: "Support for game engine (unity, godot, unreal) export is a must." [README.md](README.md#export)
+- 2026-10-29: Free for students and the public, so the rig must be good to pose by hand. Hong: "I plan to distribute this to my student and to the public."
+- 2026-10-29: **Later:** a local ML model (learned rigging) and animation tools (an animation library, auto-animation). Hong: "there's no local model and no animation tool for now like animation library and auto animation."
+- 2026-10-29: Custom rigs: rig anything, not only humanoids, and stay easier to use than CloudRig and Rigify. Hong: "I also want to make sure that it can do custom rig as well. So we can basically rig whatever we want."
+- 2026-10-29: The bar is to surpass Auto-Rig Pro and Adaptive Auto Skinning. Hong: "get it really, really good, surpassing of the other two tools that I've mentioned as a bar to match."
+- 2026-10-29: Order of work: humanoid posing quality first, then a skinning test, poses with arms down, jaw and eyelids, then four-legged bodies; wheels, pistons, wing fans and spline tentacles wait. Hong agreed to the council's order with "1 yes". [ROADMAP.md](ROADMAP.md)

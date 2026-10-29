@@ -1,0 +1,132 @@
+"""The humanoid deform skeleton: which bones exist, how they connect, and their names per engine.
+
+Deform bones carry the skin and are the only bones a game engine sees. Each one stores its role in
+a custom property (`rf_role`), so the engine names can be swapped in at export and back after.
+"""
+
+from __future__ import annotations
+
+from mathutils import Vector
+
+ROLE = "rf_role"
+
+FINGER_BONES = ("thumb", "index", "middle", "ring", "pinky")
+
+# role: (Unreal, Unity, Godot). Unity and Godot follow their humanoid profiles, so the avatar or
+# bone map fills itself in; Unreal follows the UE mannequin.
+_CENTRE = {
+    "root": ("root", "Root", "Root"),
+    "pelvis": ("pelvis", "Hips", "Hips"),
+    "spine_01": ("spine_01", "Spine", "Spine"),
+    "spine_02": ("spine_02", "Chest", "Chest"),
+    "spine_03": ("spine_03", "UpperChest", "UpperChest"),
+    "neck": ("neck_01", "Neck", "Neck"),
+    "head": ("head", "Head", "Head"),
+}
+_SIDED = {
+    "clavicle": ("clavicle_{s}", "{S}Shoulder", "{S}Shoulder"),
+    "upperarm": ("upperarm_{s}", "{S}UpperArm", "{S}UpperArm"),
+    "forearm": ("lowerarm_{s}", "{S}LowerArm", "{S}LowerArm"),
+    "hand": ("hand_{s}", "{S}Hand", "{S}Hand"),
+    "thigh": ("thigh_{s}", "{S}UpperLeg", "{S}UpperLeg"),
+    "shin": ("calf_{s}", "{S}LowerLeg", "{S}LowerLeg"),
+    "foot": ("foot_{s}", "{S}Foot", "{S}Foot"),
+    "toe": ("ball_{s}", "{S}Toes", "{S}Toes"),
+    "eye": ("eye_{s}", "{S}Eye", "{S}Eye"),
+    "thumb_01": ("thumb_01_{s}", "{S}ThumbProximal", "{S}ThumbMetacarpal"),
+    "thumb_02": ("thumb_02_{s}", "{S}ThumbIntermediate", "{S}ThumbProximal"),
+    "thumb_03": ("thumb_03_{s}", "{S}ThumbDistal", "{S}ThumbDistal"),
+}
+for _f, _u in (("index", "Index"), ("middle", "Middle"), ("ring", "Ring"), ("pinky", "Little")):
+    for _i, _seg in ((1, "Proximal"), (2, "Intermediate"), (3, "Distal")):
+        _SIDED[f"{_f}_0{_i}"] = (f"{_f}_0{_i}_{{s}}", f"{{S}}{_u}{_seg}", f"{{S}}{_u}{_seg}")
+
+ENGINES = ("UNREAL", "UNITY", "GODOT")
+
+
+def engine_name(role: str, engine: str) -> str:
+    """The bone name an engine's humanoid tools recognise for a role like 'upperarm.L'."""
+    if role.startswith("part:"):  # extra parts have no engine standard: readable, sided like UE
+        name = role[len("part:"):]
+        return f"{name[:-2]}_{name[-1].lower()}" if name.endswith((".L", ".R")) else name
+    i = ENGINES.index(engine)
+    if role in _CENTRE:
+        return _CENTRE[role][i]
+    base, side = role.rsplit(".", 1)
+    return _SIDED[base][i].format(s=side.lower(), S="Left" if side == "L" else "Right")
+
+
+# (role, parent, head joint, tail joint, connected, roll target)
+# Roll targets say where each bone's local Z axis points, so joints bend about local X.
+def bone_table(joints):
+    j = joints
+    has = lambda k: k in j  # noqa: E731
+    rows = [
+        ("root", None, "root", None, False, "up"),
+        ("pelvis", "root", "hips", "spine1", False, "front"),
+        ("spine_01", "pelvis", "spine1", "spine2", True, "front"),
+        ("spine_02", "spine_01", "spine2", "spine3", True, "front"),
+        ("spine_03", "spine_02", "spine3", "neck", True, "front"),
+        ("neck", "spine_03", "neck", "head", True, "front"),
+        ("head", "neck", "head", "head_top", True, "front"),
+    ]
+    for s in ("L", "R"):
+        rows += [
+            (f"clavicle.{s}", "spine_03", f"clavicle.{s}", f"shoulder.{s}", False, "up"),
+            (f"upperarm.{s}", f"clavicle.{s}", f"shoulder.{s}", f"elbow.{s}", True, "back"),
+            (f"forearm.{s}", f"upperarm.{s}", f"elbow.{s}", f"wrist.{s}", True, "back"),
+            (f"hand.{s}", f"forearm.{s}", f"wrist.{s}", f"hand_end.{s}", True, "palm"),
+            (f"thigh.{s}", "pelvis", f"hip.{s}", f"knee.{s}", False, "front"),
+            (f"shin.{s}", f"thigh.{s}", f"knee.{s}", f"ankle.{s}", True, "front"),
+            (f"foot.{s}", f"shin.{s}", f"ankle.{s}", f"ball.{s}", True, "up"),
+            (f"toe.{s}", f"foot.{s}", f"ball.{s}", f"toe.{s}", True, "up"),
+        ]
+        if has(f"eye.{s}"):
+            rows.append((f"eye.{s}", "head", f"eye.{s}", f"eye_end.{s}", False, "up"))
+        for f in FINGER_BONES:
+            if not has(f"{f}_1.{s}"):
+                continue
+            for i in (1, 2, 3):
+                parent = f"hand.{s}" if i == 1 else f"{f}_0{i - 1}.{s}"
+                rows.append((f"{f}_0{i}.{s}", parent, f"{f}_{i}.{s}", f"{f}_{i + 1}.{s}", i > 1, "palm"))
+    return rows
+
+
+def _roll_target(kind, role, joints):
+    side = role.rsplit(".", 1)[1] if "." in role else None
+    if kind == "front":
+        return Vector((0, -1, 0))
+    if kind == "back":
+        return Vector((0, 1, 0))
+    if kind == "up":
+        return Vector((0, 0, 1))
+    n = joints.get(f"_palm_n.{side}")
+    return Vector(n) if n is not None else Vector((0, 0, 1))
+
+
+def build_deform(arm, joints, height):
+    """Create the deform bones in edit mode on armature data `arm` from detected joints."""
+    eb = arm.edit_bones
+    made = {}
+    for role, parent, head, tail, connect, roll in bone_table(joints):
+        b = eb.new(role)
+        b.head = Vector(joints[head])
+        if tail is None:  # the root lies flat and points +Y, so its matrix is the identity
+            b.tail = b.head + Vector((0, 0.1 * height, 0))
+        else:
+            b.tail = Vector(joints[tail])
+        if (b.tail - b.head).length < 1e-4 * height:
+            b.tail = b.head + Vector((0, 0, 0.02 * height))
+        z = _roll_target(roll, role, joints)
+        b.align_roll(z)
+        b["rf_z"] = tuple(z)
+        b.use_deform = True
+        b[ROLE] = role
+        if parent:
+            b.parent = made[parent]
+            b.use_connect = connect and (made[parent].tail - b.head).length < 1e-5 * height
+        made[role] = b
+    for s in ("L", "R"):  # the foot roll pivots on the heel, which no bone reaches
+        if f"heel.{s}" in joints:
+            made[f"foot.{s}"]["rf_heel"] = tuple(float(c) for c in joints[f"heel.{s}"])
+    return made

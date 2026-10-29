@@ -1,0 +1,574 @@
+"""Animator controls on top of the deform skeleton.
+
+Deform bones never get keys: each one copies a control (`c_*`) or a mechanism bone (`mch_*`), so
+animators get IK/FK limbs while engines get a clean skeleton with the motion baked in.
+Rebuilding deletes every non-deform bone and makes them again from the deform bones, which is how
+adjusted joints take effect.
+"""
+
+from __future__ import annotations
+
+import math
+
+import bpy
+import numpy as np
+from mathutils import Vector
+
+from . import parts
+from .skeleton import FINGER_BONES, ROLE
+
+WIDGETS = "RF_Widgets"
+GEN = "rf_gen"  # tag on every bone the builder makes; untagged bones are the user's and survive
+
+# What each space-switching control can follow, in order of its "space" property.
+SPACES = {
+    "c_hand_ik": ("Root", "Hips", "Chest", "Head"),
+    "c_foot_ik": ("Root", "Hips"),
+    "c_head": ("Neck", "Root"),
+    "c_upperarm_fk": ("Chest", "Root"),
+}
+SPACE_TARGETS = {
+    "c_hand_ik": ("c_root", "c_pelvis", "c_spine_03", "c_head"),
+    "c_foot_ik": ("c_root", "c_pelvis"),
+    "c_head": ("c_neck", "c_root"),
+    "c_upperarm_fk": ("c_clavicle.{s}", "c_root"),
+}
+SIDES = ("L", "R")
+
+# Bone collections and whether they start visible.
+COLLECTIONS = {
+    "Torso": True,
+    "Arm FK": True,
+    "Arm IK": False,
+    "Leg IK": True,
+    "Leg FK": False,
+    "Fingers": True,
+    "Parts": True,
+    "Deform": False,
+    "Mechanism": False,
+}
+COLOR = {"L": "THEME04", "R": "THEME01", None: "THEME09"}
+
+
+# --- widgets -----------------------------------------------------------------------------------
+
+
+def _circle(n=24, y=0.0, r=1.0):
+    return [(r * math.cos(2 * math.pi * i / n), y, r * math.sin(2 * math.pi * i / n)) for i in range(n)]
+
+
+def _loop(n):
+    return [(i, (i + 1) % n) for i in range(n)]
+
+
+def _shapes():
+    """Unit widget shapes in bone space: Y runs along the bone."""
+    s = {}
+    s["ring"] = (_circle(24, 0.5), _loop(24))
+    v = [(-1, 0.5, -1), (1, 0.5, -1), (1, 0.5, 1), (-1, 0.5, 1)]
+    s["square"] = (v, _loop(4))
+    floor = [(math.cos(2 * math.pi * i / 32), math.sin(2 * math.pi * i / 32), 0) for i in range(32)]
+    arrow = [(0.0, 1.25, 0), (0.12, 1.05, 0), (-0.12, 1.05, 0)]
+    s["root"] = (floor + arrow, _loop(32) + [(32, 33), (33, 34), (34, 32)])
+    box = [(x, y, z) for x in (-1, 1) for y in (0, 1) for z in (-1, 1)]
+    edges = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)]
+    s["box"] = (box, edges)
+    sole = [(-1, -0.35, -1), (1, -0.35, -1), (1, 1.1, -1), (-1, 1.1, -1)]
+    s["sole"] = (sole, _loop(4))
+    a = _circle(16, 0, 1)
+    b = [(x, z, y) for x, y, z in a]
+    c = [(y, x, z) for x, y, z in a]
+    s["ball"] = (a + b + c, _loop(16) + [(i + 16, j + 16) for i, j in _loop(16)] + [(i + 32, j + 32) for i, j in _loop(16)])
+    return s
+
+
+def widgets(scene):
+    """The shared widget objects, kept in a collection excluded from the view layer."""
+    coll = bpy.data.collections.get(WIDGETS)
+    if coll is None:
+        coll = bpy.data.collections.new(WIDGETS)
+    if coll.name not in scene.collection.children:
+        scene.collection.children.link(coll)
+    out = {}
+    for name, (verts, edges) in _shapes().items():
+        oname = f"WGT-rf_{name}"
+        ob = bpy.data.objects.get(oname)
+        if ob is None:
+            me = bpy.data.meshes.new(oname)
+            me.from_pydata(verts, edges, [])
+            ob = bpy.data.objects.new(oname, me)
+        if ob.name not in coll.objects:
+            coll.objects.link(ob)
+        out[name] = ob
+    for lc in scene.view_layers[0].layer_collection.children:
+        if lc.collection == coll:
+            lc.exclude = True
+    coll.hide_render = True
+    return out
+
+
+# --- sizes from the skin -------------------------------------------------------------------------
+
+
+def bone_radii(rig, verts):
+    """For each deform bone, how far the skin around it reaches (90th percentile)."""
+    bones = [b for b in rig.data.bones if b.use_deform and b.get(ROLE) != "root"]
+    if verts is None or len(verts) == 0 or not bones:
+        return {}
+    mw = np.array(rig.matrix_world)
+    heads = np.array([mw[:3, :3] @ np.array(b.head_local) + mw[:3, 3] for b in bones])
+    tails = np.array([mw[:3, :3] @ np.array(b.tail_local) + mw[:3, 3] for b in bones])
+    V = verts[:: max(1, len(verts) // 60000)]
+    best = np.full(len(V), np.inf)
+    owner = np.zeros(len(V), int)
+    for i, (h, t) in enumerate(zip(heads, tails)):
+        d = t - h
+        ll = max(d @ d, 1e-12)
+        f = np.clip(((V - h) @ d) / ll, 0, 1)
+        dist = np.linalg.norm(V - (h + f[:, None] * d), axis=1)
+        m = dist < best
+        best[m] = dist[m]
+        owner[m] = i
+    out = {}
+    for i, b in enumerate(bones):
+        r = best[owner == i]
+        out[b.name] = float(np.percentile(r, 90)) if len(r) > 3 else 0.5 * b.length
+    return out
+
+
+# --- building ----------------------------------------------------------------------------------
+
+
+def _side(name):
+    return name.rsplit(".", 1)[1] if "." in name and name.rsplit(".", 1)[1] in SIDES else None
+
+
+def _signed_angle(u, v, normal):
+    a = u.angle(v)
+    if u.cross(v).angle(normal) < 1:
+        a = -a
+    return a
+
+
+def _pole_angle(base, ik, pole):
+    """IK pole angle that keeps the chain exactly in its rest pose."""
+    pole_normal = (ik.tail_local - base.head_local).cross(pole - base.head_local)
+    axis = pole_normal.cross(base.tail_local - base.head_local)
+    x_axis = base.matrix_local.to_3x3().col[0]  # Bone.x_axis is not in armature space
+    return _signed_angle(x_axis, axis, base.tail_local - base.head_local)
+
+
+def strip_constraints(rig):
+    """Drop every bone constraint before bones are deleted, so none points at a missing bone."""
+    if rig.pose is None:  # a brand-new rig has no pose yet
+        return
+    for p in rig.pose.bones:
+        for c in list(p.constraints):
+            p.constraints.remove(c)
+
+
+def _generated(b):
+    """Bones Rigifier made (tagged, or named like it for rigs from before the tag)."""
+    return GEN in b or (not b.use_deform and b.name.startswith(("c_", "mch_")))
+
+
+def clear_controls(rig):
+    """Delete the generated controls; return {user bone: parent name} so they can be re-attached."""
+    eb = rig.data.edit_bones
+    keep = {b.name: b.parent.name for b in eb if not _generated(b) and ROLE not in b and b.parent}
+    for b in list(eb):
+        if _generated(b):
+            eb.remove(b)
+    return keep
+
+
+def build(context, rig, verts=None):
+    """Make the controls for `rig`'s deform bones. Leaves the rig in object mode."""
+    scene = context.scene
+    shapes = widgets(scene)
+    arm = rig.data
+    height = float(rig.get("rf_height", 1.8))
+    context.view_layer.objects.active = rig
+    radii = bone_radii(rig, verts)
+
+    mirror = arm.use_mirror_x
+    arm.use_mirror_x = False  # with X-mirror on, every bone we place would also move its twin
+    strip_constraints(rig)
+    bpy.ops.object.mode_set(mode="EDIT")
+    user_parents = clear_controls(rig)
+    eb = arm.edit_bones
+    roles = {b[ROLE]: b for b in eb if ROLE in b}
+    made = {}
+
+    def new(name, src, parent=None, connect=False, length=1.0):
+        b = eb.new(name)
+        b.head = src.head.copy()
+        b.tail = src.head + (src.tail - src.head) * length
+        b.roll = src.roll
+        b.use_deform = False
+        b[GEN] = 1
+        if parent is not None:
+            b.parent = made.get(parent) or eb[parent]
+            b.use_connect = connect
+        made[name] = b
+        return b
+
+    def flat(name, head, forward, parent=None):
+        b = eb.new(name)
+        b.head = head
+        b.tail = head + forward
+        b.align_roll(Vector((0, 0, 1)))
+        b.use_deform = False
+        b[GEN] = 1
+        if parent:
+            b.parent = made[parent]
+        made[name] = b
+        return b
+
+    new("c_root", roles["root"], length=1.0)
+    root_len = (roles["root"].tail - roles["root"].head).length
+    made["c_root"].tail = made["c_root"].head + Vector((0, root_len * 3.0, 0))
+    new("c_hips", roles["pelvis"], "c_root")
+    new("c_pelvis", roles["pelvis"], "c_hips")
+    new("c_spine_01", roles["spine_01"], "c_hips")
+    new("c_spine_02", roles["spine_02"], "c_spine_01", True)
+    new("c_spine_03", roles["spine_03"], "c_spine_02", True)
+    new("c_neck", roles["neck"], "c_spine_03", True)
+    # Space parents carry no parent of their own: an Armature constraint picks what they follow.
+    new("mch_head_space", roles["head"])
+    new("c_head", roles["head"], "mch_head_space")
+
+    floor = float(rig.get("rf_floor", 0.0))
+    for s in SIDES:
+        new(f"c_clavicle.{s}", roles[f"clavicle.{s}"], "c_spine_03")
+        new(f"mch_arm_fk_space.{s}", roles[f"upperarm.{s}"])
+        for kind in ("fk", "ik"):
+            pre = "c" if kind == "fk" else "mch"
+            arm_parent = f"mch_arm_fk_space.{s}" if kind == "fk" else f"c_clavicle.{s}"
+            new(f"{pre}_upperarm_{kind}.{s}", roles[f"upperarm.{s}"], arm_parent)
+            new(f"{pre}_forearm_{kind}.{s}", roles[f"forearm.{s}"], f"{pre}_upperarm_{kind}.{s}", True)
+            new(f"{pre}_thigh_{kind}.{s}", roles[f"thigh.{s}"], "c_pelvis")
+            new(f"{pre}_shin_{kind}.{s}", roles[f"shin.{s}"], f"{pre}_thigh_{kind}.{s}", True)
+        new(f"c_hand_fk.{s}", roles[f"hand.{s}"], f"c_forearm_fk.{s}", True)
+        new(f"c_foot_fk.{s}", roles[f"foot.{s}"], f"c_shin_fk.{s}", True)
+        new(f"mch_hand_space.{s}", roles[f"hand.{s}"])
+        new(f"c_hand_ik.{s}", roles[f"hand.{s}"], f"mch_hand_space.{s}")
+
+        # Foot: control at the ankle, then pivots it rolls and tilts on: outer and inner edge,
+        # heel, toe tip, ball. The leg's IK target hangs at the end, so the ankle follows the roll.
+        foot = roles[f"foot.{s}"]
+        toe = roles[f"toe.{s}"]
+        fwd = Vector((toe.tail.x - foot.head.x, toe.tail.y - foot.head.y, 0.0))
+        if fwd.length < 1e-6:
+            fwd = Vector((0, -0.1 * height, 0))
+        step = fwd.normalized() * 0.03 * height
+        side = Vector((1 if s == "L" else -1, 0, 0))
+        half = max(radii.get(f"foot.{s}", 0.03 * height) * 0.8, 0.02 * height)
+        heel = Vector(foot.get("rf_heel", (foot.head.x, foot.head.y + 0.25 * fwd.length, floor)))
+        heel.z = floor
+        ball_floor = Vector((toe.head.x, toe.head.y, floor))
+        flat(f"mch_foot_space.{s}", foot.head.copy(), fwd)
+        flat(f"c_foot_ik.{s}", foot.head.copy(), fwd, f"mch_foot_space.{s}")
+        flat(f"mch_bank_out.{s}", ball_floor + side * half, step, f"c_foot_ik.{s}")
+        flat(f"mch_bank_in.{s}", ball_floor - side * half, step, f"mch_bank_out.{s}")
+        flat(f"mch_heel.{s}", heel, step, f"mch_bank_in.{s}")
+        flat(f"mch_toe_tip.{s}", toe.tail.copy(), step, f"mch_heel.{s}")
+        flat(f"mch_ball.{s}", toe.head.copy(), step, f"mch_toe_tip.{s}")
+        new(f"mch_foot_ik.{s}", foot, f"mch_ball.{s}")
+        new(f"mch_toe_roll.{s}", toe, f"foot.{s}")
+        new(f"c_toe.{s}", toe, f"mch_toe_roll.{s}")
+
+        # Poles: behind the elbow, in front of the knee, at the bend's own distance.
+        for kind, upper, lower, sign in (("arm", "upperarm", "forearm", 1), ("knee", "thigh", "shin", -1)):
+            u, lo = roles[f"{upper}.{s}"], roles[f"{lower}.{s}"]
+            mid = lo.head
+            axis = (lo.tail - u.head).normalized()
+            out = Vector((0, sign, 0))
+            out = (out - axis * out.dot(axis)).normalized()
+            p = mid + out * (u.length + lo.length) * 0.6
+            b = eb.new(f"c_{kind}_pole.{s}")
+            b.head = p
+            b.tail = p + Vector((0, 0, 0.05 * height))
+            b.use_deform = False
+            b[GEN] = 1
+            b.parent = made["c_root"]
+            made[b.name] = b
+
+        if f"eye.{s}" in roles:
+            new(f"c_eye.{s}", roles[f"eye.{s}"], "c_head")
+        for f in FINGER_BONES:
+            for i in (1, 2, 3):
+                role = f"{f}_0{i}.{s}"
+                if role in roles:
+                    parent = f"hand.{s}" if i == 1 else f"c_{f}_0{i - 1}.{s}"
+                    new(f"c_{f}_0{i}.{s}", roles[role], parent, i > 1)
+
+    parts.build_controls(eb, made, new)
+    # Bones the user added stay, hooked back onto the rebuilt bone of the same name.
+    for name, parent in user_parents.items():
+        if name in eb and parent in eb:
+            eb[name].parent = eb[parent]
+    bpy.ops.object.mode_set(mode="OBJECT")
+    arm.use_mirror_x = mirror
+    _setup_pose(rig, shapes, radii, height)
+    return rig
+
+
+def _setup_pose(rig, shapes, radii, height):
+    arm = rig.data
+    pb = rig.pose.bones
+    bones = arm.bones
+    if rig.animation_data:  # drivers of constraints from an earlier build
+        for fc in list(rig.animation_data.drivers):
+            if ".constraints[" in fc.data_path or fc.data_path.startswith('pose.bones["mch_'):
+                rig.animation_data.drivers.remove(fc)
+
+    for name, visible in COLLECTIONS.items():
+        coll = arm.collections.get(name) or arm.collections.new(name)
+        coll.is_visible = visible
+    for b in bones:
+        for c in list(b.collections):
+            c.unassign(b)
+
+    def put(name, coll):
+        arm.collections[coll].assign(bones[name])
+
+    def look(name, shape, size, length=None):
+        p = pb[name]
+        p.custom_shape = shapes[shape]
+        p.use_custom_shape_bone_size = False
+        ln = length if length is not None else bones[name].length
+        p.custom_shape_scale_xyz = (size, ln, size)
+        p.color.palette = COLOR[_side(name)]
+        if hasattr(p, "custom_shape_wire_width"):
+            p.custom_shape_wire_width = 2.0
+
+    def rad(role, k=1.35, floor=0.015):
+        return max(radii.get(role, 0.05 * height) * k, floor * height)
+
+    def copy(owner, target, kind="COPY_TRANSFORMS", influence=1.0):
+        c = pb[owner].constraints.new(kind)
+        c.target = rig
+        c.subtarget = target
+        c.influence = influence
+        if kind == "COPY_ROTATION":
+            c.mix_mode = "REPLACE"
+        return c
+
+    def switch(con, prop_bone):
+        fc = con.driver_add("influence")
+        drv = fc.driver
+        drv.type = "AVERAGE"
+        var = drv.variables.new()
+        var.name = "ik"
+        var.type = "SINGLE_PROP"
+        var.targets[0].id_type = "OBJECT"
+        var.targets[0].id = rig
+        var.targets[0].data_path = f'pose.bones["{prop_bone}"]["ik"]'
+
+    # A rebuilt bone keeps the pose data of the old bone with its name, constraints included:
+    # start every bone clean.
+    for p in pb:
+        for c in list(p.constraints):
+            p.constraints.remove(c)
+        p.matrix_basis.identity()
+    # Deform bones copy their controls.
+    for b in bones:
+        if b.use_deform:
+            put(b.name, "Deform")
+    copy("root", "c_root")
+    copy("pelvis", "c_pelvis")
+    for r in ("spine_01", "spine_02", "spine_03", "neck", "head"):
+        copy(r, f"c_{r}")
+
+    look("c_root", "root", 0.32 * height, 0.32 * height)
+    look("c_hips", "square", rad("pelvis", 1.6))
+    look("c_pelvis", "ring", rad("pelvis", 1.3))
+    for r in ("spine_01", "spine_02", "spine_03"):
+        look(f"c_{r}", "ring", rad(r, 1.3))
+    look("c_neck", "ring", rad("neck", 1.4))
+    look("c_head", "ring", rad("head", 1.25))
+    for n in ("c_root", "c_hips", "c_pelvis", "c_spine_01", "c_spine_02", "c_spine_03", "c_neck", "c_head"):
+        put(n, "Torso")
+
+    for s in SIDES:
+        copy(f"clavicle.{s}", f"c_clavicle.{s}")
+        look(f"c_clavicle.{s}", "ring", rad(f"clavicle.{s}", 0.6))
+        put(f"c_clavicle.{s}", "Torso")
+
+        hand_ik, foot_ik = f"c_hand_ik.{s}", f"c_foot_ik.{s}"
+        pb[hand_ik]["ik"] = 0.0
+        pb[foot_ik]["ik"] = 1.0
+        for owner in (hand_ik, foot_ik):
+            pb[owner].id_properties_ui("ik").update(min=0.0, max=1.0, soft_min=0.0, soft_max=1.0,
+                                                    description="Blend from FK (0) to IK (1)")
+        for limb, upper, lower, end, ctl in (("arm", "upperarm", "forearm", "hand", hand_ik),
+                                             ("leg", "thigh", "shin", "foot", foot_ik)):
+            for seg in (upper, lower):
+                copy(f"{seg}.{s}", f"c_{seg}_fk.{s}")
+                switch(copy(f"{seg}.{s}", f"mch_{seg}_ik.{s}"), ctl)
+                put(f"mch_{seg}_ik.{s}", "Mechanism")
+            ik = pb[f"mch_{lower}_ik.{s}"].constraints.new("IK")
+            ik.target = rig
+            ik.subtarget = ctl if limb == "arm" else f"mch_foot_ik.{s}"  # the rolled ankle
+            ik.pole_target = rig
+            pole = f"c_{'arm' if limb == 'arm' else 'knee'}_pole.{s}"
+            ik.pole_subtarget = pole
+            ik.pole_angle = _pole_angle(bones[f"mch_{upper}_ik.{s}"], bones[f"mch_{lower}_ik.{s}"],
+                                        bones[pole].head_local)
+            ik.chain_count = 2
+            end_src = f"c_hand_ik.{s}" if limb == "arm" else f"mch_foot_ik.{s}"
+            copy(f"{end}.{s}", f"c_{end}_fk.{s}", "COPY_ROTATION")
+            switch(copy(f"{end}.{s}", end_src, "COPY_ROTATION"), ctl)
+            fk_coll = "Arm FK" if limb == "arm" else "Leg FK"
+            ik_coll = "Arm IK" if limb == "arm" else "Leg IK"
+            for seg in (upper, lower, end):
+                look(f"c_{seg}_fk.{s}", "ring", rad(f"{seg}.{s}", 1.3))
+                put(f"c_{seg}_fk.{s}", fk_coll)
+            look(pole, "ball", 0.025 * height, 0.025 * height)
+            put(pole, ik_coll)
+        look(hand_ik, "box", rad(f"hand.{s}", 1.2))
+        put(hand_ik, "Arm IK")
+        foot_w = rad(f"foot.{s}", 1.0, 0.03)
+        ankle_h = max(bones[foot_ik].head_local.z - rig.get("rf_floor", 0.0), 0.01 * height)
+        look(foot_ik, "sole", foot_w, bones[foot_ik].length)
+        pb[foot_ik].custom_shape_scale_xyz = (foot_w, bones[foot_ik].length, ankle_h)
+        put(foot_ik, "Leg IK")
+        put(f"mch_foot_ik.{s}", "Mechanism")
+        copy(f"toe.{s}", f"c_toe.{s}")
+        look(f"c_toe.{s}", "ring", rad(f"toe.{s}", 0.9))
+        put(f"c_toe.{s}", "Leg IK")
+        arm.collections["Leg FK"].assign(bones[f"c_toe.{s}"])
+
+        if f"c_eye.{s}" in pb:
+            copy(f"eye.{s}", f"c_eye.{s}")
+            look(f"c_eye.{s}", "ring", bones[f"eye.{s}"].length * 1.1)
+            put(f"c_eye.{s}", "Torso")
+        for f in FINGER_BONES:
+            for i in (1, 2, 3):
+                n = f"c_{f}_0{i}.{s}"
+                if n in pb:
+                    copy(f"{f}_0{i}.{s}", n)
+                    look(n, "ring", rad(f"{f}_0{i}.{s}", 1.4, 0.004))
+                    put(n, "Fingers")
+
+    _spaces(rig, pb, bones, put)
+    _foot_roll(rig, pb, put)
+    parts.setup_pose(rig, parts.load(rig), pb, bones, copy, look, put, rad,
+                     lambda fc, expr, v: _driver(fc, expr, rig, v))
+    _defaults(pb, bones)
+    rig.show_in_front = True
+    arm.display_type = "OCTAHEDRAL"
+    arm.show_axes = False
+
+
+def _prop(pb, name, value, description, lo=None, hi=None, angle=False):
+    pb[name] = value
+    kw = {"description": description}
+    if lo is not None:
+        kw.update(min=lo, max=hi, soft_min=lo, soft_max=hi)
+    if angle:
+        kw["subtype"] = "ANGLE"
+    pb.id_properties_ui(name).update(**kw)
+
+
+def _driver(fc, expr, rig, variables):
+    """Simple-expression driver (runs without Python auto-run): variables map name -> data path."""
+    drv = fc.driver
+    drv.type = "SCRIPTED"
+    for name, path in variables.items():
+        v = drv.variables.new()
+        v.name = name
+        v.type = "SINGLE_PROP"
+        v.targets[0].id_type = "OBJECT"
+        v.targets[0].id = rig
+        v.targets[0].data_path = path
+    drv.expression = expr
+
+
+def _spaces(rig, pb, bones, put):
+    """What IK hands and feet, the head and FK arms follow. 0 is the everyday choice."""
+    jobs = [("mch_head_space", "c_head", "", "c_neck")]
+    for s in SIDES:
+        jobs += [(f"mch_hand_space.{s}", f"c_hand_ik.{s}", s, None),
+                 (f"mch_foot_space.{s}", f"c_foot_ik.{s}", s, None),
+                 (f"mch_arm_fk_space.{s}", f"c_upperarm_fk.{s}", s, f"c_clavicle.{s}")]
+    for mch, ctl, s, stick_to in jobs:
+        kind = ctl.split(".")[0]
+        names = SPACES[kind]
+        _prop(pb[ctl], "space", 0, "Follow: " + ", ".join(f"{i} {n}" for i, n in enumerate(names)),
+              0, len(names) - 1)
+        con = pb[mch].constraints.new("ARMATURE")
+        for i, target in enumerate(SPACE_TARGETS[kind]):
+            t = con.targets.new()
+            t.target = rig
+            t.subtarget = target.format(s=s)
+            _driver(t.driver_add("weight"), f"space == {i}", rig, {"space": f'pose.bones["{ctl}"]["space"]'})
+        if stick_to:  # the head and shoulder stay attached; only their rotation follows the space
+            c = pb[mch].constraints.new("COPY_LOCATION")
+            c.target = rig
+            c.subtarget = stick_to
+            c.head_tail = 1.0
+        put(mch, "Mechanism")
+
+
+def _foot_roll(rig, pb, put):
+    """Roll (heel back, ball, then toe tip past the break angle) and bank, as sliders on the foot."""
+    for s in SIDES:
+        ctl = f"c_foot_ik.{s}"
+        _prop(pb[ctl], "roll", 0.0, "Rock back on the heel (-) or roll onto the ball and toes (+)",
+              -math.pi / 2, math.pi / 2, angle=True)
+        _prop(pb[ctl], "roll_break", math.radians(35), "Roll angle where the ball lifts onto the toe tip",
+              0.0, math.pi / 2, angle=True)
+        _prop(pb[ctl], "bank", 0.0, "Tilt onto the outer (+) or inner (-) edge of the foot",
+              -math.pi / 2, math.pi / 2, angle=True)
+        v = {n: f'pose.bones["{ctl}"]["{p}"]' for n, p in (("roll", "roll"), ("brk", "roll_break"),
+                                                             ("bank", "bank"), ("ik", "ik"))}
+        out_sign = "-" if s == "L" else ""
+        in_sign = "" if s == "L" else "-"
+        for bone, axis, expr in ((f"mch_heel.{s}", 0, "max(-roll, 0)"),
+                                 (f"mch_ball.{s}", 0, "-clamp(roll, 0, brk)"),
+                                 (f"mch_toe_tip.{s}", 0, "-max(roll - brk, 0)"),
+                                 (f"mch_toe_roll.{s}", 0, "clamp(roll, 0, brk) * ik"),
+                                 (f"mch_bank_out.{s}", 1, f"{out_sign}max(bank, 0)"),
+                                 (f"mch_bank_in.{s}", 1, f"{in_sign}(-min(bank, 0))")):
+            pb[bone].rotation_mode = "XYZ"
+            _driver(pb[bone].driver_add("rotation_euler", axis), expr, rig, v)
+            put(bone, "Mechanism")
+
+
+def _defaults(pb, bones):
+    """Rotation modes and locks an animator expects: hinges bend, nothing slides off its socket."""
+    for p in pb:
+        if bones[p.name].use_deform or p.name.startswith("mch_"):
+            continue
+        p.rotation_mode = "QUATERNION"
+        if bones[p.name].parent is not None and p.name not in ("c_hips", "c_hand_ik.L", "c_hand_ik.R",
+                                                                "c_foot_ik.L", "c_foot_ik.R")                 and "_pole" not in p.name:
+            p.lock_location = (True, True, True)
+    for s in SIDES:
+        for n in (f"c_forearm_fk.{s}", f"c_shin_fk.{s}"):  # bend and twist, no sideways bend
+            pb[n].rotation_mode = "XYZ"
+            pb[n].lock_rotation = (False, False, True)
+        for f in FINGER_BONES:
+            for i in (1, 2, 3):
+                n = f"c_{f}_0{i}.{s}"
+                if n not in pb or f == "thumb":
+                    continue
+                pb[n].rotation_mode = "XYZ"
+                pb[n].lock_rotation = (False, True, i > 1)  # knuckles also spread; the rest only bend
+
+
+def set_ik(rig, limb, value):
+    """Switch both arms or both legs between FK (0) and IK (1) and show the matching controls."""
+    ctl = "c_hand_ik" if limb == "arm" else "c_foot_ik"
+    for s in SIDES:
+        n = f"{ctl}.{s}"
+        if n in rig.pose.bones:
+            rig.pose.bones[n]["ik"] = float(value)
+    fk, ik = ("Arm FK", "Arm IK") if limb == "arm" else ("Leg FK", "Leg IK")
+    cols = rig.data.collections
+    if fk in cols and ik in cols:
+        cols[fk].is_visible = value < 0.5
+        cols[ik].is_visible = value >= 0.5
+    rig.update_tag()

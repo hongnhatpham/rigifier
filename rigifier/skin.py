@@ -1,0 +1,505 @@
+"""Skin weights that hold up on real-world meshes.
+
+Blender's bone heat gives smooth weights but fails on seams, holes, loose pieces, layered clothes
+and small scales. This wraps it:
+
+1. weld every object into one solve mesh, so texture seams stop splitting the surface;
+2. split it into pieces and test which ones have bones inside: those are the body;
+3. solve the body with bone heat at a safe size, and re-solve any piece that fails on a watertight
+   voxel copy;
+4. give every other piece (eyes, clothes, props) the weights of the body surface nearest to it,
+   and make small ones follow a single bone so they stay rigid;
+5. keep at most `max_influences` weights a vertex (4 for game engines), and never leave a vertex
+   without one.
+"""
+
+from __future__ import annotations
+
+import time
+
+import bpy
+import numpy as np
+from mathutils import Matrix, Vector
+from mathutils.bvhtree import BVHTree
+
+from .skeleton import ROLE
+
+HIDE_WHILE_SOLVING = {"SUBSURF", "MULTIRES", "ARMATURE"}
+SMOOTH = 4  # weight smoothing passes over the body
+
+
+class SkinReport:
+    def __init__(self):
+        self.lines: list[str] = []
+        self.t0 = time.time()
+
+    def add(self, msg):
+        self.lines.append(msg)
+
+    def done(self):
+        self.add(f"skinned in {time.time() - self.t0:.1f} s")
+        return self.lines
+
+
+# --- mesh plumbing -----------------------------------------------------------------------------
+
+
+def _evaluated(ob, depsgraph):
+    """World-space vertices and triangles of ob before subdivision and armature."""
+    hidden = []
+    for m in ob.modifiers:
+        if m.type in HIDE_WHILE_SOLVING and m.show_viewport:
+            m.show_viewport = False
+            hidden.append(m)
+    try:
+        depsgraph.update()
+        ev = ob.evaluated_get(depsgraph)
+        me = ev.to_mesh()
+        me.calc_loop_triangles()
+        n = len(me.vertices)
+        co = np.empty(n * 3, np.float64)
+        me.vertices.foreach_get("co", co)
+        co = co.reshape(-1, 3)
+        mw = np.array(ev.matrix_world)
+        co = co @ mw[:3, :3].T + mw[:3, 3]
+        t = np.empty(len(me.loop_triangles) * 3, np.int64)
+        me.loop_triangles.foreach_get("vertices", t)
+        ev.to_mesh_clear()
+    finally:
+        for m in hidden:
+            m.show_viewport = True
+        depsgraph.update()
+    return co, t.reshape(-1, 3)
+
+
+def _original_verts(ob):
+    n = len(ob.data.vertices)
+    co = np.empty(n * 3, np.float64)
+    ob.data.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    mw = np.array(ob.matrix_world)
+    return co @ mw[:3, :3].T + mw[:3, 3]
+
+
+def mesh_object(context, name, V, T):
+    """A temporary mesh object from arrays, linked to the scene, identity transform."""
+    me = bpy.data.meshes.new(name)
+    me.vertices.add(len(V))
+    me.vertices.foreach_set("co", np.asarray(V, np.float32).ravel())
+    me.loops.add(len(T) * 3)
+    me.loops.foreach_set("vertex_index", np.asarray(T, np.int32).ravel())
+    me.polygons.add(len(T))
+    me.polygons.foreach_set("loop_start", np.arange(0, len(T) * 3, 3, dtype=np.int32))
+    me.update(calc_edges=True)
+    ob = bpy.data.objects.new(name, me)
+    context.scene.collection.objects.link(ob)
+    return ob
+
+
+def _remove(ob):
+    me = ob.data
+    bpy.data.objects.remove(ob, do_unlink=True)
+    if me and me.users == 0:
+        bpy.data.meshes.remove(me)
+
+
+def weld(V, T, tol, group=None):
+    """Merge vertices closer than about tol (within the same `group`, if given).
+
+    Returns welded V, T, the old->new index map and a mask of triangles that stay valid."""
+    key = np.floor(V / tol).astype(np.int64)
+    if group is not None:
+        key = np.concatenate([np.asarray(group, np.int64)[:, None], key], 1)
+    _, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
+    inv = inv.ravel()
+    Vw = V[first]
+    Tw = inv[T]
+    ok = (Tw[:, 0] != Tw[:, 1]) & (Tw[:, 1] != Tw[:, 2]) & (Tw[:, 0] != Tw[:, 2])
+    return Vw, Tw, inv, ok
+
+
+def islands(context, V, T):
+    """Connected piece label per vertex, using Geometry Nodes' native Mesh Island."""
+    ob = mesh_object(context, "rf_islands", V, T)
+    ng = bpy.data.node_groups.new("rf_islands", "GeometryNodeTree")
+    try:
+        ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+        ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+        gi = ng.nodes.new("NodeGroupInput")
+        go = ng.nodes.new("NodeGroupOutput")
+        isl = ng.nodes.new("GeometryNodeInputMeshIsland")
+        store = ng.nodes.new("GeometryNodeStoreNamedAttribute")
+        store.data_type = "INT"
+        store.domain = "POINT"
+        store.inputs["Name"].default_value = "rf_island"
+        ng.links.new(gi.outputs[0], store.inputs["Geometry"])
+        ng.links.new(isl.outputs["Island Index"], store.inputs["Value"])
+        ng.links.new(store.outputs["Geometry"], go.inputs[0])
+        ob.modifiers.new("islands", "NODES").node_group = ng
+        dg = context.evaluated_depsgraph_get()
+        ev = ob.evaluated_get(dg)
+        att = ev.data.attributes["rf_island"]
+        lab = np.empty(len(ev.data.vertices), np.int64)
+        att.data.foreach_get("value", lab)
+        if len(lab) != len(V):
+            raise RuntimeError("island count mismatch")
+        return lab
+    except Exception:  # noqa: BLE001 - older Blender or renamed sockets: fall back to numpy
+        return components(len(V), T)
+    finally:
+        _remove(ob)
+        bpy.data.node_groups.remove(ng)
+
+
+def components(n, T):
+    """Connected piece label per vertex (min-label propagation with pointer jumping)."""
+    lab = np.arange(n)
+    if len(T) == 0:
+        return lab
+    e = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    e = np.concatenate([e, e[:, ::-1]])
+    e = e[np.argsort(e[:, 0], kind="stable")]
+    src, starts = np.unique(e[:, 0], return_index=True)
+    while True:
+        new = lab.copy()
+        new[src] = np.minimum(new[src], np.minimum.reduceat(lab[e[:, 1]], starts))
+        while True:
+            jumped = new[new]
+            if (jumped == new).all():
+                break
+            new = jumped
+        if (new == lab).all():
+            return lab
+        lab = new
+
+
+# --- weights -----------------------------------------------------------------------------------
+
+
+def _bone_segments(rig, names):
+    mw = rig.matrix_world
+    segs = []
+    for n in names:
+        b = rig.data.bones[n]
+        segs.append((np.array(mw @ b.head_local), np.array(mw @ b.tail_local)))
+    return segs
+
+
+def nearest_bone(P, segs):
+    best = np.full(len(P), np.inf)
+    owner = np.zeros(len(P), int)
+    for i, (h, t) in enumerate(segs):
+        d = t - h
+        f = np.clip(((P - h) @ d) / max(d @ d, 1e-12), 0, 1)
+        dist = np.linalg.norm(P - (h + f[:, None] * d), axis=1)
+        m = dist < best
+        best[m] = dist[m]
+        owner[m] = i
+    return owner
+
+
+def heat(context, rig, V, T, names, height):
+    """Bone heat weights for a temporary mesh (V, T). Rows are vertices, columns bones in `names`."""
+    ob = mesh_object(context, "rf_solve", V, T)
+    W = np.zeros((len(V), len(names)), np.float64)
+    keep_deform = {b.name: b.use_deform for b in rig.data.bones}
+    keep_mw = rig.matrix_world.copy()
+    keep_pose = rig.data.pose_position
+    try:
+        for b in rig.data.bones:
+            b.use_deform = b.name in names
+        rig.data.pose_position = "REST"
+        # Bone heat loses precision on small models; solve as if the character were ~15 m tall.
+        up = Matrix.Scale(15.0 / max(height, 1e-6), 4)
+        ob.matrix_world = up
+        rig.matrix_world = up @ keep_mw
+        context.view_layer.update()
+        for o in context.selected_objects:
+            o.select_set(False)
+        ob.select_set(True)
+        rig.select_set(True)
+        context.view_layer.objects.active = rig
+        bpy.ops.object.parent_set(type="ARMATURE_AUTO")
+        col = {n: i for i, n in enumerate(names)}
+        gi = {g.index: col.get(g.name) for g in ob.vertex_groups}
+        for v in ob.data.vertices:
+            for g in v.groups:
+                j = gi.get(g.group)
+                if j is not None:
+                    W[v.index, j] = g.weight
+    finally:
+        rig.matrix_world = keep_mw
+        rig.data.pose_position = keep_pose
+        for b in rig.data.bones:
+            b.use_deform = keep_deform[b.name]
+        _remove(ob)
+    return W
+
+
+def voxel_copy(context, V, T, size):
+    """A watertight remesh of (V, T): every hole, overlap and loose piece becomes one surface."""
+    ob = mesh_object(context, "rf_voxel", V, T)
+    try:
+        mod = ob.modifiers.new("voxel", "REMESH")
+        mod.mode = "VOXEL"
+        mod.voxel_size = size
+        mod.adaptivity = 0.0
+        dg = context.evaluated_depsgraph_get()
+        me = ob.evaluated_get(dg).to_mesh()
+        me.calc_loop_triangles()
+        nv = len(me.vertices)
+        Vp = np.empty(nv * 3)
+        me.vertices.foreach_get("co", Vp)
+        Tp = np.empty(len(me.loop_triangles) * 3, np.int64)
+        me.loop_triangles.foreach_get("vertices", Tp)
+        ob.evaluated_get(dg).to_mesh_clear()
+    finally:
+        _remove(ob)
+    return Vp.reshape(-1, 3), Tp.reshape(-1, 3)
+
+
+def transfer(Vs, Ts, Ws, P):
+    """Weights at points P from the nearest spot on the surface (Vs, Ts) carrying weights Ws."""
+    bvh = BVHTree.FromPolygons(Vs.tolist(), Ts.tolist(), all_triangles=True)
+    loc = np.zeros((len(P), 3))
+    face = np.full(len(P), -1)
+    for i, p in enumerate(P):
+        hit = bvh.find_nearest(Vector(p))
+        if hit[0] is not None:
+            loc[i] = hit[0]
+            face[i] = hit[2]
+    out = np.zeros((len(P), Ws.shape[1]))
+    ok = face >= 0
+    tri = Ts[face[ok]]
+    bc = _barycentric(loc[ok], Vs[tri[:, 0]], Vs[tri[:, 1]], Vs[tri[:, 2]])
+    out[ok] = bc[:, :1] * Ws[tri[:, 0]] + bc[:, 1:2] * Ws[tri[:, 1]] + bc[:, 2:] * Ws[tri[:, 2]]
+    return out
+
+
+def _barycentric(p, a, b, c):
+    """Barycentric coordinates of points p in triangles (a, b, c), rows clamped inside."""
+    v0, v1, v2 = b - a, c - a, p - a
+    d00 = (v0 * v0).sum(1)
+    d01 = (v0 * v1).sum(1)
+    d11 = (v1 * v1).sum(1)
+    d20 = (v2 * v0).sum(1)
+    d21 = (v2 * v1).sum(1)
+    den = d00 * d11 - d01 * d01
+    safe = np.abs(den) > 1e-20
+    den = np.where(safe, den, 1.0)
+    v = np.where(safe, (d11 * d20 - d01 * d21) / den, 0.0)
+    w = np.where(safe, (d00 * d21 - d01 * d20) / den, 0.0)
+    bc = np.clip(np.stack([1.0 - v - w, v, w], 1), 0, 1)
+    return bc / np.maximum(bc.sum(1, keepdims=True), 1e-12)
+
+
+def smooth(W, T, iterations, factor=0.5):
+    """Average each vertex's weights with its neighbours' a few times.
+
+    Softens the hard lines bone heat leaves across hips, shoulders and knees."""
+    if iterations <= 0 or len(T) == 0:
+        return W
+    e = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    e = np.concatenate([e, e[:, ::-1]])
+    n = len(W)
+    deg = np.bincount(e[:, 0], minlength=n).astype(np.float64)
+    has = deg > 0
+    cols = np.flatnonzero(W.any(0))
+    for _ in range(iterations):
+        for j in cols:
+            avg = np.bincount(e[:, 0], weights=W[e[:, 1], j], minlength=n)
+            W[has, j] = (1 - factor) * W[has, j] + factor * avg[has] / deg[has]
+    return W
+
+
+def clean(W, k, floor=0.01):
+    """Keep the k largest weights per vertex, drop tiny ones, normalise."""
+    W = W.copy()
+    if W.shape[1] > k:
+        idx = np.argpartition(-W, k, axis=1)[:, :k]
+        keep = np.zeros_like(W, bool)
+        np.put_along_axis(keep, idx, True, axis=1)
+        W[~keep] = 0.0
+    W[W < floor] = 0.0
+    s = W.sum(1, keepdims=True)
+    return np.divide(W, s, out=np.zeros_like(W), where=s > 0)
+
+
+def _inside(bvh, tri_piece, p, dirs):
+    """Pieces that contain point p, by ray parity voted over several directions."""
+    votes = {}
+    for d in dirs:
+        hits = {}
+        origin = Vector(p)
+        for _ in range(128):
+            loc, _, idx, _ = bvh.ray_cast(origin, d)
+            if loc is None:
+                break
+            pc = tri_piece[idx]
+            hits[pc] = hits.get(pc, 0) + 1
+            origin = loc + d * 1e-5
+        for pc, n in hits.items():
+            if n % 2 == 1:
+                votes[pc] = votes.get(pc, 0) + 1
+    return {pc for pc, n in votes.items() if n * 2 > len(dirs)}
+
+
+# --- main --------------------------------------------------------------------------------------
+
+
+def skin(context, rig, objects, max_influences=4):
+    """Weight `objects` to `rig`'s deform bones and hook them up with an Armature modifier."""
+    rep = SkinReport()
+    height = float(rig.get("rf_height", 1.8))
+    names = [b.name for b in rig.data.bones if b.use_deform and b.get(ROLE) != "root"]
+    dg = context.evaluated_depsgraph_get()
+    for ob in objects:
+        for m in ob.modifiers:
+            if m.type == "ARMATURE" and m.object == rig:
+                m.show_viewport = False
+
+    # 1. One welded solve mesh over every object.
+    parts, Vs, Ts, offset = [], [], [], 0
+    for ob in objects:
+        V, T = _evaluated(ob, dg)
+        if len(V) == 0 or len(T) == 0:
+            continue
+        parts.append((ob, offset, len(V)))
+        Vs.append(V)
+        Ts.append(T + offset)
+        offset += len(V)
+    if not Vs:
+        raise RuntimeError("Nothing to skin: the selected meshes have no faces.")
+    Vall, Tall = np.concatenate(Vs), np.concatenate(Ts)
+    tri_obj = np.concatenate([np.full(len(T), i) for i, T in enumerate(Ts)])
+    vert_obj = np.concatenate([np.full(len(V), i) for i, V in enumerate(Vs)])
+    Vw, Tw, inv, ok = weld(Vall, Tall, 1e-4 * height, vert_obj)  # seams live inside one object
+    Tw, tri_obj = Tw[ok], tri_obj[ok]
+    rep.add(f"welded {len(Vall)} -> {len(Vw)} points")
+
+    # 2. Pieces, and which hold bones.
+    piece = islands(context, Vw, Tw)
+    tri_piece = piece[Tw[:, 0]]
+    pieces = np.unique(tri_piece)
+    bvh = BVHTree.FromPolygons(Vw.tolist(), Tw.tolist(), all_triangles=True)
+    dirs = [Vector(d).normalized() for d in ((1, 0.013, 0.021), (-0.017, 1, 0.011), (0.019, -0.012, 1))]
+    held = {}  # piece -> indices of the bones inside it
+    for j, (h, t) in enumerate(_bone_segments(rig, names)):
+        for f in (0.25, 0.5, 0.75):
+            for pc in _inside(bvh, tri_piece, h + f * (t - h), dirs):
+                held.setdefault(pc, set()).add(j)
+    holders = set(held)
+    body = np.isin(piece, list(holders)) if holders else np.ones(len(Vw), bool)
+    rep.add(f"{len(pieces)} pieces, {len(holders) or len(pieces)} hold bones")
+
+    # 3. Bone heat on the body; voxel copy for pieces it cannot solve.
+    W = np.zeros((len(Vw), len(names)))
+    bi = np.flatnonzero(body)
+    remap = np.full(len(Vw), -1)
+    remap[bi] = np.arange(len(bi))
+    Tb = Tw[body[Tw[:, 0]]]
+    Vb = Vw[bi]
+    Tb_local = remap[Tb]
+    if len(Vb) > 120000:
+        rep.add(f"{len(Vb)} body points: solving on a lighter voxel copy")
+        Wb = None
+    else:
+        Wb = smooth(heat(context, rig, Vb, Tb_local, names, height), Tb_local, SMOOTH)
+    bad_pieces = []
+    if Wb is not None:
+        got = Wb.sum(1) > 0
+        for pc in np.unique(piece[bi]):
+            m = piece[bi] == pc
+            if got[m].mean() < 0.97:
+                bad_pieces.append(pc)
+    if Wb is None or bad_pieces:
+        if Wb is None:
+            Wb = np.zeros((len(Vb), len(names)))
+            need = np.ones(len(Vb), bool)
+        else:
+            need = np.isin(piece[bi], bad_pieces)
+            rep.add(f"bone heat failed on {len(bad_pieces)} piece(s); re-solving on a voxel copy")
+        Vp, Tp = voxel_copy(context, Vb, Tb_local, height / 220.0)
+        Wp = smooth(heat(context, rig, Vp, Tp, names, height), Tp, SMOOTH)
+        if (Wp.sum(1) > 0).mean() < 0.5:
+            rep.add("bone heat failed on the voxel copy too; using distance to bones")
+        Wb[need] = transfer(Vp, Tp, Wp, Vb[need])
+    W[bi] = Wb
+    # A small piece around a single bone (an eyeball) moves rigidly with it.
+    for pc, js in held.items():
+        m = np.flatnonzero(piece == pc)
+        if len(js) == 1 and np.linalg.norm(Vw[m].max(0) - Vw[m].min(0)) < 0.1 * height:
+            W[m] = 0.0
+            W[m, next(iter(js))] = 1.0
+
+    # 4. Everything else takes the weights of the nearest body surface.
+    others = np.flatnonzero(~body)
+    rigid = 0
+    if len(others):
+        W[others] = transfer(Vb, Tb_local, W[bi], Vw[others])
+        for pc in np.unique(piece[others]):
+            m = others[piece[others] == pc]
+            ext = Vw[m].max(0) - Vw[m].min(0)
+            if np.linalg.norm(ext) < 0.1 * height:
+                j = int(np.argmax(W[m].sum(0)))
+                W[m] = 0.0
+                W[m, j] = 1.0
+                rigid += 1
+        rep.add(f"{len(np.unique(piece[others]))} loose piece(s) follow the body, {rigid} of them rigidly")
+
+    # 5. Clean, and give any vertex left without weights its nearest bone.
+    W = clean(W, max_influences)
+    empty = W.sum(1) == 0
+    if empty.any():
+        owner = nearest_bone(Vw[empty], _bone_segments(rig, names))
+        W[np.flatnonzero(empty), owner] = 1.0
+        rep.add(f"{int(empty.sum())} points had no weight and took their nearest bone")
+
+    # 6. Write each object's vertex groups. Without modifiers that change the vertex count the
+    # solve mesh holds the object's own vertices; otherwise take its nearest own surface.
+    for i, (ob, off, count) in enumerate(parts):
+        if len(ob.data.vertices) == count:
+            Wo = W[inv[off:off + count]]
+        else:
+            Wo = clean(transfer(Vw, Tw[tri_obj == i], W, _original_verts(ob)), max_influences)
+        _write(ob, Wo, names)
+        _hook(ob, rig)
+    return rep.done()
+
+
+def _write(ob, W, names):
+    for vg in list(ob.vertex_groups):
+        if vg.name in names:
+            ob.vertex_groups.remove(vg)
+    q = np.round(W * 1000).astype(np.int32)
+    for j, n in enumerate(names):
+        idx = np.flatnonzero(q[:, j])
+        if len(idx) == 0:
+            continue
+        vg = ob.vertex_groups.new(name=n)
+        vals = q[idx, j]
+        for u in np.unique(vals):
+            vg.add(idx[vals == u].tolist(), float(u) / 1000.0, "REPLACE")
+
+
+def _hook(ob, rig):
+    """Armature modifier after mirror/multires, before subdivision; parent to the rig."""
+    mod = next((m for m in ob.modifiers if m.type == "ARMATURE" and m.object == rig), None)
+    if mod is None:
+        mod = ob.modifiers.new("Rigifier", "ARMATURE")
+        mod.object = rig
+    mod.show_viewport = True
+    mod.use_deform_preserve_volume = False  # engines skin linearly; match them
+    mod.use_vertex_groups = True
+    want = 0
+    for i, m in enumerate(ob.modifiers):
+        if m.type in {"MIRROR", "MULTIRES"} and m != mod:
+            want = i + 1
+    cur = list(ob.modifiers).index(mod)
+    if cur != want:
+        ob.modifiers.move(cur, want)
+    if ob.parent is None:
+        mw = ob.matrix_world.copy()
+        ob.parent = rig
+        ob.matrix_parent_inverse = rig.matrix_world.inverted()
+        ob.matrix_world = mw

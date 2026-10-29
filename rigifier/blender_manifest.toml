@@ -1,0 +1,19 @@
+schema_version = "1.0.0"
+
+id = "rigifier"
+version = "0.2.0"
+name = "Rigifier"
+tagline = "One-click humanoid rig, skin and game engine export"
+maintainer = "Hong Nhat Pham"
+type = "add-on"
+
+blender_version_min = "4.2.0"
+
+license = ["SPDX:GPL-3.0-or-later"]
+tags = ["Rigging", "Animation"]
+
+[permissions]
+files = "Export rigged characters for game engines"
+
+[build]
+paths_exclude_pattern = ["__pycache__/", "*.pyc"]

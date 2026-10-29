@@ -1,0 +1,25 @@
+# Rigifier
+
+A Blender extension (`rigifier/`) that rigs and skins a humanoid in one click and exports it for Unity, Unreal and Godot.
+
+`DECISIONS.md` holds Hong's key design decisions. Read an area's lines before designing, planning or changing it; raise work that goes against a line instead of inferring past it; when Hong decides, add the line in the same commit as the work.
+
+## Checking changes
+
+`tools/dev.py` runs Blender 5.2 headless (`BLENDER` overrides the path; test characters live in `RIGIFIER_TESTDATA`, default `D:\dev-space\_downloads\rigifier-testdata`):
+
+- `python tools/dev.py rig [NAME ...]` rigs fixtures into `out/NAME/`: `report.json` (rest drift in FK and IK, drift after adjusting joints, unweighted vertices, max weights, and the animator check: IK/FK snap and space-switch jumps, foot-roll pivots, simple drivers only), `joints.png`, `poses.png`, `closeups.png`, `hand.png`. Drift, snap and space jumps must stay under 0.1 mm and unweighted at 0. `--no-render` skips the pictures.
+- `python tools/dev.py parts` adds a tail to a human and both ears to the goblin by 3D cursor, curls them and renders `out/parts/`.
+- `python tools/dev.py export [NAME ...]` exports for all three engines and re-imports each file, comparing bone positions frame by frame (`pose_error_mm` must be ~0).
+- `python tools/dev.py ui [NAME]` opens the real UI with a throwaway profile, installs `dist/*.zip`, rigs, adds a part at the cursor, snaps arms to IK, switches a space, plays the test motion, exports, and saves screenshots to `out/ui/`. It quits itself after 150 s. Run `build` first; use `goblin` so Add Part finds its ears.
+- `tools/dbg_hands.py` draws what finger detection saw.
+
+Look at the renders after changing detection, controls or skinning; the numbers do not show a misplaced joint.
+
+## Building rigs
+
+- Every bone the builder makes carries `rf_gen` (controls, mechanism) or `rf_role` (deform). Untagged bones are the user's: rebuilds keep them and re-attach them to the rebuilt bone of the same name.
+- Call `controls.strip_constraints` before deleting bones. A rebuilt bone inherits the old pose channel of the same name, constraints included.
+- After setting a custom property from Python, call `rig.update_tag()` before reading the pose, or its drivers will not have run.
+- Drivers must stay simple expressions (`driver.is_simple_expression`), so rigs work without Python auto-run.
+- `ROADMAP.md` holds the agreed order of work.
