@@ -64,9 +64,9 @@ def sync():
     subprocess.run(["git", "-C", LOCAL, "push", "-q", "origin", branch], check=True)
     ps(f"""Set-Location '{REPO}'
 git fetch -q origin
-git checkout -q -B {branch} origin/{branch}
-git reset -q --hard origin/{branch}
-git clean -q -fd -e evals/rig/.cache -e evals/rig/history.jsonl""")
+git reset -q --hard
+git clean -q -fd
+git checkout -q -B {branch} origin/{branch}""")
     status = subprocess.run(["git", "-C", LOCAL, "status", "--porcelain", "--untracked-files=all"],
                             capture_output=True, text=True, check=True).stdout  # unstripped: columns matter
     changed = [line for line in status.splitlines() if line.strip()]
