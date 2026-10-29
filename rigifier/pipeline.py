@@ -53,9 +53,9 @@ def character_meshes(context):
     otherwise the selected meshes, or every visible mesh that is not a floor or another rig's."""
     sel = [o for o in context.selected_objects if o.type == "MESH"]
     rig = rig_of(context.active_object)
-    if rig is not None and all(rig_of(o) in (rig, None) for o in sel):
+    if rig is not None:  # re-rig: its own meshes, plus selected loose meshes that touch them
         own = skinned_meshes(rig)
-        return own + [o for o in sel if o not in own and _overlaps(o, own)]
+        return own + [o for o in sel if o not in own and rig_of(o) is None and _overlaps(o, own)]
     if sel:
         return sel
     cand = [o for o in context.visible_objects
@@ -97,8 +97,10 @@ def rig_character(context, objects, fingers=True, max_influences=4):
     if context.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
     old = {rig_of(o) for o in objects} - {None}
+    if len(old) > 1:
+        raise RuntimeError("The selection mixes meshes of different characters; select one character")
     # Re-rigging rebuilds the same rig object, so its animation and anything users added stay.
-    reuse = next(iter(old)) if len(old) == 1 else None
+    reuse = next(iter(old)) if old else None
     # Joints are found in the rig's own space: a rig the user has moved still lines up.
     to_rig = np.array(reuse.matrix_world.inverted()) if reuse is not None else np.eye(4)
 
@@ -141,6 +143,13 @@ def rig_character(context, objects, fingers=True, max_influences=4):
     rig[MARK] = 1
     rig["rf_height"] = float(info["height"])
     rig["rf_floor"] = float(V[:, 2].min())
+    # Which surface is arm and which is body where they touch: skinning uses it on every re-skin.
+    regions = info.get("regions") or {}
+    if regions:
+        rig["rf_regions"] = {k: v[:: max(1, len(v) // 20000)].astype(np.float32).ravel().tolist()
+                             for k, v in regions.items()}
+    elif "rf_regions" in rig:
+        del rig["rf_regions"]
 
     context.view_layer.objects.active = rig
     for o in context.selected_objects:

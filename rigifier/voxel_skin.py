@@ -128,7 +128,9 @@ def bone_weights(V, T, P, segments, height, res=128, band=0.6):
                 I.append(ijk[0])
                 J.append(ijk[1])
                 K.append(ijk[2])
-    seeds = (np.array(lab, np.int32), np.array(I), np.array(J), np.array(K))
+    if not lab:  # no bone inside the solid: no weights here, the caller falls back to nearest bones
+        return np.zeros((len(P), len(segments)))
+    seeds = (np.array(lab, np.int32), np.array(I, np.int64), np.array(J, np.int64), np.array(K, np.int64))
     d1, b1, d2, b2 = geodesic_two(solid, seeds, h)
     # Blend the two nearest bones: half and half where they are equally far, fading out as the
     # second bone gets farther. The fade is measured against the distance to the nearest bone,

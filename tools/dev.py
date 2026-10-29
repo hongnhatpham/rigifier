@@ -3,6 +3,7 @@
     python tools/dev.py fixtures            build test characters from the downloaded bundles
     python tools/dev.py variants [NAME ...] T-pose, tiny and backwards copies of rigged fixtures
     python tools/dev.py rig [NAME ...] [--method voxel]  rig fixtures (voxel results go to out/NAME_voxel) -> out/NAME/{rigged.blend, joints.png, poses.png, report.json}
+    python tools/dev.py joints [NAME ...]    joint error against the true joints stored in variant fixtures
     python tools/dev.py yardstick [NAME ...] score heat and voxel weights against artist-weighted characters
     python tools/dev.py workflow [NAME]     floor, re-rig, moved rig, user bones, locked weights, two characters
     python tools/dev.py parts               add a tail to a human and ears to the goblin by 3D cursor; render
@@ -59,7 +60,7 @@ def names(given):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["fixtures", "variants", "rig", "parts", "workflow", "yardstick", "export", "build", "ui", "list"])
+    ap.add_argument("command", choices=["fixtures", "variants", "rig", "parts", "workflow", "yardstick", "joints", "export", "build", "ui", "list"])
     ap.add_argument("names", nargs="*")
     ap.add_argument("--no-render", action="store_true")
     ap.add_argument("--kinds", default="", help="variants to make, comma separated (default: all)")
@@ -79,6 +80,9 @@ def main():
             bad |= blender("variants", {"rigged": os.path.join(OUT, n, "rigged.blend"), "name": n, "out": FIXTURES,
                                         **({"kinds": a.kinds.split(",")} if a.kinds else {})})
         sys.exit(bad)
+    elif a.command == "joints":
+        # Fixtures that carry the true joints (variants): detection error per joint, share of height.
+        sys.exit(blender("joints", {"fixtures": [os.path.join(FIXTURES, n + ".blend") for n in names(a.names)]}))
     elif a.command == "yardstick":
         # Characters with artist weights: Rigifier's weights are scored against them per method.
         files = sorted(glob.glob(os.path.join(DATA, "yardstick", "*.glb")) +

@@ -637,6 +637,10 @@ def variants(a):
                 r.pose.bones[f"c_upperarm_fk.{s}"].rotation_quaternion = motion._local(
                     r, f"upperarm.{s}", (0, -sign, 0), ang)
             bpy.context.view_layer.update()
+        # The answer for joint checks: where the source rig's deform bones sit in this pose.
+        bpy.context.view_layer.update()
+        answer = {b["rf_role"]: list(r.matrix_world @ r.pose.bones[b.name].head)
+                  for b in r.data.bones if b.use_deform and "rf_role" in b}
         dg = bpy.context.evaluated_depsgraph_get()
         for m in meshes:
             baked = kind in ("tpose", "legs_together", "arms_down")
@@ -662,6 +666,12 @@ def variants(a):
         if kind == "backwards":
             for m in meshes:
                 m.matrix_world = Matrix.Translation((3, 2, 0)) @ Matrix.Rotation(math.pi, 4, "Z") @ m.matrix_world
+        if kind == "tiny":
+            answer = {k: list(Matrix.Scale(0.01, 4) @ Vector(v)) for k, v in answer.items()}
+        if kind == "backwards":
+            answer = None  # turned and moved: the rig's own check covers it
+        if answer:
+            bpy.context.scene["rf_answer"] = json.dumps(answer)
         name = a["name"] + "_" + kind
         bpy.ops.wm.save_as_mainfile(filepath=os.path.join(a["out"], name + ".blend"))
         log(name)
@@ -840,6 +850,30 @@ def workflow_check(a):
         anims = [x["name"] for x in _json.loads(f.read(n)).get("animations", [])]
     out["glb_clips"] = anims
     out["active_action_restored"] = r.animation_data.action == mine
+    # A stored clip keyed on the other character stays out, even with matching bone names.
+    stored = other.animation_data.action
+    other.animation_data.action = None
+    stored.use_fake_user = True
+    for slot in stored.slots:  # as if keyed on the other character (it was copied from this one)
+        slot.name_display = other.name
+    out["others_stored_clip_excluded"] = stored.name not in [x.name for x in rexport.rig_actions(r)]
+    # Unreal export renames this rig to "Armature"; an unrelated "Armature" gets its name back.
+    other.name = "Armature"
+    rexport.export(bpy.context, r, "UNREAL", os.path.join(a["out"], "ue.fbx"))
+    out["other_armature_name_restored"] = other.name == "Armature"
+    # A selection that mixes two characters stops with a message and removes nobody's rig.
+    other_mesh = body.copy()
+    other_mesh.data = body.data.copy()
+    bpy.context.scene.collection.objects.link(other_mesh)
+    for md in other_mesh.modifiers:
+        if md.type == "ARMATURE":
+            md.object = other
+    try:
+        pipeline.rig_character(bpy.context, [body, other_mesh])
+        out["mixed_selection_refused"] = False
+    except RuntimeError:
+        out["mixed_selection_refused"] = True
+    out["both_rigs_intact"] = pipeline.rig_of(body) == r and pipeline.rig_of(other_mesh) == other
     log("workflow", json.dumps(out))
     json.dump(out, open(os.path.join(a["out"], "workflow.json"), "w"), indent=1)
 
@@ -972,7 +1006,45 @@ def yardstick(a):
     return results
 
 
-COMMANDS = {"yardstick": yardstick, "workflow": workflow_check, "fixtures": fixtures, "rig": rig, "export": do_export, "variants": variants, "parts": parts_check}
+JOINT_OF = {"upperarm": "shoulder", "forearm": "elbow", "hand": "wrist", "thigh": "hip", "shin": "knee",
+            "foot": "ankle", "toe": "ball", "clavicle": "clavicle", "head": "head", "neck": "neck", "pelvis": "hips"}
+
+
+def joints_check(a):
+    """Detect joints on a fixture whose answer is known (scene['rf_answer']) and report the error of
+    each joint as a share of the character's height."""
+    from rigifier import detect
+    out = {}
+    for fx in a["fixtures"]:
+        bpy.ops.wm.open_mainfile(filepath=fx, load_ui=False)
+        ans = bpy.context.scene.get("rf_answer")
+        if not ans:
+            continue
+        ans = json.loads(ans)
+        meshes = [o for o in bpy.data.objects if o.type == "MESH"]
+        V, T = detect.gather(meshes, bpy.context.evaluated_depsgraph_get())
+        try:
+            J, info = detect.detect(V, T)
+        except Exception as e:  # noqa: BLE001
+            out[os.path.basename(fx)] = {"error": str(e)}
+            continue
+        H = info["height"]
+        errs = {}
+        for role, p in ans.items():
+            base, _, side = role.partition(".")
+            jn = JOINT_OF.get(base)
+            if jn is None:
+                continue
+            key = f"{jn}.{side}" if side else jn
+            if key in J:
+                errs[key] = round(float(np.linalg.norm(np.array(J[key]) - np.array(p))) / H, 4)
+        worst = sorted(errs.items(), key=lambda kv: -kv[1])[:4]
+        out[os.path.basename(fx)] = {"mean": round(float(np.mean(list(errs.values()))), 4), "worst": worst}
+        log("joints", os.path.basename(fx), json.dumps(out[os.path.basename(fx)]))
+    return out
+
+
+COMMANDS = {"joints": joints_check, "yardstick": yardstick, "workflow": workflow_check, "fixtures": fixtures, "rig": rig, "export": do_export, "variants": variants, "parts": parts_check}
 
 if __name__ == "__main__":
     argv = sys.argv[sys.argv.index("--") + 1:]

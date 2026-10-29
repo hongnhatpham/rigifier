@@ -11,6 +11,8 @@ All positions are world space. Joint names use a `.L` / `.R` suffix for the char
 from __future__ import annotations
 
 
+import math
+
 import numpy as np
 
 FINGERS = ("thumb", "index", "middle", "ring", "pinky")
@@ -100,6 +102,38 @@ class Body:
         self.F = _close(F)
         self.nx, self.nz = self.F.shape
         self.warnings: list[str] = []
+        self._sliceable = None
+        self.thighs = None  # each thigh's slice just under the crotch, when found by slicing
+        self.regions = {}  # surface points known to be an arm or the body (arms hanging close)
+        self.arm_levels = {}  # side -> {slice height: index of that arm's curve}
+        self.arm_tracks = {}  # side -> (centres, radii) down the arm
+
+    def loops_at(self, z, points=False):
+        """Where a horizontal plane at height z cuts the mesh: (centre, radius) per closed curve.
+        Surfaces that touch (legs pressed together, an arm against the ribs) stay separate curves."""
+        if self._sliceable is None:
+            A = self.V[self.T]
+            flat = A.reshape(-1, 3)
+            _, first, tri = np.unique(np.round(flat / (1e-5 * self.H)).astype(np.int64), axis=0,
+                                      return_index=True, return_inverse=True)
+            self._sliceable = (A, tri.reshape(-1, 3), A[:, :, 2], flat[first])
+        A, tri, S, Vh = self._sliceable
+        return _slice_loops(A, tri, S, z + 1e-7 * self.H, points, Vh)
+
+    def girth_at(self, p, d, reach):
+        """Radius of the cross-section through p square to direction d (the curve nearest p)."""
+        if self._sliceable is None:
+            self.loops_at(self.zmin)
+        A, tri, _, _ = self._sliceable
+        cen = A.mean(1)
+        m = np.linalg.norm(cen - p, axis=1) < reach
+        if m.sum() < 4:
+            return None
+        loops = _slice_loops(A[m], tri[m], (A[m] - p) @ d, 1e-9)
+        if not loops:
+            return None
+        c, r = min(loops, key=lambda lp: np.linalg.norm(lp[0] - p))
+        return r if np.linalg.norm(c - p) < reach else None
 
     # grid <-> world
     def x(self, i):
@@ -162,8 +196,13 @@ def detect(V, T, fingers=True):
         and (~F[c, b.fz(0.06):crotch_k]).mean() > 0.75
     )
     if not legs_apart:
-        b.warnings.append("Legs not apart: hips estimated")
-        crotch_k = b.fz(0.47)
+        # Legs pressed together still slice into two separate curves up to the crotch.
+        z = _crotch_from_slices(b, cx)
+        if z is not None:
+            crotch_k = b.row(z)
+        else:
+            b.warnings.append("Legs not apart: hips estimated")
+            crotch_k = b.fz(0.47)
 
     # Refine the centre on the belly, where only the torso is in the central run.
     centres = []
@@ -237,8 +276,6 @@ def detect(V, T, fingers=True):
             prev = edge
         armpits[side] = k_ap
     arm_reach = min(abs(tips["L"][0] - cx), abs(tips["R"][0] - cx))
-    if arm_reach < 0.2 * H:
-        b.warnings.append("Arms low: T or A pose works best")
 
     def torso_y(z, frac=0.62, half=None):
         """A point between the front and back of the torso at height z (0 = front, 1 = back)."""
@@ -250,8 +287,12 @@ def detect(V, T, fingers=True):
         return sp[0] + frac * (sp[1] - sp[0])
 
     side_joints = {}
+    hanging = arm_reach < 0.2 * H
     for side, sign in (("L", 1), ("R", -1)):
-        side_joints[side] = _arm(b, side, sign, cx, c, tips[side], armpits[side], neck_base_z, fingers)
+        arm = _arm_hanging(b, side, sign, cx, c, neck_base_z, fingers) if hanging else None
+        if arm is None:
+            arm = _arm(b, side, sign, cx, c, tips[side], armpits[side], neck_base_z, fingers)
+        side_joints[side] = arm
         side_joints[side].update(_leg(b, side, sign, cx, c, crotch_k, legs_apart))
 
     # Symmetrise: average each left joint with the mirrored right one.
@@ -318,6 +359,8 @@ def detect(V, T, fingers=True):
         "facing_back": bool(facing_back),
         "fingers": sorted({k.split("_")[0] for k in J if k.split("_")[0] in FINGERS}),
         "eyes": "eye.L" in J,
+        "regions": {k: (np.concatenate(v) if isinstance(v, list) else v) for k, v in b.regions.items()
+                    if len(v)},
         "centre_x": cx,
     }
     return J, info
@@ -389,6 +432,35 @@ def _eyes(b, cx, head_z, top_z):
     return out
 
 
+# --- slices ----------------------------------------------------------------------------------
+
+
+def _crotch_from_slices(b, cx):
+    """Follow each leg's curve up from the shins; the crotch is where the two become one."""
+    H = b.H
+    z = b.zmin + 0.15 * H
+    loops = b.loops_at(z)
+    left = [lp for lp in loops if lp[0][0] > cx and abs(lp[0][0] - cx) < 0.2 * H]
+    right = [lp for lp in loops if lp[0][0] < cx and abs(lp[0][0] - cx) < 0.2 * H]
+    if not left or not right:
+        return None
+    legs = [min(left, key=lambda lp: lp[0][0] - cx), min(right, key=lambda lp: cx - lp[0][0])]
+    step = 0.5 * b.vs
+    while z < b.zmin + 0.7 * H:
+        z += step
+        loops = b.loops_at(z)
+        if not loops:
+            return None
+        near = [min(range(len(loops)), key=lambda i: np.linalg.norm(loops[i][0][[0, 1]] - lp[0][[0, 1]]))
+                for lp in legs]
+        if near[0] == near[1]:
+            # Both legs' nearest curve is the same one: they have joined. Keep where each thigh was.
+            b.thighs = {"L": legs[0], "R": legs[1]}
+            return z
+        legs = [loops[near[0]], loops[near[1]]]
+    return None
+
+
 # --- legs --------------------------------------------------------------------------------------
 
 
@@ -402,6 +474,10 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart):
         s, e = min(runs, key=lambda r: abs(0.5 * (r[0] + r[1]) - c))
         thigh_w = (e - s + 1) * vs
         hip_x = b.x(0.5 * (s + e))
+    elif b.thighs:  # legs pressed together: the thigh's own slice
+        centre, radius = b.thighs[side]
+        thigh_w = 2.0 * radius * 0.85
+        hip_x = float(centre[0])
     else:
         thigh_w = 0.1 * H
         hip_x = cx + sign * 0.09 * H
@@ -612,7 +688,138 @@ def _palm_normal(u, pca_n, sign=1, flat=True):
 # --- hands -------------------------------------------------------------------------------------
 
 
-def _hand(b, sign, W, T, edge_x):
+def _fit_line(P):
+    """Least-squares line through points: (centre, unit direction, mean squared distance)."""
+    c = P.mean(0)
+    _, _, vt = np.linalg.svd(P - c)
+    d = vt[0]
+    off = (P - c) - np.outer((P - c) @ d, d)
+    return c, d, float((off ** 2).sum(1).mean())
+
+
+def _arm_hanging(b, side, sign, cx, c, neck_base_z, want_fingers):
+    """An arm hanging at the side or bent: follow it down through horizontal slices of the mesh.
+
+    In the front silhouette such an arm merges with the torso, but it is still its own surface, so
+    each slice below the armpit cuts it as its own curve."""
+    H, vs = b.H, b.vs
+    track = []  # (z, centre, radius), top to bottom
+    armpit = None
+    z = neck_base_z - 0.04 * H
+    step = 0.5 * vs
+    arm_pts, levels = [], []
+    while z > b.zmin + 0.2 * H:
+        loops = b.loops_at(z, points=True)
+        if loops:
+            torso = min(loops, key=lambda lp: abs(lp[0][0] - cx) - 0.1 * lp[1])
+            half = torso[1]
+            if track:  # follow the arm's own curve down, by its nearest centre
+                last = track[-1][1]
+                near = min(loops, key=lambda lp: np.linalg.norm(lp[0][[0, 1]] - last[[0, 1]]))
+                if np.linalg.norm(near[0][[0, 1]] - last[[0, 1]]) > 1.5 * max(track[-1][2], 2 * vs) + step:
+                    break  # nothing continues the arm: past the fingertips
+                if (near[0][0] - cx) * sign < 0.01 * H:
+                    break  # crossed the middle: hands clasped in front, the rest is the other hand
+                track.append((z, near[0], near[1]))
+                # The slice tells skin apart where it touches: this curve is arm. Once both arms are
+                # traced, every other curve at these heights is body (see detect()).
+                arm_pts.append(near[2])
+                levels.append((round(z, 9), next(i for i, lp in enumerate(loops) if lp is near)))
+            else:
+                out_loops = [lp for lp in loops if lp is not torso and (lp[0][0] - cx) * sign > 0.6 * half
+                             and lp[1] < 0.8 * half]
+                if out_loops:
+                    arm = max(out_loops, key=lambda lp: (lp[0][0] - cx) * sign)
+                    armpit = z
+                    track.append((z, arm[0], arm[1]))
+        z -= step
+    if armpit is None or len(track) < 8:
+        return None
+    if arm_pts:
+        b.regions[f"arm.{side}"] = np.concatenate(arm_pts)
+        b.arm_levels[side] = dict(levels)
+        b.arm_tracks[side] = (np.array([t[1] for t in track]), np.array([t[2] for t in track]))
+    zs = np.array([t[0] for t in track])
+    P = np.array([t[1] for t in track])
+    R = np.array([t[2] for t in track])
+    seg = np.linalg.norm(np.diff(P, axis=0), axis=1)
+    arc = np.concatenate([[0], np.cumsum(seg)])
+    total = arc[-1]
+
+    # Shoulder: the upper arm's line, carried up to just under the top of the shoulder.
+    top = P[arc <= 0.35 * total]
+    lc, ld, _ = _fit_line(top if len(top) >= 3 else P[:3])
+    if ld[2] > 0:
+        ld = -ld
+    col = b.col(float(top[0][0]))
+    rows = np.flatnonzero(b.F[max(col - 1, 0):col + 2].any(0))
+    acromion = b.z(int(rows.max())) if len(rows) else armpit + 0.05 * H
+    acromion = min(acromion, neck_base_z)
+    sz = armpit + 0.45 * (acromion - armpit)
+    t = (sz - lc[2]) / ld[2] if abs(ld[2]) > 1e-6 else 0.0
+    S = lc + t * ld
+    S[0] = cx + sign * max((S[0] - cx) * sign, 0.5 * (abs(top[0][0] - cx)))
+
+    T = P[-1] + _unit(P[-1] - P[max(len(P) - 4, 0)]) * step
+
+    # Elbow: where two straight lines through the arm's path meet, if they bend.
+    best, bi = np.inf, None
+    for i in range(3, len(P) - 3):
+        _, _, e1 = _fit_line(np.vstack([S, P[:i]]))
+        _, _, e2 = _fit_line(P[i:])
+        if e1 + e2 < best:
+            best, bi = e1 + e2, i
+    elbow = None
+    if bi is not None:
+        _, d1, _ = _fit_line(np.vstack([S, P[:bi]]))
+        _, d2, _ = _fit_line(P[bi:])
+        if math.degrees(math.acos(min(1.0, abs(float(d1 @ d2))))) > 12:
+            elbow = P[bi].copy()
+
+    def girth(i):
+        d = _unit(P[min(i + 2, len(P) - 1)] - P[max(i - 2, 0)])
+        return b.girth_at(P[i], d, 2.5 * max(R[i], 2 * vs))
+
+    # Wrist: the narrowest cross-section, cut square to the arm (a forearm reaching forward is cut
+    # at a slant by horizontal slices). With a bent elbow, look about one upper arm past it;
+    # otherwise in the far part of the arm.
+    if elbow is not None:
+        upper = float(np.linalg.norm(elbow - S))
+        ea = arc[bi]
+        window = np.flatnonzero((arc > ea + 0.7 * upper) & (arc < ea + 1.1 * upper))
+    else:
+        window = np.flatnonzero((arc > 0.6 * total) & (arc < 0.88 * total))
+    if len(window) == 0:
+        window = np.array([min(len(P) - 1, int(0.75 * len(P)))])
+    g = np.array([girth(i) or np.inf for i in window])
+    if np.isfinite(g).any():
+        g[~np.isfinite(g)] = g[np.isfinite(g)].max()
+        wi = int(window[np.argmin(_smooth(g, 5))])
+    else:
+        wi = int(window[len(window) // 2])
+    wrist = P[wi].copy()
+    if elbow is None:
+        L = np.linalg.norm(wrist - S)
+        k = int(np.argmin(np.abs(np.linalg.norm(P - S, axis=1) - 0.56 * L)))
+        elbow = P[k].copy()
+    elbow = _bend(S, elbow, wrist, np.array([0.0, 1.0, 0.0]), 0.015)
+
+    out = {"shoulder": S, "elbow": elbow, "wrist": wrist}
+    hand = None
+    if want_fingers:
+        # Hands hang by the thighs: keep only surface near the arm's own path.
+        keep_line = np.vstack([wrist, P[wi:], T])
+        reach = 1.6 * float(R[wi:].max())
+        hand = _hand(b, sign, wrist, T, None, near_path=(keep_line, reach))
+    if hand:
+        out.update(hand)
+    else:
+        out["hand_end"] = T
+        out["_palm_n"] = _palm_normal(T - wrist, None, sign)
+    return out
+
+
+def _hand(b, sign, W, T, edge_x, near_path=None):
     """Fingers from slices across the hand.
 
     Each slice of the mesh at a fixed distance from the wrist falls into one closed loop per finger,
@@ -627,7 +834,12 @@ def _hand(b, sign, W, T, edge_x):
         rel = cen - W
         al = rel @ u
         rad = np.linalg.norm(rel - np.outer(al, u), axis=1)
-        return (al > -0.2 * Lh) & (al < 1.4 * Lh) & (rad < 0.8 * Lh) & ((cen[:, 0] - edge_x) * sign > 0)
+        keep = (al > -0.2 * Lh) & (al < 1.4 * Lh) & (rad < 0.8 * Lh)
+        if near_path is None:
+            return keep & ((cen[:, 0] - edge_x) * sign > 0)
+        path, reach = near_path
+        d = np.min(np.linalg.norm(cen[:, None, :] - path[None, :, :], axis=2), axis=1)
+        return keep & (d < reach)
 
     # The hand's own axis runs from the wrist to its farthest point (the longest fingertip), which
     # on a hanging hand is not the arm's outermost point.
@@ -766,8 +978,9 @@ def _hand(b, sign, W, T, edge_x):
     return out
 
 
-def _slice_loops(A, tri, S, sv):
-    """Closed (or open) curves where the plane s = sv cuts the triangles: (centre, radius) each."""
+def _slice_loops(A, tri, S, sv, points=False, Vh=None):
+    """Closed (or open) curves where the plane s = sv cuts the triangles: (centre, radius) each.
+    With `points`, also the ends of the cut edges (vertices of that surface; needs welded Vh)."""
     lo, hi = S.min(1), S.max(1)
     m = (lo < sv) & (hi > sv)
     if not m.any():
@@ -801,20 +1014,26 @@ def _slice_loops(A, tri, S, sv):
         r1, r2 = find(k1), find(k2)
         if r1 != r2:
             parent[r1] = r2
-    groups = {}
-    for (p1, p2), (k1, _) in zip(seg_pts, seg_keys):
-        groups.setdefault(find(k1), []).extend((p1, p2))
+    groups, ends = {}, {}
+    for (p1, p2), (k1, k2) in zip(seg_pts, seg_keys):
+        r = find(k1)
+        groups.setdefault(r, []).extend((p1, p2))
+        ends.setdefault(r, set()).update((k1, k2))
     loops = []
-    for g in groups.values():
+    for r, g in groups.items():
         if len(g) < 8:
             continue
         g = np.array(g)
         c = g.mean(0)
-        loops.append((c, float(np.linalg.norm(g - c, axis=1).max())))
+        verts = None
+        if points and Vh is not None:
+            ks = np.array(sorted(ends[r]), np.int64)
+            verts = np.concatenate([Vh[ks >> 31], Vh[ks & ((1 << 31) - 1)]])
+        loops.append((c, float(np.linalg.norm(g - c, axis=1).max()), verts))
     if loops:
-        big = max(r for _, r in loops)
-        loops = [(c, r) for c, r in loops if r > 0.08 * big]
-    return loops
+        big = max(lp[1] for lp in loops)
+        loops = [lp for lp in loops if lp[1] > 0.08 * big]
+    return loops if points else [(c, r) for c, r, _ in loops]
 
 
 def _split(pts, fracs):

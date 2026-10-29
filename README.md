@@ -6,7 +6,7 @@ Select your character and press **Rig Character**. Rigifier finds the joints its
 
 ## Install
 
-Blender 4.2 or newer (tested on 5.2). Build the zip with `python tools/dev.py build`, then in Blender: Edit > Preferences > Get Extensions > the arrow menu > Install from Disk, and pick `dist/rigifier-0.3.0.zip`. The panel is in the 3D view sidebar (N), under the **Rigifier** tab.
+Blender 4.2 or newer (tested on 5.2). Build the zip with `python tools/dev.py build`, then in Blender: Edit > Preferences > Get Extensions > the arrow menu > Install from Disk, and pick `dist/rigifier-0.4.0.zip`. The panel is in the 3D view sidebar (N), under the **Rigifier** tab.
 
 ## Use
 
@@ -25,7 +25,7 @@ Your own work survives a rebuild: re-rigging keeps the same rig, its animation, 
 - **Sensible defaults.** Elbows and knees bend and twist but don't bend sideways, finger joints only bend, and controls that shouldn't slide are locked.
 - **Works without the add-on.** The rig uses only constraints and simple drivers, so a `.blend` keeps working in a Blender without Rigifier, even with Python auto-run off.
 
-The character should stand upright in a T or A pose. If it faces away from Blender's front view, Rigifier turns it around for you, since engines expect it facing front.
+The character should stand upright, in a T or A pose or with arms hanging at the sides. If it faces away from Blender's front view, Rigifier turns it around for you, since engines expect it facing front.
 
 ## What it does for you
 
@@ -46,7 +46,7 @@ Scale is 1 everywhere (FBX Units Scale). For Unreal the armature is exported as 
 
 ## Limits
 
-- The body must be a humanoid standing in a T or A pose. Arms hanging at the sides, sitting poses and four-legged bodies aren't supported yet; extra parts on a humanoid (tails, ears, horns, chains) are.
+- The body must be a humanoid standing upright. Arms hanging at the sides are found, but their skin can still web when raised far; sitting poses and four-legged bodies aren't supported yet. Extra parts on a humanoid (tails, ears, horns, chains) are.
 - No face rig beyond eyes (no jaw, lips or brows).
 - Skin weights are Blender's bone heat, cleaned up; tight folds (deep squats, arms overhead) show the usual linear-skinning creases.
 - Subdivision and multires modifiers are applied on export, so a heavy viewport mesh exports heavy.

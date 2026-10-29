@@ -37,6 +37,7 @@ class _Renamed:
         self.rig, self.engine = rig, engine
         self.bones = []
         self.obj = None
+        self.moved = []  # other datablocks renamed out of the way, put back on exit
 
     def __enter__(self):
         rig = self.rig
@@ -62,6 +63,7 @@ class _Renamed:
             self.obj = (rig.name, rig.data.name)
             for idb in (bpy.data.objects.get("Armature"), bpy.data.armatures.get("Armature")):
                 if idb is not None and idb not in (rig, rig.data):
+                    self.moved.append((idb, idb.name))
                     idb.name = "Armature_moved_by_rigifier"
             rig.name = "Armature"
             rig.data.name = "Armature"
@@ -74,6 +76,8 @@ class _Renamed:
             b.name = old
         if self.obj:
             self.rig.name, self.rig.data.name = self.obj
+        for idb, name in self.moved:
+            idb.name = name
         return False
 
 
@@ -230,20 +234,33 @@ def _used_by(ob):
     return acts
 
 
+def _made_for(act, rig):
+    """True when one of the action's slots was made for this rig (keyed on it): slot names carry
+    the object they were created on."""
+    for slot in getattr(act, "slots", []):
+        if slot.name_display == rig.name or slot.identifier == "OB" + rig.name:
+            return True
+    return False
+
+
 def rig_actions(rig):
-    """This rig's clips: the ones it plays or has on its NLA, plus clips nobody else plays that fit
-    its bones. Another character's clips stay out even when its bone names match."""
+    """This rig's clips: the one it plays, the ones on its (unmuted) NLA, and stored clips that were
+    keyed on it. Clips made for another character stay out even when bone names match."""
     mine = _used_by(rig)
     others = set()
     for ob in bpy.data.objects:
         if ob.type == "ARMATURE" and ob != rig:
             others |= _used_by(ob)
     names = {b.name for b in rig.data.bones}
+    slotted = any(hasattr(a, "slots") for a in bpy.data.actions)
     for act in bpy.data.actions:
         if act in mine or act in others or act.name == motion.ACTION:
             continue
-        if any(p.startswith('pose.bones["') and p.split('"')[1] in names for p in _paths(act)):
-            mine.add(act)
+        if slotted:
+            if _made_for(act, rig):
+                mine.add(act)
+        elif any(p.startswith('pose.bones["') and p.split('"')[1] in names for p in _paths(act)):
+            mine.add(act)  # Blender before slotted actions: bone names are all there is to go on
     return sorted((a for a in mine if a.name != motion.ACTION), key=lambda a: a.name)
 
 

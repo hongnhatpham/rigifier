@@ -462,6 +462,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
                 rigid += 1
         rep.add(f"{len(np.unique(piece[others]))} loose piece(s) follow the body, {rigid} of them rigidly")
 
+    _keep_apart(W, Vw, Tw, rig, names, height, rep)
     _twist_ramp(W, Vw, rig, names)
 
     # 5. Clean, and give any vertex left without weights its nearest bone.
@@ -486,6 +487,96 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         _write(ob, Wo, names, keep, max_influences)
         _hook(ob, rig)
     return rep.done()
+
+
+ARM_BONES = ("upperarm", "forearm", "forearm_twist", "hand", "thumb", "index", "middle", "ring", "pinky")
+
+
+def region_labels(P, T, rig, height):
+    """Label each point arm.L / arm.R / body from the marks detection left, grown along the mesh's
+    edges, below the armpits. Returns (labels, {name: code}) or None."""
+    regions = rig.get("rf_regions")
+    if not regions:
+        return None
+    from mathutils.kdtree import KDTree
+    mw = np.array(rig.matrix_world)
+    arms = {k: np.array(v, np.float64).reshape(-1, 3) @ mw[:3, :3].T + mw[:3, 3]
+            for k, v in regions.items() if k.startswith("arm.") and len(v)}
+    if not arms:
+        return None
+    keys = sorted(arms) + ["body"]
+    code = {k: i for i, k in enumerate(keys)}
+    lab = np.full(len(P), -1)
+    allpts = np.concatenate(list(arms.values()))
+    kd_all = KDTree(len(allpts))
+    for i, p in enumerate(allpts):
+        kd_all.insert(p, i)
+    kd_all.balance()
+    owner = np.concatenate([np.full(len(v), code[k]) for k, v in arms.items()])
+    exact = 1e-3 * height  # arm seeds: the vertices the arm's own slices cut through
+    far = 0.05 * height  # body seeds: well away from every arm vertex
+    top = min(float(v[:, 2].max()) for v in arms.values())
+    for i, p in enumerate(P):
+        _, j, d = kd_all.find(p)
+        if d is None:
+            continue
+        if d < exact:
+            lab[i] = owner[j]
+        elif d > far and p[2] < top:
+            lab[i] = code["body"]
+    if (lab >= 0).sum() == 0:
+        return None
+    # Grow the labels along the mesh's own edges: touching surfaces share no edge, so a hand
+    # resting on a hip cannot pass its label over; arm and body meet only where they join.
+    e = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    e = np.concatenate([e, e[:, ::-1]])
+    for _ in range(2000):
+        src, dst = e[:, 0], e[:, 1]
+        grow = (lab[src] >= 0) & (lab[dst] < 0)
+        if not grow.any():
+            break
+        new = lab.copy()
+        new[dst[grow]] = lab[src[grow]]
+        lab = new
+    # Only below the armpits: above them, shoulder skin rightly blends arm, clavicle and chest.
+    lab[P[:, 2] > top - 0.02 * height] = -1
+    return lab, code
+
+
+def _keep_apart(W, P, T, rig, names, height, rep):
+    """Where an arm hangs against the body, bone heat lets each pull the other's skin. Detection
+    sliced them apart (rig["rf_regions"]): arm skin keeps only its arm's bones, body skin loses
+    the arm bones."""
+    got = region_labels(P, T, rig, height)
+    if got is None:
+        return
+    lab, code = got
+    def is_arm(name, side=None):
+        base, _, sd = name.partition(".")
+        return base.split("_0")[0] in ARM_BONES and (side is None or sd == side)
+
+    cols = np.arange(len(names))
+    fixed = 0
+    for k, i in code.items():
+        rows = lab == i
+        if not rows.any():
+            continue
+        if k.startswith("arm."):
+            side = k[-1]
+            allowed = np.array([is_arm(n, side) or n == f"clavicle.{side}" for n in names])
+        else:
+            allowed = np.array([not is_arm(n) for n in names])
+        before = W[rows].sum(1)
+        W[np.ix_(rows, cols[~allowed])] = 0.0
+        empty = rows & (W.sum(1) == 0)
+        if empty.any():  # nothing allowed was left: take the nearest allowed bone
+            segs = [(np.array(rig.matrix_world @ rig.data.bones[n].head_local),
+                     np.array(rig.matrix_world @ rig.data.bones[n].tail_local)) for n in names]
+            ok = np.flatnonzero(allowed)
+            owner = nearest_bone(P[empty], [segs[j] for j in ok])
+            W[np.flatnonzero(empty), ok[owner]] = 1.0
+        fixed += int((W[rows].sum(1) < before - 1e-6).sum())
+    rep.add(f"kept arm and body skin apart on {fixed} points")
 
 
 def _twist_ramp(W, P, rig, names):
