@@ -1,14 +1,16 @@
 """The rig suite's headline from a bench run: the share of characters that rig with one click and
 no defect (every case of the character passes).
 
-    python <hill-climb>/scripts/bench.py evals/rig [--hidden] | python evals/rig/headline.py
+    python <hill-climb>/scripts/bench.py evals/rig | python evals/rig/headline.py [SUITE_DIR]
+
+SUITE_DIR (default: this folder) is where the case files are, such as the lead's own suite.
 """
 
 import json
 import os
 import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.abspath(__file__))
 
 
 def characters(fname):
