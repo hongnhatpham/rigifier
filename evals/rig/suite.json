@@ -1,0 +1,6 @@
+{
+  "run": {"blender52": "{python} evals/rig/run.py"},
+  "jobs": 4,
+  "timeout": 3600,
+  "target": 1.0
+}

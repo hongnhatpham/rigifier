@@ -677,6 +677,9 @@ def variants(a):
                     r, f"upperarm.{s}", (0, sign, 0), ang)
                 r.pose.bones[f"c_forearm_fk.{s}"].rotation_euler = (-0.25, 0, 0)
             bpy.context.view_layer.update()
+        if kind == "bighead":  # chibi proportions: the head (and its eyes) much bigger
+            r.pose.bones["c_head"].scale = (1.7, 1.7, 1.7)
+            bpy.context.view_layer.update()
         if kind == "tpose":
             for s, sign in (("L", 1), ("R", -1)):
                 d = r.data.bones[f"upperarm.{s}"].vector.normalized()
@@ -690,7 +693,7 @@ def variants(a):
                   for b in r.data.bones if b.use_deform and "rf_role" in b}
         dg = bpy.context.evaluated_depsgraph_get()
         for m in meshes:
-            baked = kind in ("tpose", "legs_together", "arms_down")
+            baked = kind in ("tpose", "legs_together", "arms_down", "bighead")
             me = bpy.data.meshes.new_from_object(m.evaluated_get(dg)) if baked else m.data.copy()
             mw = m.matrix_world.copy()
             m.parent = None
