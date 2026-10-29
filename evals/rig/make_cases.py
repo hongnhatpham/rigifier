@@ -60,6 +60,9 @@ CHARACTERS = {
     "q_zombie_male": ("artists/q_zombie_male/model.glb", True, True, ARTIST),
     "rigged_figure": ("yardstick/RiggedFigure.glb", True, True, ARTIST),
 }
+# Kits that attach every weapon and shield at once keep one loadout, as a user would.
+PROPS = {"q_lis": ["Shoulder", "Pistol"], "q_sam": ["Knife"], "q_shaun": ["WoodenBat_Barbed"], "q_matt": ["Rifle"],
+         "kaykit_knight": ["1H_Sword", "Round_Shield", "Knight_Helmet", "Knight_Cape"]}
 POSES = ("arms_up", "reach", "squat", "twist")
 MAX_TEARS = 0
 ARTIST_WEIGHTS = {"min_match": 0.7, "max_bleed": 0.2}
@@ -68,7 +71,8 @@ ARTIST_WEIGHTS = {"min_match": 0.7, "max_bleed": 0.2}
 def cases():
     visible, hidden = [], []
     for name, (source, artist, held, joints) in CHARACTERS.items():
-        base = {"character": name, "source": source, **({"artist": True} if artist else {})}
+        base = {"character": name, "source": source, **({"artist": True} if artist else {}),
+                **({"props": PROPS[name]} if name in PROPS else {})}
         rows = [{"id": f"{name}/rigs", **base, "check": "rigs"}]
         rows += [{"id": f"{name}/{p}", **base, "check": "pose", "pose": p, "max_tears": MAX_TEARS} for p in POSES]
         rows += [{"id": f"{name}/{c}", **base, "check": c} for c in ("weights", "controls", "export")]

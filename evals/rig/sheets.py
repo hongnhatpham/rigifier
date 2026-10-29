@@ -28,9 +28,23 @@ def render(folder):
     tmp = os.path.join(folder, "tmp")
     os.makedirs(tmp, exist_ok=True)
     poses, close = os.path.join(folder, "poses.png"), os.path.join(folder, "closeups.png")
-    bl.pose_sheet(rig, meshes, poses, tmp)
-    bl.closeup_sheet(rig, meshes, close, tmp)
-    bl._save(bl._over(bl._load(poses), bl._load(close)), os.path.join(folder, "sheet.png"))
+    if not os.path.exists(poses):
+        bl.pose_sheet(rig, meshes, poses, tmp)
+    if not os.path.exists(close):
+        bl.closeup_sheet(rig, meshes, close, tmp)
+    bl._save(stack([bl._load(close), bl._load(poses)]), os.path.join(folder, "sheet.png"))
+
+
+def stack(images, pad=8):
+    """Images one above the other (Blender's pixel rows run bottom to top: the last comes first)."""
+    import numpy as np
+    w = max(i.shape[1] for i in images)
+    rows = []
+    for i in images:
+        p = np.ones((i.shape[0] + pad, w, 4), np.float32)
+        p[pad:, :i.shape[1]] = i
+        rows.append(p)
+    return np.concatenate(rows, 0)
 
 
 def main():

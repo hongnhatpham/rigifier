@@ -14,26 +14,26 @@
 {"id": "goblin_bighead/weights", "character": "goblin_bighead", "source": "fixtures/goblin_bighead.blend", "check": "weights"}
 {"id": "goblin_bighead/controls", "character": "goblin_bighead", "source": "fixtures/goblin_bighead.blend", "check": "controls"}
 {"id": "goblin_bighead/export", "character": "goblin_bighead", "source": "fixtures/goblin_bighead.blend", "check": "export"}
-{"id": "kaykit_knight/rigs", "character": "kaykit_knight", "source": "artists/kaykit_knight/model.glb", "artist": true, "check": "rigs"}
-{"id": "kaykit_knight/arms_up", "character": "kaykit_knight", "source": "artists/kaykit_knight/model.glb", "artist": true, "check": "pose", "pose": "arms_up", "max_tears": 0}
-{"id": "kaykit_knight/reach", "character": "kaykit_knight", "source": "artists/kaykit_knight/model.glb", "artist": true, "check": "pose", "pose": "reach", "max_tears": 0}
-{"id": "kaykit_knight/squat", "character": "kaykit_knight", "source": "artists/kaykit_knight/model.glb", "artist": true, "check": "pose", "pose": "squat", "max_tears": 0}
-{"id": "kaykit_knight/twist", "character": "kaykit_knight", "source": "artists/kaykit_knight/model.glb", "artist": true, "check": "pose", "pose": "twist", "max_tears": 0}
-{"id": "kaykit_knight/weights", "character": "kaykit_knight", "source": "artists/kaykit_knight/model.glb", "artist": true, "check": "weights"}
-{"id": "kaykit_knight/controls", "character": "kaykit_knight", "source": "artists/kaykit_knight/model.glb", "artist": true, "check": "controls"}
-{"id": "kaykit_knight/export", "character": "kaykit_knight", "source": "artists/kaykit_knight/model.glb", "artist": true, "check": "export"}
-{"id": "kaykit_knight/joints", "character": "kaykit_knight", "source": "artists/kaykit_knight/model.glb", "artist": true, "check": "joints", "max_mean": 0.03, "max_joint": 0.06}
-{"id": "kaykit_knight/artist_weights", "character": "kaykit_knight", "source": "artists/kaykit_knight/model.glb", "artist": true, "check": "artist_weights", "min_match": 0.7, "max_bleed": 0.2}
-{"id": "q_matt/rigs", "character": "q_matt", "source": "artists/q_matt/model.glb", "artist": true, "check": "rigs"}
-{"id": "q_matt/arms_up", "character": "q_matt", "source": "artists/q_matt/model.glb", "artist": true, "check": "pose", "pose": "arms_up", "max_tears": 0}
-{"id": "q_matt/reach", "character": "q_matt", "source": "artists/q_matt/model.glb", "artist": true, "check": "pose", "pose": "reach", "max_tears": 0}
-{"id": "q_matt/squat", "character": "q_matt", "source": "artists/q_matt/model.glb", "artist": true, "check": "pose", "pose": "squat", "max_tears": 0}
-{"id": "q_matt/twist", "character": "q_matt", "source": "artists/q_matt/model.glb", "artist": true, "check": "pose", "pose": "twist", "max_tears": 0}
-{"id": "q_matt/weights", "character": "q_matt", "source": "artists/q_matt/model.glb", "artist": true, "check": "weights"}
-{"id": "q_matt/controls", "character": "q_matt", "source": "artists/q_matt/model.glb", "artist": true, "check": "controls"}
-{"id": "q_matt/export", "character": "q_matt", "source": "artists/q_matt/model.glb", "artist": true, "check": "export"}
-{"id": "q_matt/joints", "character": "q_matt", "source": "artists/q_matt/model.glb", "artist": true, "check": "joints", "max_mean": 0.03, "max_joint": 0.06}
-{"id": "q_matt/artist_weights", "character": "q_matt", "source": "artists/q_matt/model.glb", "artist": true, "check": "artist_weights", "min_match": 0.7, "max_bleed": 0.2}
+{"id": "kaykit_knight/rigs", "character": "kaykit_knight", "source": "artists/kaykit_knight/model.glb", "artist": true, "props": ["1H_Sword", "Round_Shield", "Knight_Helmet", "Knight_Cape"], "check": "rigs"}
+{"id": "kaykit_knight/arms_up", "character": "kaykit_knight", "source": "artists/kaykit_knight/model.glb", "artist": true, "props": ["1H_Sword", "Round_Shield", "Knight_Helmet", "Knight_Cape"], "check": "pose", "pose": "arms_up", "max_tears": 0}
+{"id": "kaykit_knight/reach", "character": "kaykit_knight", "source": "artists/kaykit_knight/model.glb", "artist": true, "props": ["1H_Sword", "Round_Shield", "Knight_Helmet", "Knight_Cape"], "check": "pose", "pose": "reach", "max_tears": 0}
+{"id": "kaykit_knight/squat", "character": "kaykit_knight", "source": "artists/kaykit_knight/model.glb", "artist": true, "props": ["1H_Sword", "Round_Shield", "Knight_Helmet", "Knight_Cape"], "check": "pose", "pose": "squat", "max_tears": 0}
+{"id": "kaykit_knight/twist", "character": "kaykit_knight", "source": "artists/kaykit_knight/model.glb", "artist": true, "props": ["1H_Sword", "Round_Shield", "Knight_Helmet", "Knight_Cape"], "check": "pose", "pose": "twist", "max_tears": 0}
+{"id": "kaykit_knight/weights", "character": "kaykit_knight", "source": "artists/kaykit_knight/model.glb", "artist": true, "props": ["1H_Sword", "Round_Shield", "Knight_Helmet", "Knight_Cape"], "check": "weights"}
+{"id": "kaykit_knight/controls", "character": "kaykit_knight", "source": "artists/kaykit_knight/model.glb", "artist": true, "props": ["1H_Sword", "Round_Shield", "Knight_Helmet", "Knight_Cape"], "check": "controls"}
+{"id": "kaykit_knight/export", "character": "kaykit_knight", "source": "artists/kaykit_knight/model.glb", "artist": true, "props": ["1H_Sword", "Round_Shield", "Knight_Helmet", "Knight_Cape"], "check": "export"}
+{"id": "kaykit_knight/joints", "character": "kaykit_knight", "source": "artists/kaykit_knight/model.glb", "artist": true, "props": ["1H_Sword", "Round_Shield", "Knight_Helmet", "Knight_Cape"], "check": "joints", "max_mean": 0.03, "max_joint": 0.06}
+{"id": "kaykit_knight/artist_weights", "character": "kaykit_knight", "source": "artists/kaykit_knight/model.glb", "artist": true, "props": ["1H_Sword", "Round_Shield", "Knight_Helmet", "Knight_Cape"], "check": "artist_weights", "min_match": 0.7, "max_bleed": 0.2}
+{"id": "q_matt/rigs", "character": "q_matt", "source": "artists/q_matt/model.glb", "artist": true, "props": ["Rifle"], "check": "rigs"}
+{"id": "q_matt/arms_up", "character": "q_matt", "source": "artists/q_matt/model.glb", "artist": true, "props": ["Rifle"], "check": "pose", "pose": "arms_up", "max_tears": 0}
+{"id": "q_matt/reach", "character": "q_matt", "source": "artists/q_matt/model.glb", "artist": true, "props": ["Rifle"], "check": "pose", "pose": "reach", "max_tears": 0}
+{"id": "q_matt/squat", "character": "q_matt", "source": "artists/q_matt/model.glb", "artist": true, "props": ["Rifle"], "check": "pose", "pose": "squat", "max_tears": 0}
+{"id": "q_matt/twist", "character": "q_matt", "source": "artists/q_matt/model.glb", "artist": true, "props": ["Rifle"], "check": "pose", "pose": "twist", "max_tears": 0}
+{"id": "q_matt/weights", "character": "q_matt", "source": "artists/q_matt/model.glb", "artist": true, "props": ["Rifle"], "check": "weights"}
+{"id": "q_matt/controls", "character": "q_matt", "source": "artists/q_matt/model.glb", "artist": true, "props": ["Rifle"], "check": "controls"}
+{"id": "q_matt/export", "character": "q_matt", "source": "artists/q_matt/model.glb", "artist": true, "props": ["Rifle"], "check": "export"}
+{"id": "q_matt/joints", "character": "q_matt", "source": "artists/q_matt/model.glb", "artist": true, "props": ["Rifle"], "check": "joints", "max_mean": 0.03, "max_joint": 0.06}
+{"id": "q_matt/artist_weights", "character": "q_matt", "source": "artists/q_matt/model.glb", "artist": true, "props": ["Rifle"], "check": "artist_weights", "min_match": 0.7, "max_bleed": 0.2}
 {"id": "kenney_male_c/rigs", "character": "kenney_male_c", "source": "artists/kenney_male_c/model.glb", "artist": true, "check": "rigs"}
 {"id": "kenney_male_c/arms_up", "character": "kenney_male_c", "source": "artists/kenney_male_c/model.glb", "artist": true, "check": "pose", "pose": "arms_up", "max_tears": 0}
 {"id": "kenney_male_c/reach", "character": "kenney_male_c", "source": "artists/kenney_male_c/model.glb", "artist": true, "check": "pose", "pose": "reach", "max_tears": 0}

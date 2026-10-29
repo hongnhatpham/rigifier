@@ -60,7 +60,8 @@ def measured(case):
             time.sleep(2)
             continue
         try:
-            args = {"source": os.path.join(DATA, case["source"]), "out": out, "artist": case.get("artist", False)}
+            args = {"source": os.path.join(DATA, case["source"]), "out": out, "artist": case.get("artist", False),
+                    **({"props": case["props"]} if "props" in case else {})}
             p = subprocess.run([BLENDER, "-b", "--factory-startup", "--disable-autoexec", "--python",
                                 os.path.join(HERE, "measure.py"), "--", json.dumps(args)],
                                capture_output=True, text=True, encoding="utf-8", errors="replace")

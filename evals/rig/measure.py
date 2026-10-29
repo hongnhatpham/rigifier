@@ -83,8 +83,9 @@ def artist_joints(arm):
     return out
 
 
-def load_artist(src):
-    """Import an artist's character, keep its joints and weights, strip its rig."""
+def load_artist(src, keep_props=None):
+    """Import an artist's character, keep its joints and weights, strip its rig. keep_props names
+    the props to keep, for kits that attach every weapon at once."""
     if src.lower().endswith(".blend"):
         bpy.ops.wm.open_mainfile(filepath=src, load_ui=False)
     else:
@@ -100,8 +101,37 @@ def load_artist(src):
     bpy.context.view_layer.update()
     # Props riding on bones (a sword, a shield) stay, as loose pieces a user would bring too.
     props = [o for o in bpy.data.objects if o.type == "MESH" and o not in skinned and o.parent == art
-             and o.visible_get()]
+             and o.visible_get() and (keep_props is None or o.name in keep_props)]
     keep = skinned + props
+    # Bake the rest pose into each skinned mesh: a glTF mesh can be bound in another pose than the
+    # rig's rest (a character resting in a T pose, bound crouching), and the rest pose is the shape
+    # a user sees, so it is what gets rigged and what the answer's joints fit.
+    dg = bpy.context.evaluated_depsgraph_get()
+    for o in skinned:
+        rest = np.empty(len(o.data.vertices) * 3)
+        ev = o.evaluated_get(dg)
+        me = ev.to_mesh()
+        if len(me.vertices) == len(o.data.vertices):
+            me.vertices.foreach_get("co", rest)
+            raw = np.empty(len(o.data.vertices) * 3)
+            o.data.vertices.foreach_get("co", raw)
+            moved = np.abs(rest - raw).max() if len(raw) else 0.0
+        else:
+            moved = 0.0  # other modifiers change the count: leave it (only seen on studio .blend rigs)
+        ev.to_mesh_clear()
+        if moved > 1e-4 and not o.data.shape_keys:
+            others = [md for md in o.modifiers if md.type != "ARMATURE" and md.show_viewport]
+            for md in others:
+                md.show_viewport = False
+            dg = bpy.context.evaluated_depsgraph_get()
+            ev = o.evaluated_get(dg)
+            me = ev.to_mesh()
+            me.vertices.foreach_get("co", rest)
+            ev.to_mesh_clear()
+            o.data.vertices.foreach_set("co", rest)
+            o.data.update()
+            for md in others:
+                md.show_viewport = True
     answer = artist_joints(art)
     bones, Wart = bl._artist_weights(skinned, art)
     aseg = [(np.array(art.matrix_world @ art.data.bones[n].head_local),
@@ -137,8 +167,10 @@ def stretch(rig, meshes, height):
                 hidden.append(md)
 
     def mesh_edges():
+        """Vertices (world), edges, each vertex's mesh, and for edges shared by two faces the two
+        faces' normals (to see the skin fold)."""
         dg = ctx.evaluated_depsgraph_get()
-        P, E, owner = [], [], []
+        P, E, owner, N1, N2 = [], [], [], [], []
         off = 0
         for i, m in enumerate(meshes):
             me = m.evaluated_get(dg).to_mesh()
@@ -147,24 +179,44 @@ def stretch(rig, meshes, height):
             co = co.reshape(-1, 3) @ np.array(m.matrix_world)[:3, :3].T + np.array(m.matrix_world)[:3, 3]
             e = np.empty(len(me.edges) * 2, np.int64)
             me.edges.foreach_get("vertices", e)
+            fn = np.empty(len(me.polygons) * 3)
+            me.polygons.foreach_get("normal", fn)
+            fn = fn.reshape(-1, 3)
+            le = np.empty(len(me.loops), np.int64)
+            me.loops.foreach_get("edge_index", le)
+            tot = np.empty(len(me.polygons), np.int64)
+            me.polygons.foreach_get("loop_total", tot)
+            lp = np.repeat(np.arange(len(me.polygons)), tot)
+            order = np.argsort(le, kind="stable")
+            le, lp = le[order], lp[order]
+            first = np.searchsorted(le, np.arange(len(me.edges)))
+            count = np.bincount(le, minlength=len(me.edges))
+            two = np.flatnonzero(count == 2)
+            N1.append(fn[lp[first[two]]])
+            N2.append(fn[lp[first[two] + 1]])
             P.append(co)
             E.append(e.reshape(-1, 2) + off)
             owner.append(np.full(len(co), i))
             off += len(co)
             m.evaluated_get(dg).to_mesh_clear()
-        return np.concatenate(P), np.concatenate(E), np.concatenate(owner)
+        return (np.concatenate(P), np.concatenate(E), np.concatenate(owner),
+                np.concatenate(N1) if N1 else np.zeros((0, 3)), np.concatenate(N2) if N2 else np.zeros((0, 3)))
+
+    def fold(n1, n2):
+        return np.degrees(np.arccos(np.clip((n1 * n2).sum(1), -1.0, 1.0)))
 
     ctx.scene.frame_set(keys[0])
     ctx.view_layer.update()
-    P0, E, owner = mesh_edges()
+    P0, E, owner, A1, A2 = mesh_edges()
     L0 = np.maximum(np.linalg.norm(P0[E[:, 0]] - P0[E[:, 1]], axis=1), 1e-9)
+    F0 = fold(A1, A2)
     res = {}
     for f, kind in zip(keys, poses):
         if kind == "rest":
             continue
         ctx.scene.frame_set(f)
         ctx.view_layer.update()
-        P, E2, _ = mesh_edges()
+        P, E2, _, B1, B2 = mesh_edges()
         if len(P) != len(P0):
             res[kind] = {"error": "vertex count changed while posing"}
             continue
@@ -173,6 +225,9 @@ def stretch(rig, meshes, height):
         torn = r > 3.0
         out = {"stretched_permille": round(float((r > 2.5).mean() * 1000), 2), "worst": round(float(r.max()), 1),
                "tears": int((torn & (L > 0.004 * height)).sum()), "big_tears": int((torn & (L > 0.01 * height)).sum())}
+        # Crumpled skin: edges whose fold sharpens by more than 40 degrees from rest.
+        grow = fold(B1, B2) - F0 if len(F0) == len(B1) else np.zeros(0)
+        out["folds_permille"] = round(float((grow > 40).mean() * 1000), 2) if len(grow) else 0.0
         if out["tears"]:
             i = int(np.argmax(np.where(torn, L, 0)))
             a, b = E[i]
@@ -267,7 +322,7 @@ def main():
     artist = None
     try:
         if a.get("artist"):
-            meshes, answer, artist = load_artist(a["source"])
+            meshes, answer, artist = load_artist(a["source"], a.get("props"))
         else:
             bpy.ops.wm.open_mainfile(filepath=a["source"], load_ui=False)
             meshes = [o for o in bpy.data.objects if o.type == "MESH"]
@@ -279,7 +334,8 @@ def main():
                 res["joints"] = {"error": f"{type(e).__name__}: {e}"}
         # One click: nothing selected, so Rig Character takes every visible mesh.
         for o in bpy.context.view_layer.objects:
-            o.select_set(False)
+            if o is not None:  # removed objects leave empty entries here
+                o.select_set(False)
         bpy.context.view_layer.objects.active = None
         import rigifier
         rigifier.register()  # the real Rig Character button, as a user presses it
