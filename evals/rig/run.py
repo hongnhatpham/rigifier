@@ -151,7 +151,10 @@ def judge(case, m):
         return not bad, "; ".join(bad) or "all within 0.1 mm"
     if check == "export":
         e = m.get("export") or {}
-        bad = [k for k in ("UNITY", "UNREAL", "GODOT") if k not in e or e[k]["missing_bones"] or not e[k]["clips"]
+        def missing(k):  # Unity and Godot files fold forearm twist into the forearm on purpose (ROADMAP 0.4)
+            return [b for b in e[k]["missing_bones"] if not (k in ("UNITY", "GODOT") and "Twist" in b)]
+
+        bad = [k for k in ("UNITY", "UNREAL", "GODOT") if k not in e or missing(k) or not e[k]["clips"]
                or not e[k]["anim"] or e[k]["pose_error_mm"] is None or e[k]["pose_error_mm"] > 0.1 * H]
         return not bad, ("failed: " + ", ".join(bad) + "; " if bad else "") + json.dumps(e)
     if check == "joints":
