@@ -800,7 +800,135 @@ def workflow_check(a):
     json.dump(out, open(os.path.join(a["out"], "workflow.json"), "w"), indent=1)
 
 
-COMMANDS = {"workflow": workflow_check, "fixtures": fixtures, "rig": rig, "export": do_export, "variants": variants, "parts": parts_check}
+def _artist_weights(meshes, arm):
+    """Per mesh: vertices x artist bones weight matrix, plus the artist bone list."""
+    bones = [b.name for b in arm.data.bones if b.use_deform] or [b.name for b in arm.data.bones]
+    col = {n: j for j, n in enumerate(bones)}
+    out = {}
+    for m in meshes:
+        W = np.zeros((len(m.data.vertices), len(bones)))
+        gi = {g.index: col.get(g.name) for g in m.vertex_groups}
+        for v in m.data.vertices:
+            for g in v.groups:
+                j = gi.get(g.group)
+                if j is not None:
+                    W[v.index, j] = g.weight
+        s = W.sum(1, keepdims=True)
+        out[m.name] = np.divide(W, s, out=np.zeros_like(W), where=s > 0)
+    return bones, out
+
+
+def _hops(arm, bones):
+    """Bone-to-bone distance in the artist hierarchy (number of parent/child steps)."""
+    idx = {n: i for i, n in enumerate(bones)}
+    n = len(bones)
+    adj = [[] for _ in range(n)]
+    for b in arm.data.bones:
+        if b.name in idx and b.parent is not None:
+            p = b.parent
+            while p is not None and p.name not in idx:
+                p = p.parent
+            if p is not None:
+                adj[idx[b.name]].append(idx[p.name])
+                adj[idx[p.name]].append(idx[b.name])
+    H = np.full((n, n), 99, int)
+    for s0 in range(n):
+        H[s0, s0] = 0
+        frontier = [s0]
+        while frontier:
+            nxt = []
+            for u in frontier:
+                for v in adj[u]:
+                    if H[s0, v] == 99:
+                        H[s0, v] = H[s0, u] + 1
+                        nxt.append(v)
+            frontier = nxt
+    return H
+
+
+def yardstick(a):
+    """Score Rigifier's weights against an artist's: import a rigged character, keep its weights as
+    the answer, strip its rig, rig it with each method, compare per vertex."""
+    from rigifier import skin as rskin
+    results = {}
+    for method in a["methods"]:
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        bpy.ops.import_scene.fbx(filepath=a["fbx"]) if a["fbx"].lower().endswith(".fbx") else             bpy.ops.import_scene.gltf(filepath=a["fbx"])
+        arms = [o for o in bpy.data.objects if o.type == "ARMATURE"]
+        meshes = [o for o in bpy.data.objects if o.type == "MESH" and any(md.type == "ARMATURE" for md in o.modifiers)]
+        if not arms or not meshes:
+            log("no rigged mesh in", a["fbx"])
+            return
+        art = arms[0]
+        if art.animation_data:
+            art.animation_data.action = None
+        for pbn in art.pose.bones:
+            pbn.matrix_basis.identity()
+        bpy.context.view_layer.update()
+        bones, Wart = _artist_weights(meshes, art)
+        mw = art.matrix_world
+        aseg = [(np.array(mw @ art.data.bones[n].head_local), np.array(mw @ art.data.bones[n].tail_local)) for n in bones]
+        H = _hops(art, bones)
+        # Strip the artist rig: meshes keep their rest shape and lose the answer.
+        for m in meshes:
+            mwm = m.matrix_world.copy()
+            m.parent = None
+            m.matrix_world = mwm
+            for md in list(m.modifiers):
+                if md.type == "ARMATURE":
+                    m.modifiers.remove(md)
+            m.vertex_groups.clear()
+        for o in list(bpy.data.objects):
+            if o.type not in ("MESH",):
+                bpy.data.objects.remove(o, do_unlink=True)
+        for o in bpy.context.selected_objects:
+            o.select_set(False)
+        for m in meshes:
+            m.select_set(True)
+        bpy.context.view_layer.objects.active = meshes[0]
+        rskin.METHOD = method
+        t0 = time.time()
+        r, _ = pipeline.rig_character(bpy.context, meshes)
+        secs = time.time() - t0
+        # Each of our bones stands for the artist bone nearest its middle.
+        ours = [b.name for b in r.data.bones if b.use_deform and b.get("rf_role") != "root"]
+        rmw = r.matrix_world
+        def seg_dist(p, h, t):
+            d = t - h
+            return np.linalg.norm(p - (h + np.clip((p - h) @ d / max(d @ d, 1e-12), 0, 1) * d))
+
+        to_art = {}
+        for n in ours:
+            b = r.data.bones[n]
+            mid = np.array(rmw @ ((b.head_local + b.tail_local) / 2))
+            to_art[n] = int(np.argmin([seg_dist(mid, h, t) for h, t in aseg]))
+        err, match, bleed, nv = 0.0, 0, 0, 0
+        for m in meshes:
+            W = np.zeros((len(m.data.vertices), len(bones)))
+            gi = {g.index: g.name for g in m.vertex_groups}
+            for v in m.data.vertices:
+                for g in v.groups:
+                    nm = gi[g.group]
+                    if nm in to_art:
+                        W[v.index, to_art[nm]] += g.weight
+            s = W.sum(1, keepdims=True)
+            W = np.divide(W, s, out=np.zeros_like(W), where=s > 0)
+            A = Wart[m.name]
+            ok = A.sum(1) > 0
+            err += 0.5 * np.abs(W[ok] - A[ok]).sum()
+            match += int((W[ok].argmax(1) == A[ok].argmax(1)).sum())
+            dom = A[ok].argmax(1)
+            far = H[dom] >= 2
+            bleed += int(((W[ok] >= 0.05) & far).any(1).sum())
+            nv += int(ok.sum())
+        results[method] = {"seconds": round(secs, 1), "dominant_match": round(match / max(nv, 1), 3),
+                           "weight_error": round(err / max(nv, 1), 3), "bleed": round(bleed / max(nv, 1), 4),
+                           "vertices": nv, "artist_bones": len(bones), "our_bones": len(ours)}
+        log("yardstick", os.path.basename(a["fbx"]), method, json.dumps(results[method]))
+    return results
+
+
+COMMANDS = {"yardstick": yardstick, "workflow": workflow_check, "fixtures": fixtures, "rig": rig, "export": do_export, "variants": variants, "parts": parts_check}
 
 if __name__ == "__main__":
     argv = sys.argv[sys.argv.index("--") + 1:]
