@@ -6,7 +6,7 @@ and small scales. This wraps it:
 1. weld every object into one solve mesh, so texture seams stop splitting the surface;
 2. split it into pieces and test which ones have bones inside: those are the body;
 3. solve the body with bone heat at a safe size, and re-solve any piece that fails on a watertight
-   voxel copy;
+   voxel copy; clothes modelled around it (trousers, shoes) take the weights of the skin under them;
 4. give every other piece (eyes, clothes, props) the weights of the body surface nearest to it,
    and make small ones follow a single bone so they stay rigid;
 5. keep at most `max_influences` weights a vertex (4 for game engines), and never leave a vertex
@@ -29,6 +29,7 @@ METHOD = "heat"  # "heat": Blender's bone heat; "voxel": distance through the bo
 SMOOTH = 4  # weight smoothing passes over a body of typical density (edges ~0.8% of its height)
 EDGE = 0.0077  # that typical edge length, as a share of height
 LIGHT = 30000  # bodies with more points are solved on a decimated copy this size
+JUMP = 0.5  # weight change across one edge of a loose piece past which it is eased
 
 
 class SkinReport:
@@ -106,8 +107,19 @@ def _remove(ob):
         bpy.data.meshes.remove(me)
 
 
-def weld(V, T, tol, group=None):
-    """Merge vertices closer than about tol (within the same `group`, if given).
+def borders(n, T):
+    """Mask of the n vertices on an open border: an edge only one triangle uses."""
+    e = np.sort(np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1)
+    u, cnt = np.unique(e[:, 0] * n + e[:, 1], return_counts=True)
+    m = np.zeros(n, bool)
+    m[u[cnt == 1] // n] = True
+    m[u[cnt == 1] % n] = True
+    return m
+
+
+def weld(V, T, tol, group=None, only=None):
+    """Merge vertices closer than about tol (within the same `group`, if given; only those in the
+    mask `only`, if given).
 
     Returns welded V, T, the old->new index map and a mask of triangles that stay valid. Rounded,
     not floored: a mirrored mesh's halves meet at x = 0, which flooring makes a cell border, so
@@ -115,6 +127,8 @@ def weld(V, T, tol, group=None):
     key = np.round(V / tol).astype(np.int64)
     if group is not None:
         key = np.concatenate([np.asarray(group, np.int64)[:, None], key], 1)
+    if only is not None:  # the rest keep a key of their own
+        key = np.concatenate([np.where(only, -1, np.arange(len(V)))[:, None], key], 1)
     _, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
     inv = inv.ravel()
     Vw = V[first]
@@ -238,6 +252,9 @@ def heat(context, rig, V, T, names, height):
         for b in rig.data.bones:
             b.use_deform = keep_deform[b.name]
         _remove(ob)
+        # Meshes already parented to the rig (a re-skin) would keep the scaled-up world matrix until
+        # the next update, and weights carried over to their own points would land far off.
+        context.view_layer.update()
     return W
 
 
@@ -428,6 +445,107 @@ def _inside(bvh, tri_piece, p, dirs):
     return {pc for pc, n in votes.items() if n * 2 > len(dirs)}
 
 
+COVERED = 0.75  # share of a piece's points lying over another piece for it to count as clothes
+PARALLEL = 0.9  # how closely its surface must run along the one under it (median cosine of normals)
+LAYER_SAMPLE = 1500  # points of each piece tested for that
+
+
+def _under(V, idx, own, tri_piece, covers, segs, bvh, height):
+    """For points idx of piece `own`: the triangle and spot of a piece in `covers` that the straight
+    line to the nearest bone crosses first (-1 where it crosses none)."""
+    P = V[idx]
+    best = np.full(len(P), np.inf)
+    near = np.zeros_like(P)
+    for h, t in segs:
+        d = t - h
+        f = np.clip(((P - h) @ d) / max(d @ d, 1e-12), 0, 1)
+        c = h + f[:, None] * d
+        dist = np.linalg.norm(P - c, axis=1)
+        m = dist < best
+        best[m], near[m] = dist[m], c[m]
+    eps = 1e-5 * height
+    face = np.full(len(P), -1)
+    spot = np.zeros_like(P)
+    for i, (p, c, L) in enumerate(zip(P, near, best)):
+        if L <= 2 * eps:
+            continue
+        d = Vector((c - p) / L)
+        o, left = Vector(p) + d * eps, L - eps
+        for _ in range(32):
+            loc, _, f, dist = bvh.ray_cast(o, d, left)
+            if loc is None:
+                break
+            if tri_piece[f] != own and tri_piece[f] in covers:
+                face[i], spot[i] = f, loc
+                break
+            o, left = loc + d * eps, left - dist - eps
+            if left <= 0:
+                break
+    return face, spot
+
+
+def _layers(V, T, piece, tri_piece, held, segs, bvh, height):
+    """Clothes modelled as their own piece around the body: trousers over the legs, shoes over the
+    feet, a coat over the torso. They hold bones too, but bone heat feeds a point only from a bone
+    it can see, and the skin under a layer hides every bone: the layer's weights spread in from its
+    open ends (the pelvis at the waistband, the shin at the hem) and its middle lagged the thigh.
+
+    A layer: from most of its points the straight line to the nearest bone crosses another piece
+    with bones in it (not a lone eyeball: an eyelid must not ride it), and its surface runs along
+    that one's (overlapping blockout primitives cross at an angle). Returns {piece: (points, faces,
+    spots)}: where each point's line crosses the body (face -1 where it crosses none)."""
+    holders = set(held)
+    if len(holders) < 2:
+        return {}
+    sizes = {pc: int((piece == pc).sum()) for pc in holders}
+    biggest = max(sizes, key=sizes.get)  # something has to be the body
+    covers = {pc for pc, js in held.items() if len(js) >= 2}
+    rng = np.random.default_rng(0)
+    N = None
+    out = {}
+    for pc in sorted(holders - {biggest}):
+        idx = np.flatnonzero(piece == pc)
+        test = rng.choice(idx, LAYER_SAMPLE, replace=False) if len(idx) > LAYER_SAMPLE else idx
+        face, spot = _under(V, test, pc, tri_piece, covers, segs, bvh, height)
+        ok = face >= 0
+        if ok.mean() < COVERED:
+            continue
+        if N is None:
+            N = normals(V, T)
+        A = V[T[face[ok]]]
+        fn = np.cross(A[:, 1] - A[:, 0], A[:, 2] - A[:, 0])
+        fn /= np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-12)
+        if np.median(np.einsum("ij,ij->i", N[test[ok]], fn)) < PARALLEL:
+            continue
+        if len(test) < len(idx):
+            face, spot = _under(V, idx, pc, tri_piece, covers, segs, bvh, height)
+        out[pc] = (idx, face, spot)
+    return out
+
+
+def _follow(W, V, T, layers, Vb, Tb, Wb):
+    """Give clothes (from _layers) the weights of the body under them: where the line to the bone
+    crosses the body, of the spot it crosses (inner layers first: a coat over a shirt over the
+    skin); elsewhere (a crotch seam, a hem past the skin) of the nearest body surface; blended
+    where the two meet."""
+    pts = np.concatenate([v[0] for v in layers.values()])
+    face = np.concatenate([v[1] for v in layers.values()])
+    spot = np.concatenate([v[2] for v in layers.values()])
+    hit = face >= 0
+    if (~hit).any():
+        W[pts[~hit]] = transfer(Vb, Tb, Wb, V[pts[~hit]])
+    if hit.any():
+        p, tri = pts[hit], T[face[hit]]
+        bc = _barycentric(spot[hit], V[tri[:, 0]], V[tri[:, 1]], V[tri[:, 2]])
+        for _ in range(4):  # each pass reaches one layer further in
+            W[p] = bc[:, :1] * W[tri[:, 0]] + bc[:, 1:2] * W[tri[:, 1]] + bc[:, 2:] * W[tri[:, 2]]
+        a = np.zeros(len(W), bool)
+        b = np.zeros(len(W), bool)
+        a[p] = True
+        b[pts[~hit]] = True
+        _relax(W, T, _rings(T, a, 2) & _rings(T, b, 2), 4)
+
+
 # --- main --------------------------------------------------------------------------------------
 
 
@@ -480,7 +598,9 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     tri_obj = np.concatenate([np.full(len(T), i) for i, T in enumerate(Ts)])
     # Across objects too: game characters often come split into head, torso and legs that share
     # their border points, and solved apart those borders get different weights and open up.
-    Vw, Tw, inv, ok = weld(Vall, Tall, 1e-4 * height)
+    # Only points on open borders (seams): a dense head's points can sit closer than the tolerance
+    # inside the surface, and fusing them (15000 on a 680000-point body) broke bone heat.
+    Vw, Tw, inv, ok = weld(Vall, Tall, 1e-4 * height, only=borders(len(Vall), Tall))
     Tw, tri_obj = Tw[ok], tri_obj[ok]
     rep.add(f"welded {len(Vall)} -> {len(Vw)} points")
 
@@ -496,7 +616,8 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
             for pc in _inside(bvh, tri_piece, h + f * (t - h), dirs):
                 held.setdefault(pc, set()).add(j)
     holders = set(held)
-    body = np.isin(piece, list(holders)) if holders else np.ones(len(Vw), bool)
+    layers = _layers(Vw, Tw, piece, tri_piece, held, _bone_segments(rig, names), bvh, height)
+    body = np.isin(piece, list(holders - set(layers))) if holders else np.ones(len(Vw), bool)
     rep.add(f"{len(pieces)} pieces, {len(holders) or len(pieces)} hold bones")
 
     # 3. Bone heat on the body; voxel copy for pieces it cannot solve.
@@ -528,6 +649,9 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         else:
             rep.add(f"{len(Vb)} body points: solved on a lighter copy of {len(Vd)}")
             Wb = blend(Vd, Td, Wd, Vb, Tb_local)
+            # The blend sharpens the shoulder's blend again in the armpit's creases (it leaves out
+            # neighbours facing away): smooth it over about one edge of the lighter copy.
+            _shoulders(Wb, Vb, Tb_local, names, height, int(round(len(Vb) / len(Vd))), 2)
     else:
         Wb = smooth(heat(context, rig, Vb, Tb_local, names, height), Tb_local, passes(Vb, Tb_local, height))
         _shoulders(Wb, Vb, Tb_local, names, height)
@@ -551,6 +675,17 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
             rep.add("bone heat failed on the voxel copy too; using distance to bones")
         Wb[need] = transfer(Vp, Tp, Wp, Vb[need])
     W[bi] = Wb
+    # Eye bones only turn the eyeballs (rigid pieces of their own, below): bone heat gave them the
+    # lids and cheeks too, which an eye turn dragged along. That share goes to the bone they ride.
+    for j, n in enumerate(names):
+        b = rig.data.bones[n]
+        if str(b.get(ROLE, "")).startswith("eye.") and b.parent is not None and b.parent.name in names:
+            W[:, names.index(b.parent.name)] += W[:, j]
+            W[:, j] = 0.0
+
+    if layers:
+        _follow(W, Vw, Tw, layers, Vb, Tb_local, W[bi])
+        rep.add(f"{len(layers)} piece(s) of clothes follow the body under them")
     # A small piece around a single bone (an eyeball) moves rigidly with it.
     for pc, js in held.items():
         m = np.flatnonzero(piece == pc)
@@ -558,11 +693,16 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
             W[m] = 0.0
             W[m, next(iter(js))] = 1.0
 
-    # 4. Everything else takes the weights of the nearest body surface.
-    others = np.flatnonzero(~body)
+    # 4. Everything else takes the weights of the nearest body surface (clothes included).
+    worn = body | np.isin(piece, list(layers))
+    others = np.flatnonzero(~worn)
     rigid = 0
     if len(others):
-        W[others] = transfer(Vb, Tb_local, W[bi], Vw[others])
+        wi = np.flatnonzero(worn)
+        local = np.full(len(Vw), -1)
+        local[wi] = np.arange(len(wi))
+        W[others] = transfer(Vw[wi], local[Tw[worn[Tw[:, 0]]]], W[wi], Vw[others])
+        bending = np.zeros(len(Vw), bool)
         for pc in np.unique(piece[others]):
             m = others[piece[others] == pc]
             ext = Vw[m].max(0) - Vw[m].min(0)
@@ -571,6 +711,18 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
                 W[m] = 0.0
                 W[m, j] = 1.0
                 rigid += 1
+            else:
+                bending[m] = True
+        # The nearest body spot can jump between neighbouring points of a piece (a fold, a rolled
+        # hem, a strap across a joint), and a limb turned far tore them apart: ease the jumps along
+        # the piece's own surface.
+        Tl = Tw[bending[Tw[:, 0]]]
+        e = _edges(Tl)
+        e = e[np.abs(W[e[:, 0]] - W[e[:, 1]]).sum(1) > JUMP]
+        if len(e):
+            jumps = np.zeros(len(Vw), bool)
+            jumps[e.ravel()] = True
+            _relax(W, Tl, jumps, passes(Vw, Tl, height), 0.25)
         rep.add(f"{len(np.unique(piece[others]))} loose piece(s) follow the body, {rigid} of them rigidly")
 
     # Props: an object made only of loose pieces with no mirror twin (a gun, a knife, a bat) moves
@@ -839,24 +991,35 @@ def _limb_roots(W, P, rig, names):
             W[m] = rows
 
 
-def _relax(W, T, mask, passes, factor=0.5):
-    """Average the rows in `mask` with their neighbours' `passes` times (the others stay put)."""
-    e = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+def _edges(T):
+    """Each triangle's edges, once per triangle and one way."""
+    return np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+
+
+def _relax(W, T, mask, passes, factor=0.5, e=None):
+    """Average the rows in `mask` with their neighbours' `passes` times (the others stay put).
+    e: _edges(T), when the caller has them. Works on the rows and bones involved only, which keeps
+    it quick on a body of a million points."""
+    e = _edges(T) if e is None else e
     e = np.concatenate([e, e[:, ::-1]])
     e = e[mask[e[:, 0]]]
     if not len(e) or passes <= 0:
         return
     e = e[np.argsort(e[:, 0], kind="stable")]
     u, starts, cnt = np.unique(e[:, 0], return_index=True, return_counts=True)
-    cols = np.flatnonzero(W[np.unique(e)].any(0))
+    rows = np.unique(e)
+    cols = np.flatnonzero(W[rows].any(0))
+    S = W[np.ix_(rows, cols)]
+    a, b = np.searchsorted(rows, u), np.searchsorted(rows, e[:, 1])
     for _ in range(passes):
-        avg = np.add.reduceat(W[e[:, 1]][:, cols], starts) / cnt[:, None]
-        W[np.ix_(u, cols)] = (1 - factor) * W[np.ix_(u, cols)] + factor * avg
+        avg = np.add.reduceat(S[b], starts) / cnt[:, None]
+        S[a] = (1 - factor) * S[a] + factor * avg
+    W[np.ix_(rows, cols)] = S
 
 
-def _rings(T, mask, n):
-    """mask grown by n rings of the mesh's edges."""
-    e = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+def _rings(T, mask, n, e=None):
+    """mask grown by n rings of the mesh's edges (e: _edges(T), when the caller has them)."""
+    e = _edges(T) if e is None else e
     m = mask.copy()
     for _ in range(n):
         g = m.copy()
@@ -869,24 +1032,26 @@ def _rings(T, mask, n):
 SHOULDER = 40  # extra smoothing passes over a shoulder's blend, at typical density (3 rings wider)
 
 
-def _shoulders(W, V, T, names, height):
+def _shoulders(W, V, T, names, height, passes=None, rings=None):
     """Widen the blend where each upper arm meets the torso, on meshes no coarser than typical.
 
     Raised overhead from an A pose an arm turns about 115 degrees, and bone heat's blend in the
     armpit is narrow: its back fold tore. The smoothing reaches the same share of the body at any
-    density. (Coarse meshes need the opposite: see _limb_roots.)"""
+    density, unless passes and rings are given. (Coarse meshes need the opposite: see _limb_roots.)"""
     k = EDGE * height / max(float(np.linalg.norm(V[T[:, 0]] - V[T[:, 1]], axis=1).mean()), 1e-12)
     if k < 1 / 1.5:
         return
-    passes, rings = min(int(round(SHOULDER * k * k)), 200), int(round(3 * k))
+    if passes is None:
+        passes, rings = min(int(round(SHOULDER * k * k)), 200), int(round(3 * k))
     col = {n: j for j, n in enumerate(names)}
     torso = np.array([n.partition(".")[0].split("_0")[0] not in LEG_BONES + ARM_BONES for n in names])
+    e = _edges(T)
     for s in ("L", "R"):
         j = col.get(f"upperarm.{s}")
         if j is None:
             continue
         zone = (W[:, j] > 0.02) & (W[:, torso].sum(1) > 0.02)
-        _relax(W, T, _rings(T, zone, rings), passes)
+        _relax(W, T, _rings(T, zone, rings, e), passes, e=e)
 
 
 CROTCH_PASSES = 10  # smoothing passes over the crotch's blend between the thighs, at typical density
