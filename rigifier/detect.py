@@ -457,9 +457,16 @@ def detect(V, T, fingers=True):
     # Spine, from the hips to the base of the neck.
     hip_z = 0.5 * (J["hip.L"][2] + J["hip.R"][2])
     spine = {"hips": 0.0, "spine1": 0.22, "spine2": 0.45, "spine3": 0.7, "neck": 1.0}
+    lean = math.tan(math.radians(25))
     for name, f in spine.items():
         z = hip_z + f * (neck_base_z - hip_z)
-        J[name] = np.array([cx, torso_y(z, 0.6 if name != "neck" else 0.55), z])
+        y = torso_y(z, 0.6 if name != "neck" else 0.55)
+        if name == "spine1":
+            # The pelvis stands nearly upright (the hips control moves along it): a backpack that
+            # deepens the torso above the hips must not tip it over.
+            h = J["hips"]
+            y = float(np.clip(y, h[1] - lean * (z - h[2]), h[1] + lean * (z - h[2])))
+        J[name] = np.array([cx, y, z])
     neck_r = b.run_at(neck_k, c)
     neck_hw = 0.4 * (neck_r[1] - neck_r[0] + 1) * vs if neck_r else 0.03 * H
     sp = b.yspan(cx - neck_hw, cx + neck_hw, neck_z - vs, neck_z + vs)

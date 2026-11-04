@@ -109,8 +109,10 @@ def _remove(ob):
 def weld(V, T, tol, group=None):
     """Merge vertices closer than about tol (within the same `group`, if given).
 
-    Returns welded V, T, the old->new index map and a mask of triangles that stay valid."""
-    key = np.floor(V / tol).astype(np.int64)
+    Returns welded V, T, the old->new index map and a mask of triangles that stay valid. Rounded,
+    not floored: a mirrored mesh's halves meet at x = 0, which flooring makes a cell border, so
+    the seam's twin points (+0 and -0) would never merge and the seam would open."""
+    key = np.round(V / tol).astype(np.int64)
     if group is not None:
         key = np.concatenate([np.asarray(group, np.int64)[:, None], key], 1)
     _, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
@@ -459,6 +461,10 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         V, T = _evaluated(ob, dg)
         if len(V) == 0 or len(T) == 0:
             continue
+        if ob.matrix_world.determinant() < 0:
+            # A mirrored copy (scale -1) turns its faces inside out in world space; bone heat goes by
+            # which way faces look, and weighted the inside-out piece to the bones at its ends.
+            T = T[:, ::-1]
         parts.append((ob, offset, len(V)))
         Vs.append(V)
         Ts.append(T + offset)
@@ -593,6 +599,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
                 "re-rig to keep arms and body apart")
     else:
         _keep_apart(W, Vw, Tw, rig, names, height, rep)
+    _limb_roots(W, Vw, rig, names)
     _twist_ramp(W, Vw, rig, names)
 
     # 5. Clean, and give any vertex left without weights its nearest bone.
@@ -779,6 +786,37 @@ def _fill(W, T, holes, passes=4):
     for _ in range(max(passes, min(4 * rings, 200))):
         avg = np.add.reduceat(W[e[:, 1]][:, cols], starts) / cnt[:, None]
         W[np.ix_(u, cols)] = 0.5 * W[np.ix_(u, cols)] + 0.5 * avg
+
+
+LIMB_FADE = 0.35  # share of an upper arm past which its skin no longer follows the torso
+
+
+def _limb_roots(W, P, rig, names):
+    """Skin that mostly follows an upper arm lets go of the torso's bones (clavicle, spine) by
+    LIMB_FADE of the way down the arm. Bone heat and smoothing carry the shoulder's blend down a
+    coarse arm's few rings, and raised, that skin lags its bone. (The same for thighs cost the hips
+    their give in sit and kick: their skin keeps the pelvis's share.)"""
+    col = {n: j for j, n in enumerate(names)}
+    mw = rig.matrix_world
+    for root, chain in (("upperarm", ARM_BONES),):
+        for s in ("L", "R"):
+            j = col.get(f"{root}.{s}")
+            if j is None:
+                continue
+            torso = np.array([n.partition(".")[0].split("_0")[0] not in chain for n in names])
+            b = rig.data.bones[f"{root}.{s}"]
+            h, t = np.array(mw @ b.head_local), np.array(mw @ b.tail_local)
+            d = t - h
+            u = ((P - h) @ d) / max(d @ d, 1e-12)
+            m = (W.argmax(1) == j) & (u > 0)
+            if not m.any():
+                continue
+            keep = np.clip(1.0 - u[m] / LIMB_FADE, 0.0, 1.0)[:, None]
+            rows = W[m]
+            moved = (rows[:, torso] * (1.0 - keep)).sum(1)
+            rows[:, torso] *= keep
+            rows[:, j] += moved
+            W[m] = rows
 
 
 def _twist_ramp(W, P, rig, names):
