@@ -169,7 +169,7 @@ new = json.loads(json.dumps(new, default=float))  # plain numbers, as result.jso
 name = os.path.basename(src).rsplit("-", 1)[0]
 tally = []
 for c in (json.loads(l) for l in open(os.path.join(repo, "evals", "rig", "cases.jsonl"), encoding="utf-8") if l.strip()):
-    if c["character"] != name or c["check"] not in ("pose", "weights"):
+    if c["character"] != name or c["check"] not in ("pose", "weights", "crumple"):
         continue
     ok, detail = run.judge(c, new)
     was = run.judge(c, old)[0]

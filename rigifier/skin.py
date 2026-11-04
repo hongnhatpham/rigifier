@@ -5,8 +5,10 @@ and small scales. This wraps it:
 
 1. weld every object into one solve mesh, so texture seams stop splitting the surface;
 2. split it into pieces and test which ones have bones inside: those are the body;
-3. solve the body with bone heat at a safe size, and re-solve any piece that fails on a watertight
-   voxel copy; clothes modelled around it (trousers, shoes) take the weights of the skin under them;
+3. solve the body with bone heat at a safe size (in an A pose when arms hang or legs press
+   together), fit its blends to practice poses (fit.py), and re-solve any piece that fails on a
+   watertight voxel copy; clothes modelled around it (trousers, shoes) take the weights of the skin
+   under them;
 4. give every other piece (eyes, clothes, props) the weights of the body surface nearest to it,
    and make small ones follow a single bone so they stay rigid;
 5. keep at most `max_influences` weights a vertex (4 for game engines), and never leave a vertex
@@ -22,6 +24,7 @@ import numpy as np
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
+from . import fit
 from .skeleton import ROLE
 
 HIDE_WHILE_SOLVING = {"SUBSURF", "MULTIRES", "ARMATURE"}
@@ -616,6 +619,10 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
             for pc in _inside(bvh, tri_piece, h + f * (t - h), dirs):
                 held.setdefault(pc, set()).add(j)
     holders = set(held)
+    fresh = _regions_fresh(rig, [pt[0] for pt in parts])
+    # Arm, body and leg labels from detection's marks, worked out once: the A-pose solve and
+    # keeping touching limbs apart both use them.
+    systems = region_labels(Vw, Tw, rig, height) if fresh else []
     layers = _layers(Vw, Tw, piece, tri_piece, held, _bone_segments(rig, names), bvh, height)
     body = np.isin(piece, list(holders - set(layers))) if holders else np.ones(len(Vw), bool)
     rep.add(f"{len(pieces)} pieces, {len(holders) or len(pieces)} hold bones")
@@ -628,6 +635,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     Tb = Tw[body[Tw[:, 0]]]
     Vb = Vw[bi]
     Tb_local = remap[Tb]
+    body_systems = [(lab[bi], code, fade[bi]) for lab, code, fade in systems]
     if METHOD == "voxel":
         from . import voxel_skin
         mw = rig.matrix_world
@@ -641,20 +649,32 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         rep.add("weights from distance through the body")
     elif len(Vb) > LIGHT:
         Vd, Td = decimated(context, Vb, Tb_local, LIGHT / len(Vb))
-        Wd = smooth(heat(context, rig, Vd, Td, names, height), Td, passes(Vd, Td, height))
+        Wd = smooth(_body_heat(context, rig, Vd, Td, names, height, rep, Vb, body_systems), Td,
+                    passes(Vd, Td, height))
         _shoulders(Wd, Vd, Td, names, height)
         if (Wd.sum(1) > 0).mean() < 0.97:
             rep.add(f"{len(Vb)} body points: bone heat failed on a lighter copy, using a voxel copy")
             Wb = None
         else:
             rep.add(f"{len(Vb)} body points: solved on a lighter copy of {len(Vd)}")
+            Wd = _fitted(Wd, Vd, Td, rig, names, height, rep)
             Wb = blend(Vd, Td, Wd, Vb, Tb_local)
-            # The blend sharpens the shoulder's blend again in the armpit's creases (it leaves out
-            # neighbours facing away): smooth it over about one edge of the lighter copy.
-            _shoulders(Wb, Vb, Tb_local, names, height, int(round(len(Vb) / len(Vd))), 2)
+            # The blend sharpens blends again in creases (it leaves out neighbours facing away):
+            # smooth the shoulders and every step over about one edge of the lighter copy.
+            # (Smoothing every blend zone instead let thighs collapse more in squat and sit.)
+            ratio = int(round(len(Vb) / len(Vd)))
+            _shoulders(Wb, Vb, Tb_local, names, height, ratio, 2)
+            Ed = _edges(Td)
+            evened = _steps(Wb, Vb, Tb_local, float(np.linalg.norm(Vd[Ed[:, 0]] - Vd[Ed[:, 1]], axis=1).mean()),
+                            max(1, ratio // 4))  # a step is narrow: a quarter of the passes did as well
+            if evened:
+                rep.add(f"{evened} points where the blend back left a step were evened out")
     else:
-        Wb = smooth(heat(context, rig, Vb, Tb_local, names, height), Tb_local, passes(Vb, Tb_local, height))
+        Wb = smooth(_body_heat(context, rig, Vb, Tb_local, names, height, rep, Vb, body_systems),
+                    Tb_local, passes(Vb, Tb_local, height))
         _shoulders(Wb, Vb, Tb_local, names, height)
+        if (Wb.sum(1) > 0).mean() >= 0.97:
+            Wb = _fitted(Wb, Vb, Tb_local, rig, names, height, rep)
     bad_pieces = []
     if Wb is not None:
         got = Wb.sum(1) > 0
@@ -754,14 +774,11 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         if props:
             rep.add(f"{props} prop(s) move rigidly with the bone that carries them")
 
-    regions = rig.get("rf_regions")
-    if regions and (rig.get("rf_regions_key") != mesh_key([pt[0] for pt in parts])
-                    or (any(k.startswith("arm.") for k in regions.keys())
-                        and not any(k.startswith("body") for k in regions.keys()))):
+    if rig.get("rf_regions") and not fresh:
         rep.add("the meshes changed since rigging (or it was rigged by an older Rigifier); "
                 "re-rig to keep arms and body apart")
     else:
-        _keep_apart(W, Vw, Tw, rig, names, height, rep)
+        _keep_apart(W, Vw, Tw, rig, names, height, rep, systems)
     # Only coarse meshes: a dense body's shoulder blend is already smooth, and fading it there
     # sharpened the armpit into tears; on a dense body the hip fade draws a hard belt line across
     # the belly and thighs in squat and twist (renders), though no check fails on it.
@@ -773,6 +790,9 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     bound = _bind_contacts(W, Vw, Tw, piece, holders, height)
     if bound:
         rep.add(f"{bound} points where pieces touch move together")
+    twins = _share_twins(W, Vw, piece, 1e-4 * height)
+    if twins:
+        rep.add(f"{twins} points sitting on each other share their weights")
 
     # 5. Clean, and give any vertex left without weights its nearest bone.
     W = clean(W, max_influences)
@@ -796,6 +816,173 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         _write(ob, Wo, names, keep, max_influences)
         _hook(ob, rig)
     return rep.done()
+
+
+STEEP = 0.15  # weight change per edge of the lighter copy past which a full-density edge is a step
+
+
+def _steps(W, V, T, light_edge, passes):
+    """Even out steps the blend back to full density leaves: edges whose weights change faster
+    than STEEP of a full blend per edge of the lighter copy, plus a ring around. `blend` leaves out
+    neighbours facing away, and behind a knee or in the groin of a dense body that left steps the
+    fitted (sharper) blends turned into tears."""
+    e = _edges(T)
+    top = W.max(1)
+    e = e[(top[e[:, 0]] < 0.999) | (top[e[:, 1]] < 0.999)]  # only where weights blend
+    L = np.maximum(np.linalg.norm(V[e[:, 0]] - V[e[:, 1]], axis=1), 1e-12)
+    # A bone at a time, from a contiguous copy: all at once is gigabytes on a dense body, and
+    # reading one column of W at a time misses the cache on every point.
+    cols = np.flatnonzero(W[np.unique(e)].any(0))
+    diff = np.zeros(len(e), np.float32)
+    for c in np.ascontiguousarray(W[:, cols].T, dtype=np.float32):
+        diff += np.abs(c[e[:, 0]] - c[e[:, 1]])
+    step = diff / L > 2 * STEEP / max(light_edge, 1e-12)
+    m = np.zeros(len(V), bool)
+    m[e[step].ravel()] = True
+    if m.any():
+        _relax(W, T, _rings(T, m, 1), passes)
+    return int(m.sum())
+
+
+def _share_twins(W, P, piece, tol):
+    """Points of one piece closer than tol take the average of their weights. A dense body has
+    such points inside its surface (a head's, an ear's, a fold's), which the weld leaves apart (fusing
+    them broke bone heat); with different weights a pose pulls them apart into long thin tears.
+    Two grids, the second shifted by half a cell, so a pair split by a cell border still meets."""
+    shared = np.zeros(len(P), bool)
+    _, pc = np.unique(piece, return_inverse=True)
+    for shift in (0.0, 0.5):
+        cell = np.floor(P / tol + shift).astype(np.int64)
+        cell -= cell.min(0)
+        span = cell.max(0) + 1
+        if float(np.prod(span.astype(float))) * (pc.max() + 1) > 2.0 ** 62:
+            return int(shared.sum())  # too fine a grid to pack into one number
+        key = ((pc.ravel() * span[0] + cell[:, 0]) * span[1] + cell[:, 1]) * span[2] + cell[:, 2]
+        _, inv, cnt = np.unique(key, return_inverse=True, return_counts=True)
+        many = np.flatnonzero(cnt[inv] > 1)
+        if not len(many):
+            continue
+        g, k = np.unique(inv[many], return_inverse=True)
+        acc = np.zeros((len(g), W.shape[1]))
+        np.add.at(acc, k, W[many])
+        W[many] = acc[k] / np.bincount(k)[k][:, None]
+        shared[many] = True
+    return int(shared.sum())
+
+
+def _regions_fresh(rig, objects):
+    """Whether the arm, body and leg marks detection left on the rig still fit these meshes."""
+    regions = rig.get("rf_regions")
+    if not regions:
+        return False
+    keys = list(regions.keys())
+    return (rig.get("rf_regions_key") == mesh_key(objects)
+            and not (any(k.startswith("arm.") for k in keys) and not any(k.startswith("body") for k in keys)))
+
+
+HANG = 50  # degrees below horizontal past which an upper arm counts as hanging
+A_POSE = 45  # where the A-pose solve puts a hanging arm, in degrees below horizontal
+THIGHS = 8  # degrees between pressed thighs for that solve
+
+
+def _a_pose(sk, rig):
+    """Local rotations that bring hanging arms up to an A pose and pressed thighs apart; {} for a
+    body that needs neither."""
+    import math
+    r, pose = sk.role, {}
+    for s in ("L", "R"):
+        u = r.get(f"upperarm.{s}")
+        if u is None:
+            continue
+        d = sk.tail[u] - sk.head[u]
+        d = d / max(np.linalg.norm(d), 1e-12)
+        below = math.degrees(math.asin(np.clip(-d[2], -1.0, 1.0)))
+        if below > HANG:
+            pose[u] = fit._turn(sk, u, 2, below - A_POSE, fit._perp(fit._outward(sk, u) + fit.UP, d))
+    regions = rig.get("rf_regions") or {}
+    thighs = [r.get(f"thigh.{s}") for s in ("L", "R")]
+    if "leg.L" in regions and "leg.R" in regions and None not in thighs:
+        # How far each knee leans out from its hip, seen from the front (inward is negative).
+        lean = []
+        for i, t in enumerate(thighs):
+            d = sk.tail[t] - sk.head[t]
+            out = np.sign(sk.head[t][0] - sk.head[thighs[1 - i]][0]) or 1.0
+            lean.append(math.degrees(math.atan2(d[0] * out, -d[2])))
+        spread = (THIGHS - sum(lean)) / 2
+        if spread > 0:
+            for t in thighs:
+                pose[t] = fit._turn(sk, t, 2, spread, fit._outward(sk, t))
+    return pose
+
+
+def _body_heat(context, rig, V, T, names, height, rep, full, systems):
+    """Bone heat on the body's solve mesh (V, T). Arms hanging against the body or thighs pressed
+    together touch the skin beside them, and neither bone heat nor a voxel copy can separate them
+    there: the body is posed into an A pose with first weights (kept apart by detection's marks,
+    `systems` from region_labels on the full body's points `full`), solved there, and the weights
+    used on the rest pose point by point. Mixamo and AccuRig ask the user for that pose instead."""
+    W = heat(context, rig, V, T, names, height)
+    sk = fit.Skeleton(rig)
+    pose = _a_pose(sk, rig)
+    if not pose or (W.sum(1) > 0).mean() < 0.97:
+        return W
+    first = W.copy()
+    if systems:
+        if len(full) != len(V):  # labels of the full body: carry them over to the lighter copy
+            from mathutils.kdtree import KDTree
+            kd = KDTree(len(full))
+            for i, p in enumerate(full):
+                kd.insert(p, i)
+            kd.balance()
+            near = np.array([kd.find(p)[1] for p in V])
+            systems = [(lab[near], code, fade[near]) for lab, code, fade in systems]
+        _keep_apart(first, V, T, rig, names, height, None, systems)
+    first = first / np.maximum(first.sum(1, keepdims=True), 1e-12)
+    cols = [sk.index[n] for n in names]
+    S = sk.skinning(pose)[cols]
+    hom = np.c_[V, np.ones(len(V))]
+    Vp = np.zeros_like(V)
+    for j in np.flatnonzero(first.any(0)):
+        Vp += first[:, j:j + 1] * (hom @ S[j, :3, :].T)
+    heads = {n: S[j, :3, :] @ np.r_[sk.head[c], 1.0] for j, (n, c) in enumerate(zip(names, cols))}
+    tails = {n: S[j, :3, :] @ np.r_[sk.tail[c], 1.0] for j, (n, c) in enumerate(zip(names, cols))}
+    tmp = _armature(context, heads, tails)
+    try:
+        Wp = heat(context, tmp, Vp, T, names, height)
+    finally:
+        arm = tmp.data
+        bpy.data.objects.remove(tmp, do_unlink=True)
+        bpy.data.armatures.remove(arm)
+    if (Wp.sum(1) > 0).mean() < 0.97:
+        rep.add("bone heat failed in an A pose; solved as modelled")
+        return W
+    rep.add(f"solved in an A pose ({', '.join(sorted(sk.names[i] for i in pose))} turned)")
+    return Wp
+
+
+def _armature(context, heads, tails):
+    """A temporary armature object with bones from world heads and tails (no parents)."""
+    arm = bpy.data.armatures.new("rf_posed")
+    ob = bpy.data.objects.new("rf_posed", arm)
+    context.scene.collection.objects.link(ob)
+    active = context.view_layer.objects.active
+    context.view_layer.objects.active = ob
+    bpy.ops.object.mode_set(mode="EDIT")
+    for n, h in heads.items():
+        eb = arm.edit_bones.new(n)
+        eb.head, eb.tail = Vector(h), Vector(tails[n])
+    bpy.ops.object.mode_set(mode="OBJECT")
+    context.view_layer.objects.active = active
+    return ob
+
+
+def _fitted(W, V, T, rig, names, height, rep):
+    """W with its blend zones fitted to practice poses (fit.py); W unchanged if the fit fails."""
+    try:
+        return fit.fit(V, T, W, rig, names, height, rep.add)
+    except Exception as ex:  # noqa: BLE001 - a fit that fails must not cost the rig
+        rep.add(f"fitting blends to practice poses failed ({ex}); bone heat's blends kept")
+        return W
 
 
 ARMPIT = 0.04  # the band under the armpit (share of height) where keeping arm and body apart fades in
@@ -890,13 +1077,14 @@ def _allowed(region, name):
     return base not in ARM_BONES  # the body
 
 
-def _keep_apart(W, P, T, rig, names, height, rep):
+def _keep_apart(W, P, T, rig, names, height, rep, systems):
     """Where an arm hangs against the body, or legs press together, bone heat lets each pull the
-    other's skin. Detection sliced them apart (rig["rf_regions"]): arm skin keeps only its arm's
-    bones, body skin loses the arm bones, and each leg's skin loses the other leg's bones."""
+    other's skin. Detection sliced them apart (rig["rf_regions"], labelled by region_labels into
+    `systems`): arm skin keeps only its arm's bones, body skin loses the arm bones, and each leg's
+    skin loses the other leg's bones."""
     cols = np.arange(len(names))
     fixed = 0
-    for lab, code, fade in region_labels(P, T, rig, height):
+    for lab, code, fade in systems:
         original = W.copy()
         fade = fade[:, None]
         allowed = {i: np.array([_allowed(k, n) for n in names]) for k, i in code.items()}
@@ -922,7 +1110,7 @@ def _keep_apart(W, P, T, rig, names, height, rep):
         # Blend back toward the weights before near the armpit or crotch, so there is no step: the
         # crease itself must stay one skin, or all of its opening lands on a single ring of edges.
         W[:] = fade * W + (1.0 - fade) * original
-    if fixed:
+    if fixed and rep is not None:
         rep.add(f"kept touching limbs' skin apart on {fixed} points")
 
 

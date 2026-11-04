@@ -1,0 +1,499 @@
+"""Blend weights fitted to practice poses: the weight step of SSDR / DemBones, with the example
+meshes generated instead of supplied.
+
+Bone heat places each blend by distance and sight lines, never by the pose the skin will take, so
+under linear blend skinning a raised arm pinches its armpit, a bent hip tears its seat and a bent
+knee crumples. Here, for a dozen practice poses built from the bones' own axes:
+
+1. a target shape: skin outside the blend zones moves rigidly with its bone, and each zone settles
+   between those as rigidly as it can (as-rigid-as-possible: a best rotation per point, then a
+   sparse Laplacian system solved by conjugate gradient);
+2. each zone point's weights over its few candidate bones (non-negative, summing to one) that
+   best reproduce its target positions across all poses, pulled toward its neighbours' weights.
+
+Bones that every practice pose moves together (a hand and its fingers, the head on the chest) act
+as one group: the poses cannot tell them apart, so their split keeps bone heat's. Where the fitted
+weights crease the skin in more practice poses than bone heat's did, bone heat's stay.
+
+Coarse game meshes are left alone: a few rings carry a whole joint there, and the solve moved
+their blends a ring too far down the limb (seams of separate pieces tore at the hips).
+"""
+
+from __future__ import annotations
+
+import time
+
+import numpy as np
+
+from .skeleton import ROLE
+
+# A point is in a blend zone when no bone group holds more than this (then two rings around).
+# Wider zones (0.97) let the solve pull blends away from where bone heat put them: realistic bodies
+# lost their raised arms' armpits and the T-pose bodies crumpled more in squat and sit.
+ZONE = 0.7
+RINGS = 2  # rings around the zones that are solved too, at typical density
+EDGE = 0.0077  # that typical edge length, as a share of height (skin.EDGE)
+COARSE = 1.5  # meshes whose edges are this much longer than typical are left alone
+LAM = 0.002  # pull toward the neighbours' weights, per pose
+CANDIDATES = 6  # groups each zone point is solved over
+ARAP_ITERS = 4  # local-global rounds for the target shapes
+CG_FIRST, CG_NEXT = 60, 20  # conjugate gradient steps in the first round and the next ones
+SOLVE_ITERS = 4  # rounds of the weight solve (each refreshes the neighbours' pull)
+GUARD_RINGS = 2  # rings over which bone heat's weights blend back in where the fit creased more
+
+
+# --- the skeleton ------------------------------------------------------------------------------
+
+
+class Skeleton:
+    """Rest frames of every bone of a rig in world space, and forward kinematics."""
+
+    def __init__(self, rig):
+        mw = np.array(rig.matrix_world)
+        bones = list(rig.data.bones)
+        self.names = [b.name for b in bones]
+        self.index = {n: i for i, n in enumerate(self.names)}
+        self.role = {str(b.get(ROLE, b.name)): i for i, b in enumerate(bones)}
+        self.parent = [self.index[b.parent.name] if b.parent else -1 for b in bones]
+        self.rest = np.array([mw @ np.array(b.matrix_local) for b in bones])
+        self.head = np.array([mw[:3, :3] @ np.array(b.head_local) + mw[:3, 3] for b in bones])
+        self.tail = np.array([mw[:3, :3] @ np.array(b.tail_local) + mw[:3, 3] for b in bones])
+        self.inv_rest = np.linalg.inv(self.rest)
+        order, seen = [], set()
+
+        def visit(i):
+            if i not in seen:
+                if self.parent[i] >= 0:
+                    visit(self.parent[i])
+                seen.add(i)
+                order.append(i)
+
+        for i in range(len(bones)):
+            visit(i)
+        self.order = order
+
+    def axis(self, i, k):
+        a = self.rest[i, :3, k]
+        return a / max(np.linalg.norm(a), 1e-12)
+
+    def posed(self, local):
+        """Posed frames (bones x 4 x 4, world) for local rotations {bone index: 3x3}."""
+        out = np.zeros((len(self.names), 4, 4))
+        for i in self.order:
+            R = np.eye(4)
+            if i in local:
+                R[:3, :3] = local[i]
+            p = self.parent[i]
+            base = self.rest[i] if p < 0 else out[p] @ self.inv_rest[p] @ self.rest[i]
+            out[i] = base @ R
+        return out
+
+    def skinning(self, local):
+        """Skinning matrices (bones x 4 x 4, world): rest to posed."""
+        return self.posed(local) @ self.inv_rest
+
+
+def _rotation(k, angle):
+    """Rotation about local axis k (0 X, 1 Y, 2 Z)."""
+    c, s = np.cos(angle), np.sin(angle)
+    R = np.eye(3)
+    a, b = [(1, 2), (2, 0), (0, 1)][k]
+    R[a, a], R[a, b], R[b, a], R[b, b] = c, -s, s, c
+    return R
+
+
+def _turn(sk, i, k, degrees, want):
+    """A local rotation of bone i about its axis k by `degrees`, signed so its tail sets off toward
+    the world direction `want`."""
+    moves = np.cross(sk.axis(i, k), sk.tail[i] - sk.head[i])
+    return _rotation(k, np.radians(degrees) * (1.0 if moves @ want >= 0 else -1.0))
+
+
+def _outward(sk, i):
+    """Sideways, away from the body's middle."""
+    centre = sk.head[sk.role["pelvis"]] if "pelvis" in sk.role else sk.head[0]
+    return np.array([np.sign(sk.head[i][0] - centre[0]) or 1.0, 0.0, 0.0])
+
+
+def _perp(v, d):
+    d = d / max(np.linalg.norm(d), 1e-12)
+    v = v - (v @ d) * d
+    return v / max(np.linalg.norm(v), 1e-12)
+
+
+UP, FRONT, BACK = np.array([0, 0, 1.0]), np.array([0, -1.0, 0]), np.array([0, 1.0, 0])
+
+
+def practice(sk):
+    """The practice poses, each {bone index: local rotation}, built from the bones' own axes (bones
+    bend about local X; Z is the roll target): shoulders raised 60, 120 and 160 degrees with the
+    clavicle taking a third, arms forward 90 and back 45, hips bent 60 and 110 and spread 45,
+    elbows and knees bent 130, the spine twisted 40 each way. Both sides at once."""
+    r = sk.role
+    poses = []
+
+    def sided(fn):
+        pose = {}
+        for s in ("L", "R"):
+            fn(pose, s)
+        if pose:
+            poses.append(pose)
+
+    def raise_arm(deg):
+        def fn(pose, s):
+            c, u = r.get(f"clavicle.{s}"), r.get(f"upperarm.{s}")
+            if u is None:
+                return
+            if c is not None:
+                pose[c] = _turn(sk, c, 0, deg / 3, UP)
+            want = _perp(_outward(sk, u) + UP, sk.tail[u] - sk.head[u])
+            pose[u] = _turn(sk, u, 2, deg * (2 / 3 if c is not None else 1), want)
+        return fn
+
+    def swing(bone, k, deg, want):
+        def fn(pose, s):
+            i = r.get(f"{bone}.{s}")
+            if i is not None:
+                pose[i] = _turn(sk, i, k, deg, want(i) if callable(want) else want)
+        return fn
+
+    for deg in (60, 120, 160):
+        sided(raise_arm(deg))
+    sided(swing("upperarm", 0, 90, FRONT))
+    sided(swing("upperarm", 0, 45, BACK))
+    sided(swing("thigh", 0, 60, FRONT))
+    sided(swing("thigh", 0, 110, FRONT))
+    sided(swing("thigh", 2, 45, lambda i: _outward(sk, i)))
+    sided(swing("forearm", 0, 130, FRONT))
+    sided(swing("shin", 0, 130, BACK))  # apart from the elbows: bent together they hid each other
+    spine = [r[n] for n in ("spine_01", "spine_02", "spine_03") if n in r]
+    if spine:
+        for sign in (1, -1):
+            poses.append({i: _rotation(1, np.radians(sign * 40 / len(spine))) for i in spine})
+    return poses
+
+
+# --- mesh helpers ------------------------------------------------------------------------------
+
+
+def _edges(T):
+    e = np.sort(np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), 1)
+    return np.unique(e, axis=0)
+
+
+def _cot_weights(V, T, e, n):
+    """Cotangent weights per undirected edge e (rows i < j), kept positive and within reason (a
+    decimated mesh has slivers)."""
+    w = np.zeros(len(e))
+    key = e[:, 0] * n + e[:, 1]
+    for a, b, c in ((0, 1, 2), (1, 2, 0), (2, 0, 1)):  # the angle at c faces edge (a, b)
+        u, v = V[T[:, a]] - V[T[:, c]], V[T[:, b]] - V[T[:, c]]
+        cot = (u * v).sum(1) / np.maximum(np.linalg.norm(np.cross(u, v), axis=1), 1e-20)
+        ij = np.sort(T[:, [a, b]], 1)
+        k = np.searchsorted(key, ij[:, 0] * n + ij[:, 1])
+        w += np.bincount(k, weights=0.5 * cot, minlength=len(e))
+    med = float(np.median(w[w > 0])) if (w > 0).any() else 1.0
+    return np.clip(w, 0.05 * med, 20 * med)
+
+
+def _grow(mask, e, n):
+    m = mask.copy()
+    for _ in range(n):
+        g = m.copy()
+        g[e[m[e[:, 0]], 1]] = True
+        g[e[m[e[:, 1]], 0]] = True
+        m = g
+    return m
+
+
+def _neighbour_mean(X, e):
+    """Mean of each point's neighbours' rows (its own where it has none)."""
+    n = len(X)
+    src = np.concatenate([e[:, 0], e[:, 1]])
+    dst = np.concatenate([e[:, 1], e[:, 0]])
+    cnt = np.bincount(src, minlength=n).astype(float)
+    acc = np.stack([np.bincount(src, weights=X[dst, j], minlength=n) for j in range(X.shape[1])], 1)
+    out = X.copy()
+    has = cnt > 0
+    out[has] = acc[has] / cnt[has, None]
+    return out
+
+
+def _cg(matvec, b, x, diag, iters, tol=1e-6):
+    """Conjugate gradient on every column at once, Jacobi-preconditioned."""
+    r = b - matvec(x)
+    z = r / diag[:, None]
+    p = z.copy()
+    rz = (r * z).sum(0)
+    stop = tol * np.maximum(np.linalg.norm(b, axis=0), 1e-30)
+    for _ in range(iters):
+        if (np.linalg.norm(r, axis=0) <= stop).all():
+            break
+        Ap = matvec(p)
+        alpha = rz / np.maximum((p * Ap).sum(0), 1e-300)
+        x += alpha * p
+        r -= alpha * Ap
+        z = r / diag[:, None]
+        rz2 = (r * z).sum(0)
+        p = z + (rz2 / np.maximum(rz, 1e-300)) * p
+        rz = rz2
+    return x
+
+
+# --- target shapes -----------------------------------------------------------------------------
+
+
+def arap(V, X, free, e, w, iters):
+    """As-rigid-as-possible: move the `free` rows of X (points x 3, posed) so every edge keeps its
+    rest shape (V) as well as a rotation per point allows; the other rows stay put. e, w: the
+    undirected edges and their weights."""
+    n = len(V)
+    src = np.concatenate([e[:, 0], e[:, 1]])
+    dst = np.concatenate([e[:, 1], e[:, 0]])
+    ww = np.concatenate([w, w])
+    fi = np.flatnonzero(free)
+    if not len(fi):
+        return X
+    loc = np.full(n, -1)
+    loc[fi] = np.arange(len(fi))
+    rot = np.zeros(n, bool)  # rotations are needed at free points and their neighbours
+    rot[fi] = True
+    rot[dst[free[src]]] = True
+    sel = rot[src]
+    rs, rd, rw = src[sel], dst[sel], ww[sel]
+    r0 = V[rs] - V[rd]
+    ri = np.flatnonzero(rot)
+    # The free block of the Laplacian as sorted directed edges, and fixed neighbours' pull.
+    ff = free[src] & free[dst]
+    fs, fd, fw = loc[src[ff]], loc[dst[ff]], ww[ff]
+    o = np.argsort(fs, kind="stable")
+    fs, fd, fw = fs[o], fd[o], fw[o]
+    starts = np.searchsorted(fs, np.arange(len(fi)))
+    nonempty = np.bincount(fs, minlength=len(fi)) > 0
+    deg = np.bincount(src, weights=ww, minlength=n)[fi]
+    eps = 1e-4 * float(np.median(deg))
+    diag = deg + eps
+    fx = free[src] & ~free[dst]
+    xs, xd, xw = loc[src[fx]], dst[fx], ww[fx]
+
+    def matvec(x):
+        y = diag[:, None] * x
+        if len(fs):
+            y[nonempty] -= np.add.reduceat(fw[:, None] * x[fd], starts[nonempty], axis=0)
+        return y
+
+    anchor = X[fi].copy()  # a zone touching nothing fixed stays where it started (eps is tiny)
+    pull = np.stack([np.bincount(xs, weights=xw * X[xd, a], minlength=len(fi)) for a in range(3)], 1)
+    R = np.tile(np.eye(3), (n, 1, 1))
+    for it in range(iters):
+        d = X[rs] - X[rd]
+        S = np.zeros((n, 3, 3))
+        for a in range(3):
+            for b in range(3):
+                S[:, a, b] = np.bincount(rs, weights=rw * r0[:, a] * d[:, b], minlength=n)
+        U, _, Vt = np.linalg.svd(S[ri])
+        Rk = np.swapaxes(Vt, 1, 2) @ np.swapaxes(U, 1, 2)
+        bad = np.linalg.det(Rk) < 0
+        if bad.any():
+            U[bad, :, 2] *= -1
+            Rk[bad] = np.swapaxes(Vt[bad], 1, 2) @ np.swapaxes(U[bad], 1, 2)
+        R[ri] = Rk
+        sel_f = free[rs]
+        Rs = R[rs[sel_f]] + R[rd[sel_f]]
+        re = 0.5 * rw[sel_f, None] * np.einsum("mab,mb->ma", Rs, r0[sel_f])
+        b = np.stack([np.bincount(loc[rs[sel_f]], weights=re[:, a], minlength=len(fi)) for a in range(3)], 1)
+        b += pull + eps * anchor
+        X[fi] = _cg(matvec, b, X[fi].copy(), diag, CG_FIRST if it == 0 else CG_NEXT)
+    return X
+
+
+# --- weights -----------------------------------------------------------------------------------
+
+
+FOLD = np.radians(40)  # a crease: two faces bending this much further than at rest
+
+
+def _creases(V, T, weights, Sg):
+    """For each weight set (points x groups) in `weights`: per point, how often across the poses
+    (group transforms Sg) the edges around it crease."""
+    n = len(V)
+    e = np.sort(np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), 1)
+    f = np.tile(np.arange(len(T)), 3)
+    key = e[:, 0] * n + e[:, 1]
+    o = np.argsort(key, kind="stable")
+    key, f, e = key[o], f[o], e[o]
+    pair = np.flatnonzero(key[1:] == key[:-1])  # an edge two faces share
+    f1, f2, ee = f[pair], f[pair + 1], e[pair]
+
+    def angle(X):
+        fn = np.cross(X[T[:, 1]] - X[T[:, 0]], X[T[:, 2]] - X[T[:, 0]])
+        fn = fn / np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-20)
+        return np.arccos(np.clip((fn[f1] * fn[f2]).sum(1), -1.0, 1.0))
+
+    ang0 = angle(V)
+    hom = np.c_[V, np.ones(n)]
+    K = Sg.shape[1]
+    out = [np.zeros(n) for _ in weights]
+    for p in range(len(Sg)):
+        carried = (hom @ Sg[p, :, :3, :].transpose(2, 0, 1).reshape(4, -1)).reshape(n, K, 3)
+        for C, bad in zip(weights, out):
+            bad += np.bincount(ee[angle(np.einsum("nk,nka->na", C, carried)) - ang0 > FOLD].ravel(), minlength=n)
+    return out
+
+
+def _simplex_qp(H, g, valid):
+    """min c'Hc - 2g'c over c >= 0, sum c = 1, c zero where not `valid`; batched over rows, a few
+    unknowns: every support is tried and the best feasible kept (exact: the problem is convex)."""
+    n, k = g.shape
+    best = np.full(n, np.inf)
+    out = np.zeros((n, k))
+    for m in range(1, 1 << k):
+        S = [j for j in range(k) if m >> j & 1]
+        ok = valid[:, S].all(1)
+        if not ok.any():
+            continue
+        s, rows = len(S), np.flatnonzero(ok)
+        A = np.zeros((len(rows), s + 1, s + 1))
+        A[:, :s, :s] = 2 * H[rows][:, S][:, :, S]
+        A[:, :s, s] = 1.0
+        A[:, s, :s] = 1.0
+        rhs = np.zeros((len(rows), s + 1))
+        rhs[:, :s] = 2 * g[rows][:, S]
+        rhs[:, s] = 1.0
+        sol = np.linalg.solve(A, rhs[..., None])[..., 0][:, :s]
+        c = np.zeros((len(rows), k))
+        c[:, S] = sol
+        val = np.einsum("ij,ijk,ik->i", c, H[rows], c) - 2 * (g[rows] * c).sum(1)
+        take = (sol >= -1e-9).all(1) & (val < best[rows])
+        best[rows[take]] = val[take]
+        out[rows[take]] = np.clip(c[take], 0.0, None)
+    out[~np.isfinite(best), 0] = 1.0
+    return out / np.maximum(out.sum(1, keepdims=True), 1e-12)
+
+
+def fit(V, T, W, rig, names, height, report=None):
+    """Weights W (points x bones in `names`) on the mesh (V, T) refitted in their blend zones to
+    target shapes over the practice poses. Returns new weights; W is left alone."""
+    t0 = time.time()
+    sk = Skeleton(rig)
+    poses = practice(sk)
+    if not poses or len(V) == 0 or len(T) == 0:
+        return W
+    cols = [sk.index[n] for n in names]
+    S = np.array([sk.skinning(p)[cols] for p in poses])  # poses x bones x 4 x 4
+    # Bones every pose moves together form one group.
+    key = np.concatenate([np.round(S[:, :, :3, :3], 6).transpose(1, 0, 2, 3).reshape(len(cols), -1),
+                          np.round(S[:, :, :3, 3] / max(height, 1e-9), 6).transpose(1, 0, 2).reshape(len(cols), -1)], 1)
+    _, first, cls = np.unique(key, axis=0, return_index=True, return_inverse=True)
+    cls = cls.ravel()
+    K = len(first)
+    onehot = np.zeros((len(cols), K))
+    onehot[np.arange(len(cols)), cls] = 1.0
+    C = W @ onehot
+    has = W.sum(1) > 0
+    n = len(V)
+    e = _edges(T)
+    # Rings reach the same share of the body at any density: on a coarse game mesh two rings would
+    # spread a joint's bend down half the limb.
+    edge = float(np.linalg.norm(V[e[:, 0]] - V[e[:, 1]], axis=1).mean()) / max(height, 1e-9)
+    if edge > COARSE * EDGE:
+        return W
+    rings = int(round(RINGS * min(1.0, EDGE / max(edge, 1e-9))))
+    core = has & (C.max(1) < ZONE)
+    zone = _grow(core, e, rings) & has
+    if not zone.any():
+        return W
+    # Work on the zones and two rings around them (for rotations, and their edges).
+    act = _grow(zone, e, 2)
+    ai = np.flatnonzero(act)
+    loc = np.full(n, -1)
+    loc[ai] = np.arange(len(ai))
+    ea = loc[e[act[e[:, 0]] & act[e[:, 1]]]]
+    Ta = loc[T[act[T].all(1)]]
+    c0 = V[ai].mean(0)
+    Va = (V[ai] - c0) / height  # in heights, centred
+    Sg = S[:, first].copy()  # one transform per group, in the same units
+    Sg[:, :, :3, 3] = (Sg[:, :, :3, 3] + Sg[:, :, :3, :3] @ c0 - c0) / height
+    Ca = C[ai] / np.maximum(C[ai].sum(1, keepdims=True), 1e-12)
+    hom = np.c_[Va, np.ones(len(Va))]
+    w = _cot_weights(Va, Ta, ea, len(ai)) if len(Ta) else np.ones(len(ea))
+    za = zone[ai]
+    # Which groups each point's neighbourhood holds (to find where a pose bends the zone).
+    near = Ca
+    for _ in range(max(rings, 1)):
+        near = _neighbour_mean(near, ea)
+    used = (near > 1e-4) | (Ca > 1e-4)
+    targets = np.zeros((len(poses), len(ai), 3))
+    moved = 0
+    for p in range(len(poses)):
+        carried = (hom @ Sg[p, :, :3, :].transpose(2, 0, 1).reshape(4, -1)).reshape(len(ai), K, 3)
+        X = np.einsum("nk,nka->na", Ca, carried)  # linear blend skinning with the weights so far
+        # Groups that this pose moves alike count as one: only where they part is the zone free.
+        _, pc = np.unique(np.round(Sg[p, :, :3, :].reshape(K, -1), 6), axis=0, return_inverse=True)
+        pc = pc.ravel()
+        lo = np.where(used, pc[None, :], K).min(1)
+        hi = np.where(used, pc[None, :], -1).max(1)
+        free = za & _grow(za & (hi > lo), ea, rings)
+        moved += int(free.sum())
+        targets[p] = arap(Va, X, free, ea, w, ARAP_ITERS) if free.any() else X
+    t_shapes = time.time() - t0
+    # The weight solve, per zone point, over its likeliest groups: more than the 4 it keeps, or at
+    # the middle of the body one thigh would win by a hair of asymmetry and a lifted leg tore there.
+    zi = np.flatnonzero(za)
+    likely = 0.5 * near + 0.5 * Ca
+    k = min(CANDIDATES, K)
+    cand = np.argsort(-likely[zi], 1)[:, :k]
+    valid = np.take_along_axis(likely[zi], cand, 1) > 1e-4
+    valid[:, 0] = True
+    Q = np.zeros((len(zi), k, len(poses), 3))
+    for j in range(k):
+        Q[:, j] = np.einsum("pzab,zb->zpa", Sg[:, cand[:, j], :3, :], hom[zi])
+    # Every pose counts alike: a big pose's misses are big, and would decide every blend.
+    size = np.sqrt(((targets - Va[None]) ** 2).sum(2).mean(1))
+    pw = 1.0 / np.maximum(size, 1e-6)
+    pw /= pw.mean()
+    Q = (Q * pw[None, None, :, None]).reshape(len(zi), k, -1)
+    tgt = (targets[:, zi].transpose(1, 0, 2) * pw[None, :, None]).reshape(len(zi), -1)
+    lam = LAM * len(poses)
+    H = np.einsum("zcm,zdm->zcd", Q, Q) + lam * np.eye(k)[None]
+    h = np.einsum("zcm,zm->zc", Q, tgt)
+    cur = Ca.copy()
+    for _ in range(SOLVE_ITERS):
+        bar = _neighbour_mean(cur, ea)[zi]
+        c = _simplex_qp(H, h + lam * np.take_along_axis(bar, cand, 1), valid)
+        row = np.zeros((len(zi), K))
+        np.put_along_axis(row, cand, c, 1)
+        cur[zi] = row
+    kept = 0
+    if len(Ta):
+        # Never crease worse than bone heat did: where the fitted weights fold the skin around a
+        # point in more practice poses than the old ones, the old ones stay (blended in over a
+        # couple of rings, so the two meet without a seam). Collapse is left to the fit: guarding
+        # it too undid the hips' gains (generated_tnc's seat tore again).
+        new, old = _creases(Va, Ta, (cur, Ca), Sg)
+        worse = new > old
+        keep = worse.astype(float)
+        for _ in range(GUARD_RINGS):
+            keep = np.maximum(keep, _neighbour_mean(keep[:, None], ea)[:, 0])
+        cur = (1.0 - keep[:, None]) * cur + keep[:, None] * Ca
+        kept = int(worse[zi].sum())
+    # Back to bones: each group's share split among its bones as before, or as nearby where the
+    # group is new to the point, or onto its first bone.
+    Wz = W[ai[zi]]
+    Wn = W[ai]
+    for _ in range(max(rings, 1)):
+        Wn = _neighbour_mean(Wn, ea)
+    Wn = Wn[zi]
+    own, nb = Wz @ onehot, Wn @ onehot
+    prop = np.where(own[:, cls] > 1e-9, Wz / np.maximum(own[:, cls], 1e-12),
+                    np.where(nb[:, cls] > 1e-9, Wn / np.maximum(nb[:, cls], 1e-12), 0.0))
+    lone = np.zeros(len(cols))
+    lone[first] = 1.0
+    prop = np.where(prop @ onehot @ onehot.T > 1e-9, prop, lone[None, :])
+    newW = cur[zi][:, cls] * prop
+    out = W.copy()
+    out[ai[zi]] = newW / np.maximum(newW.sum(1, keepdims=True), 1e-12)
+    if report is not None:
+        report(f"blends fitted to {len(poses)} practice poses: {len(zi)} of {n} points, {K} bone groups, {rings} rings, "
+               f"{moved} point-poses shaped, {kept} kept as they were, {time.time() - t0:.1f} s (shapes {t_shapes:.1f} s)")
+    return out
