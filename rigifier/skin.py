@@ -441,10 +441,15 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     height = float(rig.get("rf_height", 1.8))
     names = [b.name for b in rig.data.bones if b.use_deform and b.get(ROLE) != "root"]
     # Weights live in the mesh, so pieces sharing one (a mirrored copy made with Alt+D) would end
-    # up with the weights of whichever was written last: give each its own.
+    # up with the weights of whichever was written last: give each its own. Only pieces rigged
+    # together; a copy elsewhere in the file keeps sharing with the first of them.
+    users = {}
+    for ob in objects:
+        users[ob.data] = users.get(ob.data, 0) + 1
     shared = 0
     for ob in objects:
-        if ob.data.users > 1:
+        if users[ob.data] > 1:
+            users[ob.data] -= 1
             ob.data = ob.data.copy()
             shared += 1
     if shared:
