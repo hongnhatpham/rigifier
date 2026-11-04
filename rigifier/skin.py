@@ -578,12 +578,16 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
             base, _, sd = n.partition(".")
             if base.split("_0")[0] in FINGERS and f"hand.{sd}" in col:
                 carrier[j] = col[f"hand.{sd}"]
+        # A one-sided piece the user gave its own bones (Add Part: a single horn, a tentacle) bends.
+        part_cols = {j for j, n in enumerate(names) if str(rig.data.bones[n].get(ROLE, "")).startswith("part:")}
         props = 0
         for i, (ob, off, count) in enumerate(parts):
             mine = tri_obj == i
             if not mine.any() or prop[mine].mean() < 0.9:
                 continue
             m = np.unique(Tw[mine])
+            if any(part_cols & held.get(pc, set()) for pc in np.unique(piece[m])):
+                continue
             j = int(np.argmax(np.bincount(carrier, weights=W[m].sum(0), minlength=len(names))))
             W[m] = 0.0
             W[m, j] = 1.0
@@ -599,7 +603,10 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
                 "re-rig to keep arms and body apart")
     else:
         _keep_apart(W, Vw, Tw, rig, names, height, rep)
-    _limb_roots(W, Vw, rig, names)
+    # Only coarse meshes: a dense body's shoulder blend is already smooth, and fading it there
+    # sharpened the armpit into tears.
+    if float(np.linalg.norm(Vb[Tb_local[:, 0]] - Vb[Tb_local[:, 1]], axis=1).mean()) > 1.5 * EDGE * height:
+        _limb_roots(W, Vw, rig, names)
     _twist_ramp(W, Vw, rig, names)
 
     # 5. Clean, and give any vertex left without weights its nearest bone.
