@@ -516,6 +516,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     elif len(Vb) > LIGHT:
         Vd, Td = decimated(context, Vb, Tb_local, LIGHT / len(Vb))
         Wd = smooth(heat(context, rig, Vd, Td, names, height), Td, passes(Vd, Td, height))
+        _shoulders(Wd, Vd, Td, names, height)
         if (Wd.sum(1) > 0).mean() < 0.97:
             rep.add(f"{len(Vb)} body points: bone heat failed on a lighter copy, using a voxel copy")
             Wb = None
@@ -524,6 +525,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
             Wb = blend(Vd, Td, Wd, Vb, Tb_local)
     else:
         Wb = smooth(heat(context, rig, Vb, Tb_local, names, height), Tb_local, passes(Vb, Tb_local, height))
+        _shoulders(Wb, Vb, Tb_local, names, height)
     bad_pieces = []
     if Wb is not None:
         got = Wb.sum(1) > 0
@@ -609,6 +611,9 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         _limb_roots(W, Vw, rig, names)
         _hip_tops(W, Vw, rig, names)
     _twist_ramp(W, Vw, rig, names)
+    bound = _bind_contacts(W, Vw, Tw, piece, holders, height)
+    if bound:
+        rep.add(f"{bound} points where pieces touch move together")
 
     # 5. Clean, and give any vertex left without weights its nearest bone.
     W = clean(W, max_influences)
@@ -825,6 +830,132 @@ def _limb_roots(W, P, rig, names):
             rows[:, torso] *= keep
             rows[:, j] += moved
             W[m] = rows
+
+
+def _relax(W, T, mask, passes, factor=0.5):
+    """Average the rows in `mask` with their neighbours' `passes` times (the others stay put)."""
+    e = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    e = np.concatenate([e, e[:, ::-1]])
+    e = e[mask[e[:, 0]]]
+    if not len(e) or passes <= 0:
+        return
+    e = e[np.argsort(e[:, 0], kind="stable")]
+    u, starts, cnt = np.unique(e[:, 0], return_index=True, return_counts=True)
+    cols = np.flatnonzero(W[np.unique(e)].any(0))
+    for _ in range(passes):
+        avg = np.add.reduceat(W[e[:, 1]][:, cols], starts) / cnt[:, None]
+        W[np.ix_(u, cols)] = (1 - factor) * W[np.ix_(u, cols)] + factor * avg
+
+
+def _rings(T, mask, n):
+    """mask grown by n rings of the mesh's edges."""
+    e = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    m = mask.copy()
+    for _ in range(n):
+        g = m.copy()
+        g[e[m[e[:, 0]], 1]] = True
+        g[e[m[e[:, 1]], 0]] = True
+        m = g
+    return m
+
+
+SHOULDER = 40  # extra smoothing passes over a shoulder's blend, at typical density (3 rings wider)
+
+
+def _shoulders(W, V, T, names, height):
+    """Widen the blend where each upper arm meets the torso, on meshes no coarser than typical.
+
+    Raised overhead from an A pose an arm turns about 115 degrees, and bone heat's blend in the
+    armpit is narrow: its back fold tore. The smoothing reaches the same share of the body at any
+    density. (Coarse meshes need the opposite: see _limb_roots.)"""
+    k = EDGE * height / max(float(np.linalg.norm(V[T[:, 0]] - V[T[:, 1]], axis=1).mean()), 1e-12)
+    if k < 1 / 1.5:
+        return
+    passes, rings = min(int(round(SHOULDER * k * k)), 200), int(round(3 * k))
+    col = {n: j for j, n in enumerate(names)}
+    torso = np.array([n.partition(".")[0].split("_0")[0] not in LEG_BONES + ARM_BONES for n in names])
+    for s in ("L", "R"):
+        j = col.get(f"upperarm.{s}")
+        if j is None:
+            continue
+        zone = (W[:, j] > 0.02) & (W[:, torso].sum(1) > 0.02)
+        _relax(W, T, _rings(T, zone, rings), passes)
+
+
+TOUCH = 0.001  # points of two pieces closer than this share of height touch
+FEW = 6  # touching pairs between two pieces that still count as meeting at a point, not lying along
+
+
+def _bind_contacts(W, P, T, piece, holders, height):
+    """Points of two different pieces that touch at rest (a blockout's thighs, armour on a body, a
+    layer of clothes) take the same weights, the average of theirs, so they move together instead
+    of opening a gap. Only pieces with bones inside them: a loose layer (hair, a scarf) already takes
+    the body's weights where it lies, and a single point of it bound to what it brushes would tear.
+    Rigid pieces (eyeballs) keep theirs: an eyelid must not ride the eye. Returns how many points
+    were bound."""
+    from mathutils.kdtree import KDTree
+    ids, inv, cnt = np.unique(piece, return_inverse=True, return_counts=True)
+    if len(ids) < 2:
+        return 0
+    top = W.argmax(1)
+    one = W.max(1) > 0.999
+    rigid = np.ones(len(ids), bool)  # every point of the piece on one and the same bone
+    np.logical_and.at(rigid, inv, one)
+    first = np.full(len(ids), -1)
+    first[inv[::-1]] = top[::-1]
+    same = np.ones(len(ids), bool)
+    np.logical_and.at(same, inv, top == first[inv])
+    rigid &= same
+    flex = ~rigid[inv] & np.isin(piece, list(holders))
+    r = TOUCH * height
+    small = np.flatnonzero(flex & (inv != np.argmax(cnt)))  # a contact always has a side off the biggest piece
+    if not len(small):
+        return 0
+    lo, hi = P[small].min(0) - r, P[small].max(0) + r
+    cand = np.flatnonzero(flex & (P >= lo).all(1) & (P <= hi).all(1))
+    kd = KDTree(len(cand))
+    for k, i in enumerate(cand):
+        kd.insert(P[i], k)
+    kd.balance()
+    pairs = [(i, cand[k]) for i in small for _, k, _ in kd.find_range(P[i], r) if inv[cand[k]] != inv[i]]
+    if not pairs:
+        return 0
+    pairs = np.array(pairs)
+    # Only where two pieces meet at a point or two (primitives' corners): pieces lying along each
+    # other (a layer of clothes) touch at many points and already match where they lie.
+    a, b = np.minimum(inv[pairs[:, 0]], inv[pairs[:, 1]]), np.maximum(inv[pairs[:, 0]], inv[pairs[:, 1]])
+    _, which, many = np.unique(a * len(ids) + b, return_inverse=True, return_counts=True)
+    pairs = pairs[many[which.ravel()] <= FEW]
+    if not len(pairs):
+        return 0
+    # Points touching each other in a chain share one average.
+    pts, local = np.unique(pairs, return_inverse=True)
+    grp = _groups(len(pts), local.reshape(-1, 2))
+    acc = np.zeros((grp.max() + 1, W.shape[1]))
+    np.add.at(acc, grp, W[pts])
+    W[pts] = acc[grp] / np.bincount(grp)[grp][:, None]
+    # Blend the change into the rings around, or each bound point would stand out of its piece.
+    bound = np.zeros(len(W), bool)
+    bound[pts] = True
+    _relax(W, T, _rings(T, bound, 2) & ~bound, 6)
+    return len(pts)
+
+
+def _groups(n, E):
+    """Connected group label for n items joined by pairs E."""
+    parent = np.arange(n)
+    while True:
+        a, b = parent[E[:, 0]], parent[E[:, 1]]
+        m = a != b
+        if not m.any():
+            return np.unique(parent, return_inverse=True)[1]
+        E = E[m]
+        np.minimum.at(parent, np.maximum(a[m], b[m]), np.minimum(a[m], b[m]))
+        while True:
+            jumped = parent[parent]
+            if (jumped == parent).all():
+                break
+            parent = jumped
 
 
 HIP_FADE = 0.3  # share of a thigh's length above the hip joint by which the torso's skin lets go of it
