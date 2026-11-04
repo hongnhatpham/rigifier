@@ -30,7 +30,7 @@ One character, one check. A character is measured once per version of the code (
 | `weights` | every vertex weighted by the rig's deform bones (the root alone does not count), at most 4 each, adding up to one |
 | `controls` | rest drift, IK/FK snap and space switches under 0.1 mm per metre of height; an IK hand control stays put in Root space and follows in Chest space; snaps and space switches really switch; the foot roll and bank move the foot and keep their pivots (sliding under 0.05% of height); simple drivers only |
 | `export` | Unity, Unreal and Godot files re-import with every bone they should have (Unity and Godot fold forearm twist on purpose) and the clip, every mesh still skinned, every bone head within 0.1 mm per metre at every frame of a clip keyed from the frozen poses |
-| `joints` | the finished rig's joints within `max_mean` and `max_joint` (share of height) of every true joint the answer has (shoulder, elbow, wrist, hip, knee, ankle; some artist rigs define fewer) |
+| `joints` | the finished rig's joints within `max_mean` and `max_joint` (share of height) of every true joint the answer has (shoulder, elbow, wrist, hip, knee, ankle; some artist rigs define fewer; the stylized bodies' variants leave out the hips, whose answer came from an old rig that set them 4% of height below where the legs join) |
 | `artist_weights` | compared per group of matching bones (ours and the artist's linked both ways): the main group matches on `min_match` of the vertices, bleed (weight two groups away) under `max_bleed`, weight difference under `max_error` |
 
 The pass lines were calibrated against renders; the numbers alone miss what pictures show, so every finished climb ends with a council review of `sheets.py` contact sheets.

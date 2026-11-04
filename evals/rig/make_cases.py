@@ -99,8 +99,12 @@ def rows(name, source, artist, joints, props, crumple=None):
             for p in POSES]
     out += [{"id": f"{name}/{c}", **base, "check": c} for c in ("weights", "controls", "export")]
     if joints:
+        # The stylized bodies' variants took their answer from an old Rigifier rig that set the hips
+        # 4% of height below where the legs join the body (the realistic answers sit at the join,
+        # artist rigs from 1.4% below to 6% above it): their true hips are not known, so not scored.
+        unknown = ["hip.L", "hip.R"] if "stylized" in name and not artist else []
         out.append({"id": f"{name}/joints", **base, "check": "joints", "max_mean": LINES[joints][0],
-                    "max_joint": LINES[joints][1]})
+                    "max_joint": LINES[joints][1], **({"unknown_joints": unknown} if unknown else {})})
     if artist:
         out.append({"id": f"{name}/artist_weights", **base, "check": "artist_weights", **ARTIST_WEIGHTS})
     return out

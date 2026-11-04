@@ -22,7 +22,7 @@ Checks (millimetre lines scale with the character's height, measured from its me
   export     Unity, Unreal and Godot files re-import with every bone and the clip, the motion
              within 0.1 mm per metre
   joints     the finished rig's joints within `max_mean` (mean) and `max_joint` (worst) of the true
-             ones, as a share of height, with every joint the answer has
+             ones, as a share of height, with every joint the answer has (but `unknown_joints`)
   artist_weights  weights agree with the artist's, compared per group of matching bones: the main
              group on at least `min_match` of vertices, bleed under `max_bleed`, weight difference
              under `max_error`
@@ -180,9 +180,11 @@ def judge(case, m):
         j = m.get("joints")
         if not j or "error" in j or not j.get("errors"):
             return False, f"joints not found: {j and (j.get('error') or j.get('missing'))}"
-        worst = j["max"]
-        ok = j["mean"] <= case["max_mean"] and worst[1] <= case["max_joint"] and not j["missing"]
-        return ok, f"mean {j['mean']:.4f}, worst {worst[0]} {worst[1]:.4f} of height, missing {j['missing']}"
+        errs = {k: v for k, v in j["errors"].items() if k not in case.get("unknown_joints", ())}
+        worst = max(errs.items(), key=lambda kv: kv[1])
+        mean = sum(errs.values()) / len(errs)
+        ok = mean <= case["max_mean"] and worst[1] <= case["max_joint"] and not j["missing"]
+        return ok, f"mean {mean:.4f}, worst {worst[0]} {worst[1]:.4f} of height, missing {j['missing']}"
     if check == "artist_weights":
         w = m.get("artist_weights")
         if not w:

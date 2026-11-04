@@ -410,12 +410,13 @@ def animator_check(rig):
         for s in ("L", "R"):
             for to_ik in ((True, False) if limb == "arm" else (False, True)):
                 b = f"{end}.{s}"
-                before = pb[b].matrix.copy()
+                before = (pb[b].head.copy(), pb[b].tail.copy())
                 snap.snap_limb(ctx, rig, limb, s, to_ik)
                 switched.append((pb[f"{'c_hand_ik' if limb == 'arm' else 'c_foot_ik'}.{s}"]["ik"] >= 0.5) == to_ik)
-                after = pb[b].matrix
-                err = max(mm(before.translation, after.translation),
-                          round(max(abs((before.to_3x3() - after.to_3x3())[i][j]) for i in range(3) for j in range(3)) * 1000, 3))
+                # How far the hand or foot moves, head and tail, so a turn counts by the distance it
+                # carries the bone's end (a matrix entry has no unit, and read 0.018 "mm" on a 1.7 cm
+                # character whose bones moved under 0.001 mm).
+                err = max(mm(before[0], pb[b].head), mm(before[1], pb[b].tail))
                 key = f"{limb}_{'to_ik' if to_ik else 'to_fk'}"
                 worst[key] = max(worst.get(key, 0), err)
     out["snap"] = worst
