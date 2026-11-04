@@ -790,7 +790,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     bound = _bind_contacts(W, Vw, Tw, piece, holders, height)
     if bound:
         rep.add(f"{bound} points where pieces touch move together")
-    twins = _share_twins(W, Vw, piece, 1e-4 * height)
+    twins = _share_twins(W, Vw, piece, 1e-4 * height, names)
     if twins:
         rep.add(f"{twins} points sitting on each other share their weights")
 
@@ -844,13 +844,24 @@ def _steps(W, V, T, light_edge, passes):
     return int(m.sum())
 
 
-def _share_twins(W, P, piece, tol):
+def _share_twins(W, P, piece, tol, names):
     """Points of one piece closer than tol take the average of their weights. A dense body has
     such points inside its surface (a head's, an ear's, a fold's), which the weld leaves apart (fusing
     them broke bone heat); with different weights a pose pulls them apart into long thin tears.
+    Only points led by the same limb (each arm, each leg, the trunk) share: heels touching at rest
+    averaged into half left foot, half right, and tore behind the heels in a kick; a hand resting
+    on the crotch would pull the body skin under it along.
     Two grids, the second shifted by half a cell, so a pair split by a cell border still meets."""
     shared = np.zeros(len(P), bool)
-    _, pc = np.unique(piece, return_inverse=True)
+    chain = {}
+    for n in names:
+        base, _, side = n.partition(".")
+        base = base.split("_0")[0]
+        kind = "arm" if base in ARM_BONES else "leg" if base in LEG_BONES else "trunk"
+        chain[n] = "trunk" if kind == "trunk" else f"{kind}.{side}"
+    labels = sorted(set(chain.values()))
+    lead = np.array([labels.index(chain[n]) for n in names])[W.argmax(1)]
+    _, pc = np.unique(piece * len(labels) + lead, return_inverse=True)
     for shift in (0.0, 0.5):
         cell = np.floor(P / tol + shift).astype(np.int64)
         cell -= cell.min(0)
