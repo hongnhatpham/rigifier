@@ -85,7 +85,8 @@ def crumple_lines(path):
         return {}
     ref = json.load(open(path, encoding="utf-8"))["characters"]
     line = lambda v: round(max(v * CRUMPLE_GROWTH, v + CRUMPLE_FLOOR), 2)  # noqa: E731
-    return {c: {p: {"max_folds": line(f), "max_collapsed": line(k)} for p, (f, k) in poses.items()}
+    return {c: {p: {"max_folds": line(v[0]), "max_collapsed": line(v[1]),
+                    **({"max_creases": line(v[2])} if len(v) > 2 else {})} for p, v in poses.items()}
             for c, poses in ref.items()}
 # Compared per group of linked bones: clean weights match 0.84 to 0.92 with error 0.08 to 0.15.
 ARTIST_WEIGHTS = {"min_match": 0.8, "max_bleed": 0.15, "max_error": 0.2}

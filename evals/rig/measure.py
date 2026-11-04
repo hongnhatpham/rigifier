@@ -554,6 +554,9 @@ def deform(rig, meshes, height):
         }
         grow = fold(B1, B2) - F0 if len(F0) == len(B1) else np.zeros(0)
         out["folds_permille"] = round(float((grow > 40).mean() * 1000), 2) if len(grow) else 0.0
+        # Gentler bends too: a belly rippling under the hands bends its edges 15 to 40 degrees and
+        # passed every other check.
+        out["creases_permille"] = round(float((grow > 15).mean() * 1000), 2) if len(grow) else 0.0
         if out["tears"]:
             i = int(np.argmax(np.where(torn, L, 0)))
             out["longest_tear"] = {"at": [round(c / height, 3) for c in P0[E[i, 0]]],
