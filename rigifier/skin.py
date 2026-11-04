@@ -359,9 +359,11 @@ def _barycentric(p, a, b, c):
 
 def passes(V, T, height):
     """Smoothing passes that blend over the same share of the body at any mesh density: a pass
-    reaches one edge further, and blending spreads with the square root of the passes."""
+    reaches one edge further, and blending spreads with the square root of the passes. A coarse
+    game mesh gets fewer than SMOOTH: there each edge spans a good part of a limb, and four passes
+    carried the clavicle halfway down the upper arm."""
     edge = float(np.linalg.norm(V[T[:, 0]] - V[T[:, 1]], axis=1).mean()) / max(height, 1e-9)
-    return int(min(max(SMOOTH, round(SMOOTH * (EDGE / max(edge, 1e-9)) ** 2)), 80))
+    return int(min(max(1, round(SMOOTH * (EDGE / max(edge, 1e-9)) ** 2)), 80))
 
 
 def smooth(W, T, iterations, factor=0.5):
