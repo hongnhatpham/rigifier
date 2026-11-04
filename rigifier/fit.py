@@ -17,6 +17,9 @@ weights crease the skin in more practice poses than bone heat's did, bone heat's
 
 Coarse game meshes are left alone: a few rings carry a whole joint there, and the solve moved
 their blends a ring too far down the limb (seams of separate pieces tore at the hips).
+
+`untear` then checks the finished weights of loose pieces and coarse bodies in the practice poses
+plus a few one-sided ones, and eases the weight jumps that would still tear an edge.
 """
 
 from __future__ import annotations
@@ -170,6 +173,29 @@ def practice(sk):
     if spine:
         for sign in (1, -1):
             poses.append({i: _rotation(1, np.radians(sign * 40 / len(spine))) for i in spine})
+    return poses
+
+
+def checks(sk):
+    """Poses to check finished skin for tears in: the practice poses, each thigh swung forward 90
+    and out 45 on its own (both at once hide a seam down the middle of the seat), and the head
+    turned 60 each way and nodded 40, the neck taking a third."""
+    r = sk.role
+    poses = practice(sk)
+    for s in ("L", "R"):
+        i = r.get(f"thigh.{s}")
+        if i is not None:
+            poses.append({i: _turn(sk, i, 0, 90, FRONT)})
+            poses.append({i: _turn(sk, i, 2, 45, _outward(sk, i))})
+    neck, head = r.get("neck"), r.get("head")
+    for k, deg in ((1, 60), (1, -60), (0, 40)):
+        pose = {}
+        if neck is not None:
+            pose[neck] = _rotation(k, np.radians(deg / 3))
+        if head is not None:
+            pose[head] = _rotation(k, np.radians(deg * (2 / 3 if neck is not None else 1)))
+        if pose:
+            poses.append(pose)
     return poses
 
 
@@ -497,3 +523,84 @@ def fit(V, T, W, rig, names, height, report=None):
         report(f"blends fitted to {len(poses)} practice poses: {len(zi)} of {n} points, {K} bone groups, {rings} rings, "
                f"{moved} point-poses shaped, {kept} kept as they were, {time.time() - t0:.1f} s (shapes {t_shapes:.1f} s)")
     return out
+
+
+# An edge stretched past TEAR times its rest length in a check pose has its ends' weights eased
+# together. 3, where the suite calls an edge torn: at 2 the eased pieces spread their bend over more
+# edges and creased more than before (a pocket on the seat).
+TEAR = 3.0
+EASE = 0.25  # how far each end moves toward its stretched neighbours per round
+EASE_ROUNDS = 60
+COLLAPSE = 0.3  # a face shrunk under this share of its rest area has collapsed
+
+
+def untear(V, T, W, rig, names, mask):
+    """Ease weight jumps that would tear, in place, on the points in `mask`: wherever an edge
+    stretches past TEAR times its rest length in a check pose, both ends move toward each other's
+    weights, round after round, until no edge does. Equal weights cannot stretch an edge, so the
+    jump spreads over as many edges as the pose needs, at any mesh density: on a coarse game mesh
+    a hair tuft or a collar takes the head's weights at one point and the shoulder's at the next,
+    and one long edge tore when the head turned. Returns how many points were eased."""
+    sk = Skeleton(rig)
+    cols = [sk.index[n] for n in names]
+    S = np.array([sk.skinning(p)[cols][:, :3, :] for p in checks(sk)])  # poses x bones x 3 x 4
+    Tm = T[mask[T].all(1)]
+    e = _edges(Tm)
+    L0 = np.linalg.norm(V[e[:, 0]] - V[e[:, 1]], axis=1)
+    e, L0 = e[L0 > 0], L0[L0 > 0]
+    eased = np.zeros(len(V), bool)
+    moved = np.ones(len(V), bool)  # only edges at points that just moved can change
+    for _ in range(EASE_ROUNDS):
+        act = moved[e[:, 0]] | moved[e[:, 1]]
+        act[act] = np.abs(W[e[act, 0]] - W[e[act, 1]]).sum(1) > 1e-3  # equal weights never stretch an edge
+        if not act.any():
+            break
+        ea = e[act]
+        pts, loc = np.unique(ea, return_inverse=True)
+        X = _carried(S, V[pts], W[pts])
+        loc = loc.reshape(-1, 2)
+        far = np.linalg.norm(X[:, loc[:, 0]] - X[:, loc[:, 1]], axis=2).max(0)
+        bad = ea[far > TEAR * L0[act]]
+        if not len(bad):
+            break
+        src, dst = np.r_[bad[:, 0], bad[:, 1]], np.r_[bad[:, 1], bad[:, 0]]
+        u, k = np.unique(src, return_inverse=True)
+        acc = np.zeros((len(u), W.shape[1]))
+        np.add.at(acc, k, W[dst])
+        new = (1 - EASE) * W[u] + EASE * acc / np.bincount(k)[:, None]
+        # Never collapse a face that held: blending two bones that turn far apart shrinks the skin
+        # between them (a robot's plates folded flat when their jumps were eased).
+        at = np.zeros(len(V), bool)
+        at[u] = True
+        tri = Tm[at[Tm].any(1)]
+        vt, lt = np.unique(tri, return_inverse=True)
+        lt = lt.reshape(-1, 3)
+        Wt = W[vt].copy()
+        Wt[np.searchsorted(vt, u)] = new
+        a0 = _areas(V[vt][None], lt)[0]
+        held = _areas(_carried(S, V[vt], W[vt]), lt) >= COLLAPSE * a0
+        lost = (held & (_areas(_carried(S, V[vt], Wt), lt) < COLLAPSE * a0)).any(0)
+        refuse = np.zeros(len(V), bool)
+        refuse[vt[lt[lost]].ravel()] = True
+        u, new = u[~refuse[u]], new[~refuse[u]]
+        if not len(u):
+            break
+        W[u] = new
+        eased[u] = True
+        moved[:] = False
+        moved[u] = True
+    return int(eased.sum())
+
+
+def _carried(S, P, W):
+    """Points P with weights W (rows) under linear blend skinning in every pose: poses x points x 3.
+    Each point's matrices are blended first (one matrix product), then it moves once per pose."""
+    cols = np.flatnonzero(W.any(0))
+    M = (W[:, cols] @ S[:, cols].transpose(1, 0, 2, 3).reshape(len(cols), -1)).reshape(len(P), len(S), 3, 4)
+    X = (M[..., :3] * P[:, None, None, :]).sum(3) + M[..., 3]
+    return X.transpose(1, 0, 2)
+
+
+def _areas(X, T):
+    """Triangle areas per pose: X poses x points x 3, T triangles into those points."""
+    return 0.5 * np.linalg.norm(np.cross(X[:, T[:, 1]] - X[:, T[:, 0]], X[:, T[:, 2]] - X[:, T[:, 0]]), axis=2)

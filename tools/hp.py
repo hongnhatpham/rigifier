@@ -12,6 +12,11 @@
                                           rig with this checkout's rigifier/ and judge its pose and
                                           weights cases (detection is not re-run); --sheet renders a
                                           contact sheet to out/hp/exp/NAME/. RF_* env vars pass through
+    python tools/hp.py rerig NAME...|all [--base HASH] [--sheet]
+                                          quick rig try: Rig Character again on each cached rig with
+                                          this checkout's rigifier/ (bones and controls rebuilt too) and
+                                          judge pose, weights, crumple and controls (RF_EXPORT=1: and
+                                          export); three at a time
     python tools/hp.py blend SCRIPT NAME [--exp] [--base HASH] [ARGS...]
                                           run a Blender script on NAME's cached rig (--exp: its last
                                           exp re-skin) and print the lines it starts with OUT
@@ -190,7 +195,76 @@ bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out, "rigged.blend"))
 '''
 
 
-def exp(args):
+RERIG = r'''"""Inside Blender: re-rig a cached character with an experimental rigifier/ (Rig Character on its
+rigged file: the rig is rebuilt, bones and controls included) and judge it with the suite's own
+measure.py and run.judge (unchanged). For quick tries only; the bench decides.
+    blender -b --python rerig.py -- EXPDIR REPO CACHED_FOLDER OUT_FOLDER"""
+import copy, json, os, sys, time
+import bpy
+exp, repo, src, out = sys.argv[sys.argv.index("--") + 1:][:4]
+for p in (os.path.join(repo, "evals", "rig"), os.path.join(repo, "tools"), exp):
+    sys.path.insert(0, p)
+bpy.ops.wm.open_mainfile(filepath=os.path.join(src, "rigged.blend"), load_ui=False)
+import rigifier
+from rigifier import pipeline
+import bl, measure, run
+old = json.load(open(os.path.join(src, "result.json"), encoding="utf-8"))
+for o in bpy.context.view_layer.objects:
+    o.select_set(False)
+cached = next(o for o in bpy.data.objects if pipeline.is_rig(o))
+bpy.context.view_layer.objects.active = cached  # Re-rig: Rig Character with the rig active
+cached.select_set(True)
+rigifier.register()
+t0 = time.time()
+got = bpy.ops.rigifier.rig()
+t_rig = time.time() - t0
+rig = next(o for o in bpy.data.objects if pipeline.is_rig(o))
+meshes = pipeline.skinned_meshes(rig)
+for line in rig.get("rf_summary", "").split(chr(10)):
+    print("EXP rig", line)
+for o in meshes:
+    for md in o.modifiers:
+        if md.type == "ARMATURE":
+            md.use_deform_preserve_volume = False
+new = copy.deepcopy(old)
+new["stretch"] = measure.deform(rig, meshes, old["height"])
+new["weights"] = measure.deform_weights(rig, meshes)
+new["drift"] = bl.rest_drift(rig)
+new["animator"] = bl.animator_check(rig)
+os.makedirs(out, exist_ok=True)
+blend = os.path.join(out, "rigged.blend")
+bpy.ops.wm.save_as_mainfile(filepath=blend)
+checks = ("pose", "weights", "crumple", "controls")
+if os.environ.get("RF_EXPORT"):
+    bl.do_export({"blend": blend, "out": out, "engines": ["UNITY", "UNREAL", "GODOT"], "keyer": measure.key_poses})
+    ex = json.load(open(os.path.join(out, "export.json")))
+    new["export"] = {e: {k: v["check"].get(k) for k in ("pose_error_mm", "missing_bones", "clips", "anim", "bones",
+                                                         "skinned_meshes")} for e, v in ex.items()}
+    checks += ("export",)
+new = json.loads(json.dumps(new, default=float))
+name = os.path.basename(src).rsplit("-", 1)[0]
+tally = []
+for c in (json.loads(l) for l in open(os.path.join(repo, "evals", "rig", "cases.jsonl"), encoding="utf-8") if l.strip()):
+    if c["character"] != name or c["check"] not in checks:
+        continue
+    ok, detail = run.judge(c, new)
+    was = run.judge(c, old)[0]
+    print(f"EXP {c['id']:34s} {'pass' if ok else 'FAIL'} (was {'pass' if was else 'FAIL'})  {detail[:400]}")
+    tally.append((c["id"].split("/")[1], ok, was))
+print(f"EXP SUMMARY {name:28s} {sum(t[1] for t in tally)}/{len(tally)} (was {sum(t[2] for t in tally)})"
+      f"  lost {[t[0] for t in tally if t[2] and not t[1]]}  won {[t[0] for t in tally if t[1] and not t[2]]}")
+for p in measure.POSES:
+    s, b = new["stretch"][p], old["stretch"][p]
+    print(f"EXP   {p:9s} tears {s['tears']:4d}/{b['tears']:<4d} big {s['big_tears']:3d}/{b['big_tears']:<3d} "
+          f"gaps {s['big_gaps']:3d}/{b['big_gaps']:<3d} lag {s['lag']:.4f}/{b['lag']:.4f} "
+          f"collapsed {s['collapsed_permille']:5.2f}/{b['collapsed_permille']:<5.2f} folds {s['folds_permille']:5.2f}/{b['folds_permille']:<5.2f} "
+          f"creases {s.get('creases_permille', 0):5.2f}/{b.get('creases_permille', 0):<5.2f}  (new/cached)")
+print(f"EXP seconds rig {t_rig:.1f}")
+json.dump(new, open(os.path.join(out, "result.json"), "w"), indent=1, default=str)
+'''
+
+
+def exp(args, script=RESKIN):
     """Re-skin cached rigs with this checkout's rigifier/ (uncommitted changes too) and judge them."""
     base = next((args[i + 1] for i, a in enumerate(args[:-1]) if a == "--base"), None)
     names = [a for i, a in enumerate(args) if not a.startswith("--") and (i == 0 or args[i - 1] != "--base")]
@@ -203,10 +277,11 @@ def exp(args):
        f"New-Item -ItemType Directory -Force '{EXP}\\exp','{EXP}\\out' | Out-Null")
     subprocess.run(["scp", "-q", "-r", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", os.path.join(LOCAL, "rigifier"),
                     f"{HOST}:{EXP.replace(chr(92), '/')}/exp/rigifier"], check=True)
-    tmp = os.path.join(LOCAL, "out", "reskin.py")
+    kind = "rerig" if script is RERIG else "reskin"
+    tmp = os.path.join(LOCAL, "out", f"{kind}.py")
     os.makedirs(os.path.dirname(tmp), exist_ok=True)
-    open(tmp, "w", encoding="utf-8").write(RESKIN)
-    scp(tmp, EXP + r"\reskin.py")
+    open(tmp, "w", encoding="utf-8").write(script)
+    scp(tmp, EXP + f"\\{kind}.py")
     base = base or _cache()
     env = "; ".join(f"$env:{k}='{v}'" for k, v in os.environ.items() if k.startswith("RF_"))
     blender = r"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe"
@@ -221,9 +296,9 @@ foreach ($n in @({','.join(f"'{n}'" for n in names)})) {{
   if (-not $d) {{ "EXP $n has no cached rig"; continue }}
   "EXP $n from $($d.Parent.Name)"
   Remove-Item -Recurse -Force "{EXP}\\out\\$n" -ErrorAction SilentlyContinue
-  while (@($procs | Where-Object {{ -not $_.HasExited }}).Count -ge 6) {{ Start-Sleep -Milliseconds 500 }}
+  while (@($procs | Where-Object {{ -not $_.HasExited }}).Count -ge {3 if script is RERIG else 6}) {{ Start-Sleep -Milliseconds 500 }}
   $procs += Start-Process -FilePath '{blender}' -NoNewWindow -PassThru -RedirectStandardOutput "{EXP}\\out\\$n.log" -RedirectStandardError "{EXP}\\out\\$n.err" `
-    -ArgumentList @('-b','--factory-startup','--disable-autoexec','--python','{EXP}\\reskin.py','--','{EXP}\\exp','{REPO}',$d.FullName,"{EXP}\\out\\$n")
+    -ArgumentList @('-b','--factory-startup','--disable-autoexec','--python','{EXP}\\{kind}.py','--','{EXP}\\exp','{REPO}',$d.FullName,"{EXP}\\out\\$n")
 }}
 $procs | Wait-Process
 foreach ($n in @({','.join(f"'{n}'" for n in names)})) {{
@@ -284,6 +359,8 @@ if __name__ == "__main__":
         fetch(rest)
     elif cmd == "exp":
         exp(rest)
+    elif cmd == "rerig":
+        exp(rest, RERIG)
     elif cmd == "blend":
         blend(rest)
     elif cmd == "ps":
