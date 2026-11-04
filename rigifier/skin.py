@@ -605,11 +605,12 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
                 "re-rig to keep arms and body apart")
     else:
         _keep_apart(W, Vw, Tw, rig, names, height, rep)
-    # The upper-arm fade only on coarse meshes: a dense body's shoulder blend is already smooth, and
-    # fading it there sharpened the armpit into tears.
+    # Only coarse meshes: a dense body's shoulder blend is already smooth, and fading it there
+    # sharpened the armpit into tears; on a dense body the hip fade draws a hard belt line across
+    # the belly and thighs in squat and twist (renders), though no check fails on it.
     if float(np.linalg.norm(Vb[Tb_local[:, 0]] - Vb[Tb_local[:, 1]], axis=1).mean()) > 1.5 * EDGE * height:
         _limb_roots(W, Vw, rig, names)
-    _hip_tops(W, Vw, rig, names)
+        _hip_tops(W, Vw, rig, names)
     _crotch(W, Vw, Tw, names, height)
     _twist_ramp(W, Vw, rig, names)
     bound = _bind_contacts(W, Vw, Tw, piece, holders, height)
@@ -979,8 +980,8 @@ HIP_FADE = 0.3  # share of a thigh's length above the hip joint by which the tor
 
 def _hip_tops(W, P, rig, names):
     """Torso skin above a hip joint (the buttock, the belly's sides) lets go of the thigh by
-    HIP_FADE of the thigh's length above the joint, so the blend sits near the pivot: bone heat left
-    the buttock following the thigh, and a sat-down thigh swung it forward."""
+    HIP_FADE of the thigh's length above the joint, so the blend sits near the pivot: on a coarse
+    mesh bone heat left the buttock following the thigh, and a sat-down thigh swung it forward."""
     col = {n: j for j, n in enumerate(names)}
     mw = rig.matrix_world
     torso = np.array([n.partition(".")[0].split("_0")[0] not in LEG_BONES + ARM_BONES for n in names])
