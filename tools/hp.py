@@ -15,6 +15,8 @@
     python tools/hp.py blend SCRIPT NAME [--exp] [--base HASH] [ARGS...]
                                           run a Blender script on NAME's cached rig (--exp: its last
                                           exp re-skin) and print the lines it starts with OUT
+    python tools/hp.py prune              keep only scores and logs for all but the newest code versions
+                                          (bench does it after every run)
     python tools/hp.py ps SCRIPT          run a PowerShell script there
 
 Scripts go over SSH base64-encoded (PowerShell would otherwise eat quotes and $).
@@ -104,12 +106,29 @@ Set-Location '{REPO}'
 python evals/rig/run.py --measure {names} | Out-Null
 python '{BENCH}' evals/rig {quoted}""", capture=True)
     print(out.strip())
+    prune()
     try:
         p = subprocess.run([sys.executable, os.path.join(LOCAL, "evals", "rig", "headline.py")],
                            input=out.strip().splitlines()[-1], capture_output=True, text=True)
         print(p.stdout.strip())
     except IndexError:
         pass
+
+
+KEEP = 4  # code versions whose rigged characters stay whole (for exp, blend and sheets)
+
+
+def prune():
+    """Keep the HP's disk from filling (a full set of rigged characters is about 1.3 GB per code
+    version): versions older than the KEEP newest keep only their scores and logs."""
+    cache = REPO + r"\evals\rig\.cache"
+    ps(f"""$keep = Get-ChildItem '{cache}' -Directory | Sort-Object LastWriteTime -Descending | Select-Object -First {KEEP} -ExpandProperty Name
+Get-ChildItem '{cache}' -Directory | Where-Object {{ $keep -notcontains $_.Name }} | ForEach-Object {{
+  Get-ChildItem $_.FullName -Directory | ForEach-Object {{
+    Get-ChildItem $_.FullName -File | Where-Object {{ @('result.json','blender.log','export.json') -notcontains $_.Name -and $_.Extension -ne '.png' }} | Remove-Item -Force
+    Get-ChildItem $_.FullName -Directory | Remove-Item -Recurse -Force
+  }}
+}}""")
 
 
 def measure(names):
@@ -286,6 +305,8 @@ if __name__ == "__main__":
         exp(rest)
     elif cmd == "blend":
         blend(rest)
+    elif cmd == "prune":
+        prune()
     elif cmd == "ps":
         print(ps(rest[0], capture=True))
     else:
