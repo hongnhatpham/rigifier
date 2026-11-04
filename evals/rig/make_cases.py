@@ -69,9 +69,9 @@ POSE_LINES = {
     "max_lag": 0.02,  # mid-limb skin may drift 2% of height from where its bone carries it (90th percentile)
     # Surface smeared past 3x its area (a tear spread over a dense mesh): clean poses stay under 0.5
     # per mille. Collapse (faces under 0.3x) and folds (edges bending 40 degrees more than at rest)
-    # do not tell a clean hip crease from a crumpled one, so they have no fixed line: each pose may
-    # not crumple more than the accepted version did (reference.json), see crumple_lines.
-    "max_collapsed": 1000.0, "max_folds": 1000.0, "max_smeared": 2.0,
+    # do not tell a clean hip crease from a crumpled one, so they have no fixed line here: the
+    # character's crumple case holds every pose to the accepted version (reference.json).
+    "max_collapsed": 1000.0, "max_smeared": 2.0,
 }
 # A pose may crumple a little more than the reference (noise, a real crease moving), never much:
 # the climb that traded armpit tears for pinches doubled collapse; the belt line across the hips
@@ -95,8 +95,9 @@ def rows(name, source, artist, joints, props, crumple=None):
     base = {"character": name, "source": source, **({"artist": True} if artist else {}),
             **({"props": props} if props else {})}
     out = [{"id": f"{name}/rigs", **base, "check": "rigs"}]
-    out += [{"id": f"{name}/{p}", **base, "check": "pose", "pose": p, **POSE_LINES, **(crumple or {}).get(p, {})}
-            for p in POSES]
+    out += [{"id": f"{name}/{p}", **base, "check": "pose", "pose": p, **POSE_LINES} for p in POSES]
+    if crumple:  # its own case, so a pose that already fails cannot crumple more unseen
+        out.append({"id": f"{name}/crumple", **base, "check": "crumple", "lines": crumple})
     out += [{"id": f"{name}/{c}", **base, "check": c} for c in ("weights", "controls", "export")]
     if joints:
         # The stylized bodies' variants took their answer from an old Rigifier rig that set the hips

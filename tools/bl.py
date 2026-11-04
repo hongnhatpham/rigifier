@@ -410,13 +410,15 @@ def animator_check(rig):
         for s in ("L", "R"):
             for to_ik in ((True, False) if limb == "arm" else (False, True)):
                 b = f"{end}.{s}"
-                before = (pb[b].head.copy(), pb[b].tail.copy())
+                ends = lambda p: (p.head.copy(), p.tail.copy(), p.head + p.x_axis * p.length)  # noqa: E731
+                before = ends(pb[b])
                 snap.snap_limb(ctx, rig, limb, s, to_ik)
                 switched.append((pb[f"{'c_hand_ik' if limb == 'arm' else 'c_foot_ik'}.{s}"]["ik"] >= 0.5) == to_ik)
-                # How far the hand or foot moves, head and tail, so a turn counts by the distance it
-                # carries the bone's end (a matrix entry has no unit, and read 0.018 "mm" on a 1.7 cm
-                # character whose bones moved under 0.001 mm).
-                err = max(mm(before[0], pb[b].head), mm(before[1], pb[b].tail))
+                # How far the hand or foot moves: its head, its tail, and a point off its side, so a
+                # turn counts by the distance it carries the bone (a roll about the bone's own axis
+                # moves only the side point). A matrix entry has no unit: it read 0.018 "mm" on a
+                # 1.7 cm character whose bones moved under 0.001 mm.
+                err = max(mm(a, c) for a, c in zip(before, ends(pb[b])))
                 key = f"{limb}_{'to_ik' if to_ik else 'to_fk'}"
                 worst[key] = max(worst.get(key, 0), err)
     out["snap"] = worst

@@ -12,9 +12,9 @@ Checks (millimetre lines scale with the character's height, measured from its me
              pieces that touched at rest, or the two sides of a split seam, pulling apart): none
              over 1% of height, at most `max_tears` / `max_gaps` over 0.4%; at most `max_stretched`
              per mille of edges past 2.5x; no small piece (a helmet, a cuff) bending more than 5%;
-             collapsed and smeared surface (faces under 0.3x or over 3x their area) and folds
-             (edges bending 40 degrees more than at rest) within lines; collapse and folds are
-             held to the accepted version's, per character and pose (reference.json)
+             collapsed and smeared surface (faces under 0.3x or over 3x their area) within lines
+  crumple    in every pose, folds (edges bending 40 degrees more than at rest) and collapsed
+             surface no more than the accepted version's (reference.json), plus 25% or 1 per mille
   weights    every vertex weighted by the rig's deform bones, at most 4 each, adding up to one
   controls   rest drift, IK/FK snap and space switch jumps under 0.1 mm per metre; an IK hand
              control stays put in Root space and follows in Chest space; the foot rolls on its
@@ -127,14 +127,22 @@ def judge(case, m):
         if s["collapsed_permille"] > case["max_collapsed"] or s["smeared_permille"] > case["max_smeared"]:
             bad.append(f"surface collapsed {s['collapsed_permille']}, smeared {s['smeared_permille']} per mille "
                        f"(lines {case['max_collapsed']}, {case['max_smeared']})")
-        if s["folds_permille"] > case.get("max_folds", 1000.0):
-            bad.append(f"skin crumples more than the accepted version: {s['folds_permille']} per mille of edges "
-                       f"fold past 40 degrees (line {case['max_folds']})")
         where = [f"longest tear at {s['longest_tear']['at']} ({s['longest_tear']['mesh']})"] if "longest_tear" in s else []
         where += [f"widest gap at {s['widest_gap']['at']} ({s['widest_gap']['meshes']})"] if "widest_gap" in s else []
         info = (f"crumpled {s['folds_permille']}, collapsed {s['collapsed_permille']}, smeared {s['smeared_permille']} "
                 f"per mille; worst stretch {s['worst']}x")
         return not bad, "; ".join(bad + where + [info])
+    if check == "crumple":
+        bad = []
+        for pose, line in case["lines"].items():
+            s = m["stretch"].get(pose, {})
+            if "error" in s:
+                bad.append(f"{pose}: {s['error']}")
+                continue
+            if s["folds_permille"] > line["max_folds"] or s["collapsed_permille"] > line["max_collapsed"]:
+                bad.append(f"{pose} folds {s['folds_permille']} (line {line['max_folds']}), collapsed "
+                           f"{s['collapsed_permille']} (line {line['max_collapsed']}) per mille")
+        return not bad, ("crumples more than the accepted version: " + "; ".join(bad)) if bad else "no pose crumples more"
     if check == "weights":
         w = m["weights"]
         return w["unweighted"] == 0 and w["max_influences"] <= 4 and w["bad_sum"] == 0, json.dumps(w)
