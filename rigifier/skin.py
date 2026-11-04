@@ -109,8 +109,10 @@ def _remove(ob):
 def weld(V, T, tol, group=None):
     """Merge vertices closer than about tol (within the same `group`, if given).
 
-    Returns welded V, T, the old->new index map and a mask of triangles that stay valid."""
-    key = np.floor(V / tol).astype(np.int64)
+    Returns welded V, T, the old->new index map and a mask of triangles that stay valid. Rounded,
+    not floored: a mirrored mesh's halves meet at x = 0, which flooring makes a cell border, so
+    the seam's twin points (+0 and -0) would never merge and the seam would open."""
+    key = np.round(V / tol).astype(np.int64)
     if group is not None:
         key = np.concatenate([np.asarray(group, np.int64)[:, None], key], 1)
     _, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
@@ -327,7 +329,9 @@ def blend(Vs, Ts, Ws, P, Tp, k=8):
         for c, (_, j, d) in enumerate(hits):
             idx[i, c], dist[i, c] = j, d
     w = (1.0 - dist[:, :k] / np.maximum(dist[:, k:], 1e-12)) ** 2
-    w *= (np.einsum("ij,ikj->ik", Np, Ns[idx[:, :k]]) > 0.0)
+    # Fade by how much each neighbour faces the same way, rather than cutting at a right angle: in a
+    # crease (the back of the armpit) the cut would flip between neighbouring points and leave noise.
+    w *= np.clip(np.einsum("ij,ikj->ik", Np, Ns[idx[:, :k]]), 0.0, None)
     out = np.zeros((len(P), Ws.shape[1]))
     for a in range(0, len(P), 20000):  # in chunks: k rows of weights per point add up fast
         b = slice(a, a + 20000)
@@ -357,9 +361,11 @@ def _barycentric(p, a, b, c):
 
 def passes(V, T, height):
     """Smoothing passes that blend over the same share of the body at any mesh density: a pass
-    reaches one edge further, and blending spreads with the square root of the passes."""
+    reaches one edge further, and blending spreads with the square root of the passes. A coarse
+    game mesh gets fewer than SMOOTH: there each edge spans a good part of a limb, and four passes
+    carried the clavicle halfway down the upper arm."""
     edge = float(np.linalg.norm(V[T[:, 0]] - V[T[:, 1]], axis=1).mean()) / max(height, 1e-9)
-    return int(min(max(SMOOTH, round(SMOOTH * (EDGE / max(edge, 1e-9)) ** 2)), 80))
+    return int(min(max(1, round(SMOOTH * (EDGE / max(edge, 1e-9)) ** 2)), 80))
 
 
 def smooth(W, T, iterations, factor=0.5):
@@ -434,6 +440,15 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     rig["rf_max_weights"] = int(max_influences)
     height = float(rig.get("rf_height", 1.8))
     names = [b.name for b in rig.data.bones if b.use_deform and b.get(ROLE) != "root"]
+    # Weights live in the mesh, so pieces sharing one (a mirrored copy made with Alt+D) would end
+    # up with the weights of whichever was written last: give each its own.
+    shared = 0
+    for ob in objects:
+        if ob.data.users > 1:
+            ob.data = ob.data.copy()
+            shared += 1
+    if shared:
+        rep.add(f"{shared} mesh(es) shared their data with another object; each now has its own")
     dg = context.evaluated_depsgraph_get()
     for ob in objects:
         for m in ob.modifiers:
@@ -446,6 +461,10 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         V, T = _evaluated(ob, dg)
         if len(V) == 0 or len(T) == 0:
             continue
+        if ob.matrix_world.determinant() < 0:
+            # A mirrored copy (scale -1) turns its faces inside out in world space; bone heat goes by
+            # which way faces look, and weighted the inside-out piece to the bones at its ends.
+            T = T[:, ::-1]
         parts.append((ob, offset, len(V)))
         Vs.append(V)
         Ts.append(T + offset)
@@ -454,8 +473,9 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         raise RuntimeError("Nothing to skin: the selected meshes have no faces.")
     Vall, Tall = np.concatenate(Vs), np.concatenate(Ts)
     tri_obj = np.concatenate([np.full(len(T), i) for i, T in enumerate(Ts)])
-    vert_obj = np.concatenate([np.full(len(V), i) for i, V in enumerate(Vs)])
-    Vw, Tw, inv, ok = weld(Vall, Tall, 1e-4 * height, vert_obj)  # seams live inside one object
+    # Across objects too: game characters often come split into head, torso and legs that share
+    # their border points, and solved apart those borders get different weights and open up.
+    Vw, Tw, inv, ok = weld(Vall, Tall, 1e-4 * height)
     Tw, tri_obj = Tw[ok], tri_obj[ok]
     rep.add(f"welded {len(Vall)} -> {len(Vw)} points")
 
@@ -496,6 +516,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     elif len(Vb) > LIGHT:
         Vd, Td = decimated(context, Vb, Tb_local, LIGHT / len(Vb))
         Wd = smooth(heat(context, rig, Vd, Td, names, height), Td, passes(Vd, Td, height))
+        _shoulders(Wd, Vd, Td, names, height)
         if (Wd.sum(1) > 0).mean() < 0.97:
             rep.add(f"{len(Vb)} body points: bone heat failed on a lighter copy, using a voxel copy")
             Wb = None
@@ -504,6 +525,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
             Wb = blend(Vd, Td, Wd, Vb, Tb_local)
     else:
         Wb = smooth(heat(context, rig, Vb, Tb_local, names, height), Tb_local, passes(Vb, Tb_local, height))
+        _shoulders(Wb, Vb, Tb_local, names, height)
     bad_pieces = []
     if Wb is not None:
         got = Wb.sum(1) > 0
@@ -546,14 +568,53 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
                 rigid += 1
         rep.add(f"{len(np.unique(piece[others]))} loose piece(s) follow the body, {rigid} of them rigidly")
 
+    # Props: an object made only of loose pieces with no mirror twin (a gun, a knife, a bat) moves
+    # rigidly with the bone that carries most of it, a finger counting as its hand. Taking the
+    # weights of the skin it touches, it would bend with every finger.
+    from .detect import FINGERS, _props
+    prop = _props(Vw, Tw)
+    if prop is not None:
+        col = {n: j for j, n in enumerate(names)}
+        carrier = np.arange(len(names))
+        for j, n in enumerate(names):
+            base, _, sd = n.partition(".")
+            if base.split("_0")[0] in FINGERS and f"hand.{sd}" in col:
+                carrier[j] = col[f"hand.{sd}"]
+        # A one-sided piece the user gave its own bones (Add Part: a single horn, a tentacle) bends.
+        part_cols = {j for j, n in enumerate(names) if str(rig.data.bones[n].get(ROLE, "")).startswith("part:")}
+        props = 0
+        for i, (ob, off, count) in enumerate(parts):
+            mine = tri_obj == i
+            if not mine.any() or prop[mine].mean() < 0.9:
+                continue
+            m = np.unique(Tw[mine])
+            if any(part_cols & held.get(pc, set()) for pc in np.unique(piece[m])):
+                continue
+            j = int(np.argmax(np.bincount(carrier, weights=W[m].sum(0), minlength=len(names))))
+            W[m] = 0.0
+            W[m, j] = 1.0
+            props += 1
+        if props:
+            rep.add(f"{props} prop(s) move rigidly with the bone that carries them")
+
     regions = rig.get("rf_regions")
     if regions and (rig.get("rf_regions_key") != mesh_key([pt[0] for pt in parts])
-                    or not any(k.startswith("body") for k in regions.keys())):
+                    or (any(k.startswith("arm.") for k in regions.keys())
+                        and not any(k.startswith("body") for k in regions.keys()))):
         rep.add("the meshes changed since rigging (or it was rigged by an older Rigifier); "
                 "re-rig to keep arms and body apart")
     else:
         _keep_apart(W, Vw, Tw, rig, names, height, rep)
+    # The upper-arm fade only on coarse meshes: a dense body's shoulder blend is already smooth, and
+    # fading it there sharpened the armpit into tears.
+    if float(np.linalg.norm(Vb[Tb_local[:, 0]] - Vb[Tb_local[:, 1]], axis=1).mean()) > 1.5 * EDGE * height:
+        _limb_roots(W, Vw, rig, names)
+    _hip_tops(W, Vw, rig, names)
+    _crotch(W, Vw, Tw, names, height)
     _twist_ramp(W, Vw, rig, names)
+    bound = _bind_contacts(W, Vw, Tw, piece, holders, height)
+    if bound:
+        rep.add(f"{bound} points where pieces touch move together")
 
     # 5. Clean, and give any vertex left without weights its nearest bone.
     W = clean(W, max_influences)
@@ -580,6 +641,8 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
 
 
 ARMPIT = 0.04  # the band under the armpit (share of height) where keeping arm and body apart fades in
+CROTCH = 0.04  # the same band under the crotch, for legs pressed together
+LEG_BONES = ("thigh", "shin", "foot", "toe")
 ARM_BONES = ("upperarm", "forearm", "forearm_twist", "hand", "thumb", "index", "middle", "ring", "pinky")
 
 
@@ -596,110 +659,119 @@ def mesh_key(objects):
 
 
 def region_labels(P, T, rig, height):
-    """Label each point arm.L / arm.R / body from the marks detection left, grown along the mesh's
-    edges, below the armpits. Returns (labels, {name: code}, armpit z) or None."""
+    """Label points from the marks detection left, grown along the mesh's own edges. Two systems,
+    each (labels, {name: code}, fade): arm.L / arm.R / body below the armpits, and leg.L / leg.R below
+    the crotch. fade rises from 0 at the armpit or crotch to 1 a band under it. Returns a list."""
     regions = rig.get("rf_regions")
     if not regions:
-        return None
+        return []
     from mathutils.kdtree import KDTree
     mw = np.array(rig.matrix_world)
     world = {k: np.array(v, np.float64).reshape(-1, 3) @ mw[:3, :3].T + mw[:3, 3]
              for k, v in regions.items() if len(v)}
     arms = {k: v for k, v in world.items() if k.startswith("arm.")}
+    legs = {k: v for k, v in world.items() if k.startswith("leg.")}
     bodies = [v for k, v in world.items() if k.startswith("body")]
-    if not arms or not bodies:
-        return None
-    keys = sorted(arms) + ["body"]
-    code = {k: i for i, k in enumerate(keys)}
-    # Seeds: only vertices the slices cut through on a known surface, the arm's own curve or the
-    # torso's. Nothing is guessed from distance, so a hand beyond the trace keeps its arm's label.
-    marks = list(arms.items()) + [("body", np.concatenate(bodies))]
-    pts = np.concatenate([v for _, v in marks])
-    owner = np.concatenate([np.full(len(v), code[k]) for k, v in marks])
+    systems = []
+    if arms and bodies:
+        systems.append((dict(arms, body=np.concatenate(bodies)), min(float(v[:, 2].max()) for v in arms.values()),
+                        ARMPIT))
+    if len(legs) == 2:
+        systems.append((legs, min(float(v[:, 2].max()) for v in legs.values()), CROTCH))
+    if not systems:
+        return []
     kd = KDTree(len(P))
     for i, p in enumerate(P):
         kd.insert(p, i)
     kd.balance()
-    lab = np.full(len(P), -1)
-    exact = 1e-3 * height
-    for p, o in zip(pts, owner):
-        _, i, d = kd.find(p)
-        if d is not None and d < exact:
-            lab[i] = o
-    if (lab >= 0).sum() == 0:
-        return None
-    # Grow the labels outward along the mesh's own edges, one ring at a time from the newest
-    # vertices: touching surfaces share no edge, so a hand on a hip cannot pass its label over.
     e = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
     e = np.concatenate([e, e[:, ::-1]])
     e = e[np.argsort(e[:, 0], kind="stable")]
     start = np.searchsorted(e[:, 0], np.arange(len(P) + 1))
-    front = np.flatnonzero(lab >= 0)
-    while len(front):
-        counts = start[front + 1] - start[front]
-        idx = np.repeat(start[front], counts) + (np.arange(counts.sum()) - np.repeat(np.cumsum(counts) - counts, counts))
-        src, dst = np.repeat(front, counts), e[idx, 1]
-        fresh = lab[dst] < 0
-        src, dst = src[fresh], dst[fresh]
-        dst, first = np.unique(dst, return_index=True)
-        lab[dst] = lab[src[first]]
-        front = dst
-    top = min(float(v[:, 2].max()) for v in arms.values())  # where the arms leave the body
-    lab[P[:, 2] > top] = -1
-    return lab, code, top
+    out = []
+    for marks, top, band in systems:
+        keys = sorted(marks)
+        code = {k: i for i, k in enumerate(keys)}
+        # Seeds: only vertices the slices cut through on a known surface (an arm's or a leg's own
+        # curve, or the torso's). Nothing is guessed from distance, so a hand beyond the trace keeps
+        # its arm's label.
+        lab = np.full(len(P), -1)
+        exact = 1e-3 * height
+        for k in keys:
+            for p in marks[k]:
+                _, i, d = kd.find(p)
+                if d is not None and d < exact:
+                    lab[i] = code[k]
+        if (lab >= 0).sum() == 0:
+            continue
+        # Grow the labels outward along the mesh's own edges, one ring at a time from the newest
+        # vertices: touching surfaces share no edge, so a hand on a hip cannot pass its label over.
+        front = np.flatnonzero(lab >= 0)
+        while len(front):
+            counts = start[front + 1] - start[front]
+            idx = np.repeat(start[front], counts) + (np.arange(counts.sum()) - np.repeat(np.cumsum(counts) - counts, counts))
+            src, dst = np.repeat(front, counts), e[idx, 1]
+            fresh = lab[dst] < 0
+            src, dst = src[fresh], dst[fresh]
+            dst, first = np.unique(dst, return_index=True)
+            lab[dst] = lab[src[first]]
+            front = dst
+        lab[P[:, 2] > top] = -1  # above where the arms leave the body, or the legs meet
+        out.append((lab, code, np.clip((top - P[:, 2]) / (band * height), 0.0, 1.0)))
+    return out
+
+
+def _allowed(region, name):
+    """Whether skin labelled `region` may keep bone `name`."""
+    base, _, sd = name.partition(".")
+    base = base.split("_0")[0]
+    if region.startswith("arm."):
+        return (base in ARM_BONES and sd == region[-1]) or name == f"clavicle.{region[-1]}"
+    if region.startswith("leg."):
+        return not (base in LEG_BONES and sd and sd != region[-1])
+    return base not in ARM_BONES  # the body
 
 
 def _keep_apart(W, P, T, rig, names, height, rep):
-    """Where an arm hangs against the body, bone heat lets each pull the other's skin. Detection
-    sliced them apart (rig["rf_regions"]): arm skin keeps only its arm's bones, body skin loses
-    the arm bones."""
-    got = region_labels(P, T, rig, height)
-    if got is None:
-        return
-    lab, code, top = got
-    def is_arm(name, side=None):
-        base, _, sd = name.partition(".")
-        return base.split("_0")[0] in ARM_BONES and (side is None or sd == side)
-
+    """Where an arm hangs against the body, or legs press together, bone heat lets each pull the
+    other's skin. Detection sliced them apart (rig["rf_regions"]): arm skin keeps only its arm's
+    bones, body skin loses the arm bones, and each leg's skin loses the other leg's bones."""
     cols = np.arange(len(names))
-    original = W.copy()
-    # Apart below the armpit, fading in over the band just under it: the crease itself must stay
-    # one skin, or all of its opening lands on a single ring of edges when the arm rises.
-    fade = np.clip((top - P[:, 2]) / (ARMPIT * height), 0.0, 1.0)[:, None]
-    allowed = {}
-    for k, i in code.items():
-        if k.startswith("arm."):
-            side = k[-1]
-            allowed[i] = np.array([is_arm(n, side) or n == f"clavicle.{side}" for n in names])
-        else:
-            allowed[i] = np.array([not is_arm(n) for n in names])
-    before = W.sum(1)
-    for i, ok in allowed.items():
-        W[np.ix_(lab == i, cols[~ok])] = 0.0
-    after = W.sum(1)
-    fixed = int((after < before - 1e-6).sum())
-    # Skin the other side mostly pulled (thigh under a hanging hand) keeps only crumbs of its own
-    # bones: refill it from its neighbours instead.
-    weak = (lab >= 0) & (after < 0.25 * before)
-    if weak.any():
-        _fill(W, T, weak)
+    fixed = 0
+    for lab, code, fade in region_labels(P, T, rig, height):
+        original = W.copy()
+        fade = fade[:, None]
+        allowed = {i: np.array([_allowed(k, n) for n in names]) for k, i in code.items()}
+        before = W.sum(1)
         for i, ok in allowed.items():
             W[np.ix_(lab == i, cols[~ok])] = 0.0
-    for i, ok in allowed.items():
-        empty = (lab == i) & (W.sum(1) == 0)
-        if empty.any():  # nothing allowed reached it: take the nearest allowed bone
-            segs = [(np.array(rig.matrix_world @ rig.data.bones[n].head_local),
-                     np.array(rig.matrix_world @ rig.data.bones[n].tail_local)) for n in names]
-            j = np.flatnonzero(ok)
-            W[np.flatnonzero(empty), j[nearest_bone(P[empty], [segs[c] for c in j])]] = 1.0
-    # Blend back toward the original weights near the armpit, so there is no step.
-    W[:] = fade * W + (1.0 - fade) * original
-    rep.add(f"kept arm and body skin apart on {fixed} points")
+        after = W.sum(1)
+        fixed += int((after < before - 1e-6).sum())
+        # Skin the other side mostly pulled (thigh under a hanging hand) keeps only crumbs of its
+        # own bones: refill it from its neighbours instead.
+        weak = (lab >= 0) & (after < 0.25 * before)
+        if weak.any():
+            _fill(W, T, weak)
+            for i, ok in allowed.items():
+                W[np.ix_(lab == i, cols[~ok])] = 0.0
+        for i, ok in allowed.items():
+            empty = (lab == i) & (W.sum(1) == 0)
+            if empty.any():  # nothing allowed reached it: take the nearest allowed bone
+                segs = [(np.array(rig.matrix_world @ rig.data.bones[n].head_local),
+                         np.array(rig.matrix_world @ rig.data.bones[n].tail_local)) for n in names]
+                j = np.flatnonzero(ok)
+                W[np.flatnonzero(empty), j[nearest_bone(P[empty], [segs[c] for c in j])]] = 1.0
+        # Blend back toward the weights before near the armpit or crotch, so there is no step: the
+        # crease itself must stay one skin, or all of its opening lands on a single ring of edges.
+        W[:] = fade * W + (1.0 - fade) * original
+    if fixed:
+        rep.add(f"kept touching limbs' skin apart on {fixed} points")
 
 
 def _fill(W, T, holes, passes=4):
     """Rewrite rows `holes` from the rows around them: ring by ring inward from the edge of the
-    hole, then a few averaging passes so the fill blends in."""
+    hole, then averaging passes so the fill blends in. Ring copying leaves streaks across a hole many
+    rings deep (a dense mesh under a resting hand), so the passes grow with the depth."""
     e = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
     e = np.concatenate([e, e[:, ::-1]])
     e = np.unique(e[holes[e[:, 0]]], axis=0)
@@ -711,6 +783,7 @@ def _fill(W, T, holes, passes=4):
         np.add.at(acc, k, W[src])
         return u, acc / np.bincount(k)[:, None]
 
+    rings = 0
     while todo.any():
         ring = todo[e[:, 0]] & ~todo[e[:, 1]]
         if not ring.any():
@@ -718,9 +791,218 @@ def _fill(W, T, holes, passes=4):
         u, avg = average(e[ring, 0], e[ring, 1])
         W[u] = avg
         todo[u] = False
+        rings += 1
+    if not len(e):
+        return
+    e = e[np.argsort(e[:, 0], kind="stable")]
+    u, starts, cnt = np.unique(e[:, 0], return_index=True, return_counts=True)
+    cols = np.flatnonzero(W[np.unique(e)].any(0))
+    for _ in range(max(passes, min(4 * rings, 200))):
+        avg = np.add.reduceat(W[e[:, 1]][:, cols], starts) / cnt[:, None]
+        W[np.ix_(u, cols)] = 0.5 * W[np.ix_(u, cols)] + 0.5 * avg
+
+
+LIMB_FADE = 0.35  # share of an upper arm past which its skin no longer follows the torso
+
+
+def _limb_roots(W, P, rig, names):
+    """Skin that mostly follows an upper arm lets go of the torso's bones (clavicle, spine) by
+    LIMB_FADE of the way down the arm. Bone heat and smoothing carry the shoulder's blend down a
+    coarse arm's few rings, and raised, that skin lags its bone. (The same for thighs cost the hips
+    their give in sit and kick: their skin keeps the pelvis's share.)"""
+    col = {n: j for j, n in enumerate(names)}
+    mw = rig.matrix_world
+    for root, chain in (("upperarm", ARM_BONES),):
+        for s in ("L", "R"):
+            j = col.get(f"{root}.{s}")
+            if j is None:
+                continue
+            torso = np.array([n.partition(".")[0].split("_0")[0] not in chain for n in names])
+            b = rig.data.bones[f"{root}.{s}"]
+            h, t = np.array(mw @ b.head_local), np.array(mw @ b.tail_local)
+            d = t - h
+            u = ((P - h) @ d) / max(d @ d, 1e-12)
+            m = (W.argmax(1) == j) & (u > 0)
+            if not m.any():
+                continue
+            keep = np.clip(1.0 - u[m] / LIMB_FADE, 0.0, 1.0)[:, None]
+            rows = W[m]
+            moved = (rows[:, torso] * (1.0 - keep)).sum(1)
+            rows[:, torso] *= keep
+            rows[:, j] += moved
+            W[m] = rows
+
+
+def _relax(W, T, mask, passes, factor=0.5):
+    """Average the rows in `mask` with their neighbours' `passes` times (the others stay put)."""
+    e = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    e = np.concatenate([e, e[:, ::-1]])
+    e = e[mask[e[:, 0]]]
+    if not len(e) or passes <= 0:
+        return
+    e = e[np.argsort(e[:, 0], kind="stable")]
+    u, starts, cnt = np.unique(e[:, 0], return_index=True, return_counts=True)
+    cols = np.flatnonzero(W[np.unique(e)].any(0))
     for _ in range(passes):
-        u, avg = average(e[:, 0], e[:, 1])
-        W[u] = 0.5 * W[u] + 0.5 * avg
+        avg = np.add.reduceat(W[e[:, 1]][:, cols], starts) / cnt[:, None]
+        W[np.ix_(u, cols)] = (1 - factor) * W[np.ix_(u, cols)] + factor * avg
+
+
+def _rings(T, mask, n):
+    """mask grown by n rings of the mesh's edges."""
+    e = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    m = mask.copy()
+    for _ in range(n):
+        g = m.copy()
+        g[e[m[e[:, 0]], 1]] = True
+        g[e[m[e[:, 1]], 0]] = True
+        m = g
+    return m
+
+
+SHOULDER = 40  # extra smoothing passes over a shoulder's blend, at typical density (3 rings wider)
+
+
+def _shoulders(W, V, T, names, height):
+    """Widen the blend where each upper arm meets the torso, on meshes no coarser than typical.
+
+    Raised overhead from an A pose an arm turns about 115 degrees, and bone heat's blend in the
+    armpit is narrow: its back fold tore. The smoothing reaches the same share of the body at any
+    density. (Coarse meshes need the opposite: see _limb_roots.)"""
+    k = EDGE * height / max(float(np.linalg.norm(V[T[:, 0]] - V[T[:, 1]], axis=1).mean()), 1e-12)
+    if k < 1 / 1.5:
+        return
+    passes, rings = min(int(round(SHOULDER * k * k)), 200), int(round(3 * k))
+    col = {n: j for j, n in enumerate(names)}
+    torso = np.array([n.partition(".")[0].split("_0")[0] not in LEG_BONES + ARM_BONES for n in names])
+    for s in ("L", "R"):
+        j = col.get(f"upperarm.{s}")
+        if j is None:
+            continue
+        zone = (W[:, j] > 0.02) & (W[:, torso].sum(1) > 0.02)
+        _relax(W, T, _rings(T, zone, rings), passes)
+
+
+CROTCH_PASSES = 10  # smoothing passes over the crotch's blend between the thighs, at typical density
+
+
+def _crotch(W, V, T, names, height):
+    """Widen the blend between the two thighs at the crotch, on meshes no coarser than typical:
+    where it is narrow, a seam down the middle (between legs pressed together, a trouser seam) has
+    one thigh on one side and the other thigh on the other, and tears when one leg lifts."""
+    k = EDGE * height / max(float(np.linalg.norm(V[T[:, 0]] - V[T[:, 1]], axis=1).mean()), 1e-12)
+    col = {n: j for j, n in enumerate(names)}
+    if k < 1 / 1.5 or "thigh.L" not in col or "thigh.R" not in col:
+        return
+    zone = (W[:, col["thigh.L"]] > 0.02) & (W[:, col["thigh.R"]] > 0.02)
+    _relax(W, T, _rings(T, zone, max(int(round(k)), 1)), min(int(round(CROTCH_PASSES * k * k)), 200))
+
+
+TOUCH = 0.001  # points of two pieces closer than this share of height touch
+FEW = 6  # touching pairs between two pieces that still count as meeting at a point, not lying along
+
+
+def _bind_contacts(W, P, T, piece, holders, height):
+    """Points of two different pieces that touch at rest (a blockout's thighs, armour on a body, a
+    layer of clothes) take the same weights, the average of theirs, so they move together instead
+    of opening a gap. Only pieces with bones inside them: a loose layer (hair, a scarf) already takes
+    the body's weights where it lies, and a single point of it bound to what it brushes would tear.
+    Rigid pieces (eyeballs) keep theirs: an eyelid must not ride the eye. Returns how many points
+    were bound."""
+    from mathutils.kdtree import KDTree
+    ids, inv, cnt = np.unique(piece, return_inverse=True, return_counts=True)
+    if len(ids) < 2:
+        return 0
+    top = W.argmax(1)
+    one = W.max(1) > 0.999
+    rigid = np.ones(len(ids), bool)  # every point of the piece on one and the same bone
+    np.logical_and.at(rigid, inv, one)
+    first = np.full(len(ids), -1)
+    first[inv[::-1]] = top[::-1]
+    same = np.ones(len(ids), bool)
+    np.logical_and.at(same, inv, top == first[inv])
+    rigid &= same
+    flex = ~rigid[inv] & np.isin(piece, list(holders))
+    r = TOUCH * height
+    small = np.flatnonzero(flex & (inv != np.argmax(cnt)))  # a contact always has a side off the biggest piece
+    if not len(small):
+        return 0
+    lo, hi = P[small].min(0) - r, P[small].max(0) + r
+    cand = np.flatnonzero(flex & (P >= lo).all(1) & (P <= hi).all(1))
+    kd = KDTree(len(cand))
+    for k, i in enumerate(cand):
+        kd.insert(P[i], k)
+    kd.balance()
+    pairs = [(i, cand[k]) for i in small for _, k, _ in kd.find_range(P[i], r) if inv[cand[k]] != inv[i]]
+    if not pairs:
+        return 0
+    pairs = np.array(pairs)
+    # Only where two pieces meet at a point or two (primitives' corners): pieces lying along each
+    # other (a layer of clothes) touch at many points and already match where they lie.
+    a, b = np.minimum(inv[pairs[:, 0]], inv[pairs[:, 1]]), np.maximum(inv[pairs[:, 0]], inv[pairs[:, 1]])
+    _, which, many = np.unique(a * len(ids) + b, return_inverse=True, return_counts=True)
+    pairs = pairs[many[which.ravel()] <= FEW]
+    if not len(pairs):
+        return 0
+    # Points touching each other in a chain share one average.
+    pts, local = np.unique(pairs, return_inverse=True)
+    grp = _groups(len(pts), local.reshape(-1, 2))
+    acc = np.zeros((grp.max() + 1, W.shape[1]))
+    np.add.at(acc, grp, W[pts])
+    W[pts] = acc[grp] / np.bincount(grp)[grp][:, None]
+    # Blend the change into the rings around, or each bound point would stand out of its piece.
+    bound = np.zeros(len(W), bool)
+    bound[pts] = True
+    _relax(W, T, _rings(T, bound, 2) & ~bound, 6)
+    return len(pts)
+
+
+def _groups(n, E):
+    """Connected group label for n items joined by pairs E."""
+    parent = np.arange(n)
+    while True:
+        a, b = parent[E[:, 0]], parent[E[:, 1]]
+        m = a != b
+        if not m.any():
+            return np.unique(parent, return_inverse=True)[1]
+        E = E[m]
+        np.minimum.at(parent, np.maximum(a[m], b[m]), np.minimum(a[m], b[m]))
+        while True:
+            jumped = parent[parent]
+            if (jumped == parent).all():
+                break
+            parent = jumped
+
+
+HIP_FADE = 0.3  # share of a thigh's length above the hip joint by which the torso's skin lets go of it
+
+
+def _hip_tops(W, P, rig, names):
+    """Torso skin above a hip joint (the buttock, the belly's sides) lets go of the thigh by
+    HIP_FADE of the thigh's length above the joint, so the blend sits near the pivot: bone heat left
+    the buttock following the thigh, and a sat-down thigh swung it forward."""
+    col = {n: j for j, n in enumerate(names)}
+    mw = rig.matrix_world
+    torso = np.array([n.partition(".")[0].split("_0")[0] not in LEG_BONES + ARM_BONES for n in names])
+    if not torso.any():
+        return
+    for s in ("L", "R"):
+        j = col.get(f"thigh.{s}")
+        if j is None:
+            continue
+        b = rig.data.bones[f"thigh.{s}"]
+        h, t = np.array(mw @ b.head_local), np.array(mw @ b.tail_local)
+        d = t - h
+        u = ((P - h) @ d) / max(d @ d, 1e-12)
+        m = (u < 0) & (W[:, j] > 0) & (W[:, torso].sum(1) > 0)
+        if not m.any():
+            continue
+        keep = np.clip(1.0 + u[m] / HIP_FADE, 0.0, 1.0)
+        moved = W[m, j] * (1.0 - keep)
+        rows = W[m][:, torso]
+        rows += moved[:, None] * rows / rows.sum(1, keepdims=True)  # to the torso bones it already has
+        W[np.ix_(np.flatnonzero(m), np.flatnonzero(torso))] = rows
+        W[m, j] *= keep
 
 
 def _twist_ramp(W, P, rig, names):
