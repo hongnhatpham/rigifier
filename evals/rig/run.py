@@ -98,7 +98,8 @@ def judge(case, m):
         if m["topology_changed"]:
             bad.append(f"meshes whose points changed: {m['topology_changed']}")
         if not m.get("faces_front"):
-            bad.append("the rig faces away (its toes point back): the character was turned the wrong way")
+            bad.append("the rig faces the wrong way (its toes point back, or its left limbs sit on the "
+                       "character's right): the character was turned the wrong way")
         if abs(m["rig_height"] - m["height"]) > 0.1 * m["height"]:
             bad.append(f"the rig thinks the character is {m['rig_height']} tall, it is {m['height']}")
         return not bad, "; ".join(bad) or f"rigged in {m.get('seconds')} s"

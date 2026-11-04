@@ -817,6 +817,16 @@ def main():
         toes = [b for b in rig.data.bones if b.get("rf_role", "").startswith("toe.")]
         res["faces_front"] = bool(toes) and all((rig.matrix_world.to_3x3() @ (b.tail_local - b.head_local)).y < 0
                                                for b in toes)
+        # The rig always faces front by its own toes; a character turned the wrong way shows as the
+        # rig's left limbs sitting on the answer's right ones.
+        by_role = {b.get("rf_role"): rig.matrix_world @ b.head_local for b in rig.data.bones if b.get("rf_role")}
+        swapped = []
+        for joint, role in (("shoulder", "upperarm"), ("hip", "thigh")):
+            if answer and all(f"{joint}.{s}" in answer for s in "LR") and all(f"{role}.{s}" in by_role for s in "LR"):
+                left = Vector(answer[f"{joint}.L"])
+                swapped.append((left - by_role[f"{role}.L"]).length > (left - by_role[f"{role}.R"]).length)
+        if swapped and all(swapped):  # both, so one badly placed joint is not taken for a turn
+            res["faces_front"] = False
         res["topology_changed"] = sorted(o.name for o in meshes if len(o.data.vertices) != counts[o.name])
         if answer:
             res["answer"] = answer
