@@ -610,6 +610,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     if float(np.linalg.norm(Vb[Tb_local[:, 0]] - Vb[Tb_local[:, 1]], axis=1).mean()) > 1.5 * EDGE * height:
         _limb_roots(W, Vw, rig, names)
         _hip_tops(W, Vw, rig, names)
+    _crotch(W, Vw, Tw, names, height)
     _twist_ramp(W, Vw, rig, names)
     bound = _bind_contacts(W, Vw, Tw, piece, holders, height)
     if bound:
@@ -880,6 +881,21 @@ def _shoulders(W, V, T, names, height):
             continue
         zone = (W[:, j] > 0.02) & (W[:, torso].sum(1) > 0.02)
         _relax(W, T, _rings(T, zone, rings), passes)
+
+
+CROTCH_PASSES = 10  # smoothing passes over the crotch's blend between the thighs, at typical density
+
+
+def _crotch(W, V, T, names, height):
+    """Widen the blend between the two thighs at the crotch, on meshes no coarser than typical:
+    where it is narrow, a seam down the middle (between legs pressed together, a trouser seam) has
+    one thigh on one side and the other thigh on the other, and tears when one leg lifts."""
+    k = EDGE * height / max(float(np.linalg.norm(V[T[:, 0]] - V[T[:, 1]], axis=1).mean()), 1e-12)
+    col = {n: j for j, n in enumerate(names)}
+    if k < 1 / 1.5 or "thigh.L" not in col or "thigh.R" not in col:
+        return
+    zone = (W[:, col["thigh.L"]] > 0.02) & (W[:, col["thigh.R"]] > 0.02)
+    _relax(W, T, _rings(T, zone, max(int(round(k)), 1)), min(int(round(CROTCH_PASSES * k * k)), 200))
 
 
 TOUCH = 0.001  # points of two pieces closer than this share of height touch
