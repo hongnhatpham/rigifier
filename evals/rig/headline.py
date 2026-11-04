@@ -24,9 +24,10 @@ run = json.load(sys.stdin)
 bad = {f["id"].split("/")[0] for key in ("failures", "errors", "flaky") for f in run.get(key, [])}
 visible = characters("cases.jsonl")
 clean = sorted(visible - bad)
-print(f"visible: {len(clean)}/{len(visible)} characters clean ({len(clean) / max(len(visible), 1):.0%}), "
-      f"cases {run['score']}")
-print("  defects:", ", ".join(sorted(visible & bad)) or "none")
+if run.get("score") is not None:  # a held-out-only run scores no visible cases
+    print(f"visible: {len(clean)}/{len(visible)} characters clean ({len(clean) / max(len(visible), 1):.0%}), "
+          f"cases {run['score']}")
+    print("  defects:", ", ".join(sorted(visible & bad)) or "none")
 if "hidden" in run:
     hidden = characters("hidden.jsonl")
     hbad = {i.split("/")[0] for i in run["hidden"]["failed_ids"] + run["hidden"]["error_ids"]}

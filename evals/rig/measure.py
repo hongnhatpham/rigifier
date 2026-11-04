@@ -455,8 +455,11 @@ def deform(rig, meshes, height):
         if len(joints) else np.zeros(len(ids), bool)
     edge_piece = inv[E[:, 0]] if len(E) else np.zeros(0, np.int64)
     # Points in the middle of each limb bone, chosen by geometry: they should ride along with it.
+    # Only surfaces that wrap around the bone count (the limb's skin, a sleeve): skin of another
+    # part that merely sits near it (a hip beside a hanging hand, a chest beside an arm) does not.
     # Compared in the bone's own frame by distance along and from its axis, so a forearm twisting
     # its skin (as it should) is not counted.
+    nw = int(wid.max()) + 1
     mw = rig.matrix_world
     deform = [b for b in rig.data.bones if b.use_deform and b.get("rf_role") != "root"]
     segs = [(np.array(mw @ b.head_local), np.array(mw @ b.tail_local)) for b in deform]
@@ -474,9 +477,29 @@ def deform(rig, meshes, height):
         if base not in ("upperarm", "forearm", "thigh", "shin"):
             continue
         d, u = seg_dist(P0, *segs[j])
-        pick = np.flatnonzero((nearest == j) & (u > 0.3) & (u < 0.7) & (d < 0.1 * height))
-        if len(pick) >= 8:
-            riders[b.name] = pick
+        cand = (nearest == j) & (u > 0.35) & (u < 0.75) & (d < 0.1 * height)
+        if cand.sum() < 4:
+            continue
+        wc = np.zeros(nw, bool)
+        wc[wid[cand]] = True
+        inside = wc[wid[E[:, 0]]] & wc[wid[E[:, 1]]] if len(E) else np.zeros(0, bool)
+        part = islands(nw, wid[E[inside]])[wid]  # the window cuts the limb from what it touches
+        M = np.linalg.inv(np.array(mw @ b.matrix_local))
+        q = (M @ np.c_[P0, np.ones(len(P0))].T).T
+        angle = np.degrees(np.arctan2(q[:, 2], q[:, 0]))
+        rings = []
+        for k in np.unique(part[cand]):
+            idx = np.flatnonzero(cand & (part == k))
+            a = np.sort(angle[idx])
+            # A ring around the bone leaves no gap wider than one side of a square; skin of the hip
+            # or chest beside it, even tucked in a crease, leaves a third of a turn or more.
+            if np.diff(np.r_[a, a[0] + 360]).max() < 100:
+                rings.append((float(np.median(d[idx])), idx))
+        if rings:
+            inner = min(r for r, _ in rings)  # the limb's own skin, then sleeves close over it
+            pick = [idx for r, idx in rings if r <= 1.4 * inner]
+            if sum(map(len, pick)) >= 4:
+                riders[b.name] = np.concatenate(pick)
 
     def local(name, pts, posed):
         M = np.array(mw @ (rig.pose.bones[name].matrix if posed else rig.data.bones[name].matrix_local))
@@ -542,6 +565,7 @@ def deform(rig, meshes, height):
     apply_pose(rig, "rest")
     for md in hidden:
         md.show_viewport = True
+    res["riders"] = {n: len(idx) for n, idx in riders.items()}  # points each limb bone's skin check watches
     return res
 
 
@@ -824,4 +848,5 @@ def main():
     json.dump(res, open(os.path.join(out, "result.json"), "w"), indent=1, default=str)
 
 
-main()
+if __name__ == "__main__":  # sheets.py imports the poses
+    main()
