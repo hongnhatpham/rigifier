@@ -12,7 +12,7 @@
                                           rig with this checkout's rigifier/ and judge its pose and
                                           weights cases (detection is not re-run); --sheet renders a
                                           contact sheet to out/hp/exp/NAME/. RF_* env vars pass through
-    python tools/hp.py blend SCRIPT NAME [--exp] [ARGS...]
+    python tools/hp.py blend SCRIPT NAME [--exp] [--base HASH] [ARGS...]
                                           run a Blender script on NAME's cached rig (--exp: its last
                                           exp re-skin) and print the lines it starts with OUT
     python tools/hp.py ps SCRIPT          run a PowerShell script there
@@ -249,11 +249,12 @@ def blend(args):
     `exp` re-skin: blender -b --python SCRIPT -- REPO FOLDER [ARGS]. Prints the lines it starts with OUT."""
     script, name, rest = args[0], args[1], args[2:]
     use_exp = "--exp" in rest
-    rest = [a for a in rest if a != "--exp"]
+    base = next((rest[i + 1] for i, a in enumerate(rest[:-1]) if a == "--base"), None)
+    rest = [a for i, a in enumerate(rest) if a not in ("--exp", "--base") and (i == 0 or rest[i - 1] != "--base")]
     scp(script, EXP + "\\" + os.path.basename(script))
     blender = r"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe"
     find = (f'$d = Get-Item "{EXP}\\out\\{name}"' if use_exp else
-            f"""$d = Get-ChildItem '{REPO}\\evals\\rig\\.cache\\{_cache()}' -Directory | Where-Object {{ $_.Name -like '{name}-*' }} | Select-Object -First 1""")
+            f"""$d = Get-ChildItem '{REPO}\\evals\\rig\\.cache\\{base or _cache()}' -Directory | Where-Object {{ $_.Name -like '{name}-*' }} | Select-Object -First 1""")
     print(ps(f"""{find}
 & '{blender}' -b --factory-startup --disable-autoexec --python '{EXP}\\{os.path.basename(script)}' -- '{REPO}' $d.FullName {' '.join(rest)} 2>&1 | Select-String '^OUT|Error|Traceback|line [0-9]+' | ForEach-Object {{ $_.Line }}""",
              capture=True).strip())

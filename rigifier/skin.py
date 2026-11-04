@@ -106,8 +106,19 @@ def _remove(ob):
         bpy.data.meshes.remove(me)
 
 
-def weld(V, T, tol, group=None):
-    """Merge vertices closer than about tol (within the same `group`, if given).
+def borders(n, T):
+    """Mask of the n vertices on an open border: an edge only one triangle uses."""
+    e = np.sort(np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), axis=1)
+    u, cnt = np.unique(e[:, 0] * n + e[:, 1], return_counts=True)
+    m = np.zeros(n, bool)
+    m[u[cnt == 1] // n] = True
+    m[u[cnt == 1] % n] = True
+    return m
+
+
+def weld(V, T, tol, group=None, only=None):
+    """Merge vertices closer than about tol (within the same `group`, if given; only those in the
+    mask `only`, if given).
 
     Returns welded V, T, the old->new index map and a mask of triangles that stay valid. Rounded,
     not floored: a mirrored mesh's halves meet at x = 0, which flooring makes a cell border, so
@@ -115,6 +126,8 @@ def weld(V, T, tol, group=None):
     key = np.round(V / tol).astype(np.int64)
     if group is not None:
         key = np.concatenate([np.asarray(group, np.int64)[:, None], key], 1)
+    if only is not None:  # the rest keep a key of their own
+        key = np.concatenate([np.where(only, -1, np.arange(len(V)))[:, None], key], 1)
     _, first, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
     inv = inv.ravel()
     Vw = V[first]
@@ -584,7 +597,9 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     tri_obj = np.concatenate([np.full(len(T), i) for i, T in enumerate(Ts)])
     # Across objects too: game characters often come split into head, torso and legs that share
     # their border points, and solved apart those borders get different weights and open up.
-    Vw, Tw, inv, ok = weld(Vall, Tall, 1e-4 * height)
+    # Only points on open borders (seams): a dense head's points can sit closer than the tolerance
+    # inside the surface, and fusing them (15000 on a 680000-point body) broke bone heat.
+    Vw, Tw, inv, ok = weld(Vall, Tall, 1e-4 * height, only=borders(len(Vall), Tall))
     Tw, tri_obj = Tw[ok], tri_obj[ok]
     rep.add(f"welded {len(Vall)} -> {len(Vw)} points")
 
@@ -633,6 +648,9 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         else:
             rep.add(f"{len(Vb)} body points: solved on a lighter copy of {len(Vd)}")
             Wb = blend(Vd, Td, Wd, Vb, Tb_local)
+            # The blend sharpens the shoulder's blend again in the armpit's creases (it leaves out
+            # neighbours facing away): smooth it over about one edge of the lighter copy.
+            _shoulders(Wb, Vb, Tb_local, names, height, int(round(len(Vb) / len(Vd))), 2)
     else:
         Wb = smooth(heat(context, rig, Vb, Tb_local, names, height), Tb_local, passes(Vb, Tb_local, height))
         _shoulders(Wb, Vb, Tb_local, names, height)
@@ -952,24 +970,35 @@ def _limb_roots(W, P, rig, names):
             W[m] = rows
 
 
-def _relax(W, T, mask, passes, factor=0.5):
-    """Average the rows in `mask` with their neighbours' `passes` times (the others stay put)."""
-    e = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+def _edges(T):
+    """Each triangle's edges, once per triangle and one way."""
+    return np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+
+
+def _relax(W, T, mask, passes, factor=0.5, e=None):
+    """Average the rows in `mask` with their neighbours' `passes` times (the others stay put).
+    e: _edges(T), when the caller has them. Works on the rows and bones involved only, which keeps
+    it quick on a body of a million points."""
+    e = _edges(T) if e is None else e
     e = np.concatenate([e, e[:, ::-1]])
     e = e[mask[e[:, 0]]]
     if not len(e) or passes <= 0:
         return
     e = e[np.argsort(e[:, 0], kind="stable")]
     u, starts, cnt = np.unique(e[:, 0], return_index=True, return_counts=True)
-    cols = np.flatnonzero(W[np.unique(e)].any(0))
+    rows = np.unique(e)
+    cols = np.flatnonzero(W[rows].any(0))
+    S = W[np.ix_(rows, cols)]
+    a, b = np.searchsorted(rows, u), np.searchsorted(rows, e[:, 1])
     for _ in range(passes):
-        avg = np.add.reduceat(W[e[:, 1]][:, cols], starts) / cnt[:, None]
-        W[np.ix_(u, cols)] = (1 - factor) * W[np.ix_(u, cols)] + factor * avg
+        avg = np.add.reduceat(S[b], starts) / cnt[:, None]
+        S[a] = (1 - factor) * S[a] + factor * avg
+    W[np.ix_(rows, cols)] = S
 
 
-def _rings(T, mask, n):
-    """mask grown by n rings of the mesh's edges."""
-    e = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+def _rings(T, mask, n, e=None):
+    """mask grown by n rings of the mesh's edges (e: _edges(T), when the caller has them)."""
+    e = _edges(T) if e is None else e
     m = mask.copy()
     for _ in range(n):
         g = m.copy()
@@ -982,24 +1011,26 @@ def _rings(T, mask, n):
 SHOULDER = 40  # extra smoothing passes over a shoulder's blend, at typical density (3 rings wider)
 
 
-def _shoulders(W, V, T, names, height):
+def _shoulders(W, V, T, names, height, passes=None, rings=None):
     """Widen the blend where each upper arm meets the torso, on meshes no coarser than typical.
 
     Raised overhead from an A pose an arm turns about 115 degrees, and bone heat's blend in the
     armpit is narrow: its back fold tore. The smoothing reaches the same share of the body at any
-    density. (Coarse meshes need the opposite: see _limb_roots.)"""
+    density, unless passes and rings are given. (Coarse meshes need the opposite: see _limb_roots.)"""
     k = EDGE * height / max(float(np.linalg.norm(V[T[:, 0]] - V[T[:, 1]], axis=1).mean()), 1e-12)
     if k < 1 / 1.5:
         return
-    passes, rings = min(int(round(SHOULDER * k * k)), 200), int(round(3 * k))
+    if passes is None:
+        passes, rings = min(int(round(SHOULDER * k * k)), 200), int(round(3 * k))
     col = {n: j for j, n in enumerate(names)}
     torso = np.array([n.partition(".")[0].split("_0")[0] not in LEG_BONES + ARM_BONES for n in names])
+    e = _edges(T)
     for s in ("L", "R"):
         j = col.get(f"upperarm.{s}")
         if j is None:
             continue
         zone = (W[:, j] > 0.02) & (W[:, torso].sum(1) > 0.02)
-        _relax(W, T, _rings(T, zone, rings), passes)
+        _relax(W, T, _rings(T, zone, rings, e), passes, e=e)
 
 
 CROTCH_PASSES = 10  # smoothing passes over the crotch's blend between the thighs, at typical density
