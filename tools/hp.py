@@ -2,7 +2,8 @@
 
     python tools/hp.py setup              clone the checkout there, copy the test data and the scorer
     python tools/hp.py sync               check out this branch there, plus uncommitted changes
-    python tools/hp.py bench [ARGS...]    bench.py on evals/rig there (ARGS pass through), then the headline
+    python tools/hp.py bench [ARGS...]    measure four characters at a time, then bench.py on evals/rig
+                                          there (ARGS pass through) and the headline
     python tools/hp.py measure [NAME...]  measure characters ahead (every case's character by default)
     python tools/hp.py sheets NAME...     render contact sheets there and copy them to out/hp/
     python tools/hp.py fetch NAME...      copy characters' result.json back to out/hp/
@@ -85,9 +86,14 @@ def bench(args):
     if "--hidden" in args:
         sys.exit("The held-out cases are the lead's alone; the climb scores the visible suite.")
     sync()
+    # Measure the characters four at a time first: bench.py's workers take cases in order, so they
+    # would all wait on one character's measurement at a time.
+    only = next((args[i + 1] for i, a in enumerate(args[:-1]) if a == "--only"), None)
+    names = " ".join(sorted({c.split("/")[0] for c in only.split(",")})) if only else ""
     quoted = " ".join(f"'{a}'" for a in args)
     out = ps(f"""$env:RIGIFIER_TESTDATA='{DATA}'
 Set-Location '{REPO}'
+python evals/rig/run.py --measure {names} | Out-Null
 python '{BENCH}' evals/rig {quoted}""", capture=True)
     print(out.strip())
     try:

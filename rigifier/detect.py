@@ -120,6 +120,7 @@ class Body:
         self._sliceable = None
         self._piece = None
         self.legs_join = False  # the legs' surfaces really meet where the slices found the crotch
+        self.leg_seeds = {"L": [], "R": []}  # surface points of each leg's own curve, up the legs
         self.thighs = None  # each thigh's slice just under the crotch, when found by slicing
         self.regions = {}  # surface points known to be an arm or the body (arms hanging close)
         self.arm_levels = {}  # side -> {slice height: index of that arm's curve}
@@ -422,6 +423,10 @@ def detect(V, T, fingers=True):
             arm = _arm(b, side, sign, cx, c, tips[side], armpits[side], neck_base_z, fingers)
         side_joints[side] = arm
         side_joints[side].update(_leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z))
+    if not legs_apart and b.legs_join and all(b.leg_seeds.values()):
+        # Legs pressed together touch from thigh to toe: tell skinning which surface is which leg.
+        for side in ("L", "R"):
+            b.regions[f"leg.{side}"] = b.leg_seeds[side]
 
     # Symmetrise: average each left joint with the mirrored right one.
     names_l = set(side_joints["L"])
@@ -467,7 +472,10 @@ def detect(V, T, fingers=True):
     for side in ("L", "R"):
         s = J["shoulder." + side]
         z = 0.5 * (s[2] + neck_base_z)
-        J["clavicle." + side] = np.array([cx + 0.14 * (s[0] - cx), torso_y(z, 0.4), z])
+        x = cx + 0.14 * (s[0] - cx)
+        # No steeper than 25 degrees down to the shoulder, however high a big head puts the neck.
+        z = min(z, s[2] + math.tan(math.radians(25)) * abs(s[0] - x))
+        J["clavicle." + side] = np.array([x, torso_y(z, 0.4), z])
 
     eyes = _eyes(b, cx, J["head"][2], top_z)
     if eyes:
@@ -587,9 +595,12 @@ def _crotch_from_slices(b, cx):
             # On a body of separate parts the legs only run into a hip piece. (A tight layer over
             # the legs is a piece of its own, and the trace may hop between it and the skin.)
             b.thighs = {"L": legs[0][:2], "R": legs[1][:2]}
-            b.legs_join = b.piece(loops[near[0]][2]) in {b.piece(legs[0][2]), b.piece(legs[1][2])}
+            b.legs_join = b.piece(loops[near[0]][2][0]) in {b.piece(legs[0][2][0]), b.piece(legs[1][2][0])}
             return z
         legs = [loops[near[0]], loops[near[1]]]
+        # The slice tells skin apart where it touches: these curves are each leg's own.
+        b.leg_seeds["L"].append(legs[0][2][1])
+        b.leg_seeds["R"].append(legs[1][2][1])
     return None
 
 
@@ -637,7 +648,11 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
         return np.array([0.5 * (q[:, 0].min() + q[:, 0].max()), 0.5 * (q[:, 1].min() + q[:, 1].max()), z])
 
     hip = centre(hip_z, hip_x, 0.6 * thigh_w)
-    hip = np.array([hip_x, hip[1] if hip is not None else 0.0, hip_z])
+    hip_y = hip[1] if hip is not None else 0.0
+    if b.thighs and b.legs_join:
+        # The thigh's own slice: hands resting on the thighs would pull the box centre forward.
+        hip_y = float(b.thighs[side][0][1])
+    hip = np.array([hip_x, hip_y, hip_z])
 
     # Foot: depth (front to back) of each slice near the floor shrinks to shin depth above the ankle.
     shin_lo, shin_hi = b.zmin + 0.25 * leg_len, b.zmin + 0.4 * leg_len
@@ -1214,8 +1229,9 @@ def _slice_loops(A, tri, S, sv, points=False, Vh=None):
         g = np.array(g)
         c = g.mean(0)
         verts = None
-        if points == "id":  # a vertex of this surface, to tell which piece it is on
-            verts = int(next(iter(ends[r])) >> 31)
+        if points == "id":  # a vertex of this surface (to tell which piece it is on), and its points
+            ks = np.array(sorted(ends[r]), np.int64)
+            verts = (int(ks[0] >> 31), np.concatenate([Vh[ks >> 31], Vh[ks & ((1 << 31) - 1)]]))
         elif points and Vh is not None:
             ks = np.array(sorted(ends[r]), np.int64)
             verts = np.concatenate([Vh[ks >> 31], Vh[ks & ((1 << 31) - 1)]])
