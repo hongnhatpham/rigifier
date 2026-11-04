@@ -28,3 +28,7 @@ Look at the renders after changing detection, controls or skinning; the numbers 
 - After setting a custom property from Python, call `rig.update_tag()` before reading the pose, or its drivers will not have run.
 - Drivers must stay simple expressions (`driver.is_simple_expression`), so rigs work without Python auto-run.
 - `ROADMAP.md` holds the agreed order of work.
+
+## Landing work
+
+After each big task (a finished climb, a feature, a reviewed set of fixes), merge its branch into `main` and push `main`: fetch first and rebase or fast-forward onto `origin/main`, so other agents' work stays. Smaller steps stay on the task branch until then.
