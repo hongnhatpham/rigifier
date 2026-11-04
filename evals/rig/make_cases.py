@@ -68,19 +68,35 @@ POSE_LINES = {
     "max_rigid_bent": 0,  # small pieces (helmets, cuffs) bending more than 5%, unless they span a joint
     "max_lag": 0.02,  # mid-limb skin may drift 2% of height from where its bone carries it (90th percentile)
     # Surface smeared past 3x its area (a tear spread over a dense mesh): clean poses stay under 0.5
-    # per mille. Collapse (faces under 0.3x) does not tell a clean hip crease from a crumpled one:
-    # reported only, the council judges crumpling from the sheets.
-    "max_collapsed": 1000.0, "max_smeared": 2.0,
+    # per mille. Collapse (faces under 0.3x) and folds (edges bending 40 degrees more than at rest)
+    # do not tell a clean hip crease from a crumpled one, so they have no fixed line: each pose may
+    # not crumple more than the accepted version did (reference.json), see crumple_lines.
+    "max_collapsed": 1000.0, "max_folds": 1000.0, "max_smeared": 2.0,
 }
+# A pose may crumple a little more than the reference (noise, a real crease moving), never much:
+# the climb that traded armpit tears for pinches doubled collapse; the belt line across the hips
+# took kick_side from 0 to 1.2 to 2.4 per mille.
+CRUMPLE_GROWTH, CRUMPLE_FLOOR = 1.25, 1.0
+
+
+def crumple_lines(path):
+    """{character: {pose: {"max_folds": .., "max_collapsed": ..}}} from a reference.py file."""
+    if not os.path.exists(path):
+        return {}
+    ref = json.load(open(path, encoding="utf-8"))["characters"]
+    line = lambda v: round(max(v * CRUMPLE_GROWTH, v + CRUMPLE_FLOOR), 2)  # noqa: E731
+    return {c: {p: {"max_folds": line(f), "max_collapsed": line(k)} for p, (f, k) in poses.items()}
+            for c, poses in ref.items()}
 # Compared per group of linked bones: clean weights match 0.84 to 0.92 with error 0.08 to 0.15.
 ARTIST_WEIGHTS = {"min_match": 0.8, "max_bleed": 0.15, "max_error": 0.2}
 
 
-def rows(name, source, artist, joints, props):
+def rows(name, source, artist, joints, props, crumple=None):
     base = {"character": name, "source": source, **({"artist": True} if artist else {}),
             **({"props": props} if props else {})}
     out = [{"id": f"{name}/rigs", **base, "check": "rigs"}]
-    out += [{"id": f"{name}/{p}", **base, "check": "pose", "pose": p, **POSE_LINES} for p in POSES]
+    out += [{"id": f"{name}/{p}", **base, "check": "pose", "pose": p, **POSE_LINES, **(crumple or {}).get(p, {})}
+            for p in POSES]
     out += [{"id": f"{name}/{c}", **base, "check": c} for c in ("weights", "controls", "export")]
     if joints:
         out.append({"id": f"{name}/joints", **base, "check": "joints", "max_mean": LINES[joints][0],
@@ -91,7 +107,8 @@ def rows(name, source, artist, joints, props):
 
 
 if __name__ == "__main__":
-    visible = [r for name, spec in CHARACTERS.items() for r in rows(name, *spec)]
+    crumple = crumple_lines(os.path.join(HERE, "reference.json"))
+    visible = [r for name, spec in CHARACTERS.items() for r in rows(name, *spec, crumple.get(name))]
     with open(os.path.join(HERE, "cases.jsonl"), "w", encoding="utf-8") as f:
         f.write("".join(json.dumps(r) + "\n" for r in visible))
     print(len(visible), "visible cases,", len(CHARACTERS), "characters")
@@ -99,8 +116,9 @@ if __name__ == "__main__":
     if os.path.exists(lead):  # the lead's own copy of the suite, with the held-out cases, outside the repo
         import shutil
         held = json.load(open(lead, encoding="utf-8"))
+        held_crumple = crumple_lines(os.path.join(LEAD, "reference.json"))  # the held-out lines stay there too
         hidden = [r for name, (src, artist, joints, props) in held.items()
-                  for r in rows(name, os.path.join(LEAD, "data", src), artist, joints, props)]
+                  for r in rows(name, os.path.join(LEAD, "data", src), artist, joints, props, held_crumple.get(name))]
         suite = os.path.join(LEAD, "suite")
         os.makedirs(suite, exist_ok=True)
         shutil.copy(os.path.join(HERE, "cases.jsonl"), suite)

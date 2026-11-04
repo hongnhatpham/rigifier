@@ -12,7 +12,9 @@ Checks (millimetre lines scale with the character's height, measured from its me
              pieces that touched at rest, or the two sides of a split seam, pulling apart): none
              over 1% of height, at most `max_tears` / `max_gaps` over 0.4%; at most `max_stretched`
              per mille of edges past 2.5x; no small piece (a helmet, a cuff) bending more than 5%;
-             collapsed and smeared surface (faces under 0.3x or over 3x their area) within lines
+             collapsed and smeared surface (faces under 0.3x or over 3x their area) and folds
+             (edges bending 40 degrees more than at rest) within lines; collapse and folds are
+             held to the accepted version's, per character and pose (reference.json)
   weights    every vertex weighted by the rig's deform bones, at most 4 each, adding up to one
   controls   rest drift, IK/FK snap and space switch jumps under 0.1 mm per metre; an IK hand
              control stays put in Root space and follows in Chest space; the foot rolls on its
@@ -123,7 +125,11 @@ def judge(case, m):
         if s["rigid_bent"] > case["max_rigid_bent"]:
             bad.append(f"{s['rigid_bent']} of {s['small_pieces']} small pieces bend: {s['bent_pieces']}")
         if s["collapsed_permille"] > case["max_collapsed"] or s["smeared_permille"] > case["max_smeared"]:
-            bad.append(f"surface collapsed {s['collapsed_permille']}, smeared {s['smeared_permille']} per mille")
+            bad.append(f"surface collapsed {s['collapsed_permille']}, smeared {s['smeared_permille']} per mille "
+                       f"(lines {case['max_collapsed']}, {case['max_smeared']})")
+        if s["folds_permille"] > case.get("max_folds", 1000.0):
+            bad.append(f"skin crumples more than the accepted version: {s['folds_permille']} per mille of edges "
+                       f"fold past 40 degrees (line {case['max_folds']})")
         where = [f"longest tear at {s['longest_tear']['at']} ({s['longest_tear']['mesh']})"] if "longest_tear" in s else []
         where += [f"widest gap at {s['widest_gap']['at']} ({s['widest_gap']['meshes']})"] if "widest_gap" in s else []
         info = (f"crumpled {s['folds_permille']}, collapsed {s['collapsed_permille']}, smeared {s['smeared_permille']} "
