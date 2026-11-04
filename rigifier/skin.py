@@ -6,7 +6,7 @@ and small scales. This wraps it:
 1. weld every object into one solve mesh, so texture seams stop splitting the surface;
 2. split it into pieces and test which ones have bones inside: those are the body;
 3. solve the body with bone heat at a safe size, and re-solve any piece that fails on a watertight
-   voxel copy;
+   voxel copy; clothes modelled around it (trousers, shoes) take the weights of the skin under them;
 4. give every other piece (eyes, clothes, props) the weights of the body surface nearest to it,
    and make small ones follow a single bone so they stay rigid;
 5. keep at most `max_influences` weights a vertex (4 for game engines), and never leave a vertex
@@ -238,6 +238,9 @@ def heat(context, rig, V, T, names, height):
         for b in rig.data.bones:
             b.use_deform = keep_deform[b.name]
         _remove(ob)
+        # Meshes already parented to the rig (a re-skin) would keep the scaled-up world matrix until
+        # the next update, and weights carried over to their own points would land far off.
+        context.view_layer.update()
     return W
 
 
@@ -428,6 +431,107 @@ def _inside(bvh, tri_piece, p, dirs):
     return {pc for pc, n in votes.items() if n * 2 > len(dirs)}
 
 
+COVERED = 0.75  # share of a piece's points lying over another piece for it to count as clothes
+PARALLEL = 0.9  # how closely its surface must run along the one under it (median cosine of normals)
+LAYER_SAMPLE = 1500  # points of each piece tested for that
+
+
+def _under(V, idx, own, tri_piece, covers, segs, bvh, height):
+    """For points idx of piece `own`: the triangle and spot of a piece in `covers` that the straight
+    line to the nearest bone crosses first (-1 where it crosses none)."""
+    P = V[idx]
+    best = np.full(len(P), np.inf)
+    near = np.zeros_like(P)
+    for h, t in segs:
+        d = t - h
+        f = np.clip(((P - h) @ d) / max(d @ d, 1e-12), 0, 1)
+        c = h + f[:, None] * d
+        dist = np.linalg.norm(P - c, axis=1)
+        m = dist < best
+        best[m], near[m] = dist[m], c[m]
+    eps = 1e-5 * height
+    face = np.full(len(P), -1)
+    spot = np.zeros_like(P)
+    for i, (p, c, L) in enumerate(zip(P, near, best)):
+        if L <= 2 * eps:
+            continue
+        d = Vector((c - p) / L)
+        o, left = Vector(p) + d * eps, L - eps
+        for _ in range(32):
+            loc, _, f, dist = bvh.ray_cast(o, d, left)
+            if loc is None:
+                break
+            if tri_piece[f] != own and tri_piece[f] in covers:
+                face[i], spot[i] = f, loc
+                break
+            o, left = loc + d * eps, left - dist - eps
+            if left <= 0:
+                break
+    return face, spot
+
+
+def _layers(V, T, piece, tri_piece, held, segs, bvh, height):
+    """Clothes modelled as their own piece around the body: trousers over the legs, shoes over the
+    feet, a coat over the torso. They hold bones too, but bone heat feeds a point only from a bone
+    it can see, and the skin under a layer hides every bone: the layer's weights spread in from its
+    open ends (the pelvis at the waistband, the shin at the hem) and its middle lagged the thigh.
+
+    A layer: from most of its points the straight line to the nearest bone crosses another piece
+    with bones in it (not a lone eyeball: an eyelid must not ride it), and its surface runs along
+    that one's (overlapping blockout primitives cross at an angle). Returns {piece: (points, faces,
+    spots)}: where each point's line crosses the body (face -1 where it crosses none)."""
+    holders = set(held)
+    if len(holders) < 2:
+        return {}
+    sizes = {pc: int((piece == pc).sum()) for pc in holders}
+    biggest = max(sizes, key=sizes.get)  # something has to be the body
+    covers = {pc for pc, js in held.items() if len(js) >= 2}
+    rng = np.random.default_rng(0)
+    N = None
+    out = {}
+    for pc in sorted(holders - {biggest}):
+        idx = np.flatnonzero(piece == pc)
+        test = rng.choice(idx, LAYER_SAMPLE, replace=False) if len(idx) > LAYER_SAMPLE else idx
+        face, spot = _under(V, test, pc, tri_piece, covers, segs, bvh, height)
+        ok = face >= 0
+        if ok.mean() < COVERED:
+            continue
+        if N is None:
+            N = normals(V, T)
+        A = V[T[face[ok]]]
+        fn = np.cross(A[:, 1] - A[:, 0], A[:, 2] - A[:, 0])
+        fn /= np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-12)
+        if np.median(np.einsum("ij,ij->i", N[test[ok]], fn)) < PARALLEL:
+            continue
+        if len(test) < len(idx):
+            face, spot = _under(V, idx, pc, tri_piece, covers, segs, bvh, height)
+        out[pc] = (idx, face, spot)
+    return out
+
+
+def _follow(W, V, T, layers, Vb, Tb, Wb):
+    """Give clothes (from _layers) the weights of the body under them: where the line to the bone
+    crosses the body, of the spot it crosses (inner layers first: a coat over a shirt over the
+    skin); elsewhere (a crotch seam, a hem past the skin) of the nearest body surface; blended
+    where the two meet."""
+    pts = np.concatenate([v[0] for v in layers.values()])
+    face = np.concatenate([v[1] for v in layers.values()])
+    spot = np.concatenate([v[2] for v in layers.values()])
+    hit = face >= 0
+    if (~hit).any():
+        W[pts[~hit]] = transfer(Vb, Tb, Wb, V[pts[~hit]])
+    if hit.any():
+        p, tri = pts[hit], T[face[hit]]
+        bc = _barycentric(spot[hit], V[tri[:, 0]], V[tri[:, 1]], V[tri[:, 2]])
+        for _ in range(4):  # each pass reaches one layer further in
+            W[p] = bc[:, :1] * W[tri[:, 0]] + bc[:, 1:2] * W[tri[:, 1]] + bc[:, 2:] * W[tri[:, 2]]
+        a = np.zeros(len(W), bool)
+        b = np.zeros(len(W), bool)
+        a[p] = True
+        b[pts[~hit]] = True
+        _relax(W, T, _rings(T, a, 2) & _rings(T, b, 2), 4)
+
+
 # --- main --------------------------------------------------------------------------------------
 
 
@@ -496,7 +600,8 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
             for pc in _inside(bvh, tri_piece, h + f * (t - h), dirs):
                 held.setdefault(pc, set()).add(j)
     holders = set(held)
-    body = np.isin(piece, list(holders)) if holders else np.ones(len(Vw), bool)
+    layers = _layers(Vw, Tw, piece, tri_piece, held, _bone_segments(rig, names), bvh, height)
+    body = np.isin(piece, list(holders - set(layers))) if holders else np.ones(len(Vw), bool)
     rep.add(f"{len(pieces)} pieces, {len(holders) or len(pieces)} hold bones")
 
     # 3. Bone heat on the body; voxel copy for pieces it cannot solve.
@@ -551,6 +656,10 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
             rep.add("bone heat failed on the voxel copy too; using distance to bones")
         Wb[need] = transfer(Vp, Tp, Wp, Vb[need])
     W[bi] = Wb
+
+    if layers:
+        _follow(W, Vw, Tw, layers, Vb, Tb_local, W[bi])
+        rep.add(f"{len(layers)} piece(s) of clothes follow the body under them")
     # A small piece around a single bone (an eyeball) moves rigidly with it.
     for pc, js in held.items():
         m = np.flatnonzero(piece == pc)
@@ -558,11 +667,15 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
             W[m] = 0.0
             W[m, next(iter(js))] = 1.0
 
-    # 4. Everything else takes the weights of the nearest body surface.
-    others = np.flatnonzero(~body)
+    # 4. Everything else takes the weights of the nearest body surface (clothes included).
+    worn = body | np.isin(piece, list(layers))
+    others = np.flatnonzero(~worn)
     rigid = 0
     if len(others):
-        W[others] = transfer(Vb, Tb_local, W[bi], Vw[others])
+        wi = np.flatnonzero(worn)
+        local = np.full(len(Vw), -1)
+        local[wi] = np.arange(len(wi))
+        W[others] = transfer(Vw[wi], local[Tw[worn[Tw[:, 0]]]], W[wi], Vw[others])
         for pc in np.unique(piece[others]):
             m = others[piece[others] == pc]
             ext = Vw[m].max(0) - Vw[m].min(0)
