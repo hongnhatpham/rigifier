@@ -29,6 +29,7 @@ METHOD = "heat"  # "heat": Blender's bone heat; "voxel": distance through the bo
 SMOOTH = 4  # weight smoothing passes over a body of typical density (edges ~0.8% of its height)
 EDGE = 0.0077  # that typical edge length, as a share of height
 LIGHT = 30000  # bodies with more points are solved on a decimated copy this size
+JUMP = 0.5  # weight change across one edge of a loose piece past which it is eased
 
 
 class SkinReport:
@@ -674,6 +675,13 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
             rep.add("bone heat failed on the voxel copy too; using distance to bones")
         Wb[need] = transfer(Vp, Tp, Wp, Vb[need])
     W[bi] = Wb
+    # Eye bones only turn the eyeballs (rigid pieces of their own, below): bone heat gave them the
+    # lids and cheeks too, which an eye turn dragged along. That share goes to the bone they ride.
+    for j, n in enumerate(names):
+        b = rig.data.bones[n]
+        if str(b.get(ROLE, "")).startswith("eye.") and b.parent is not None and b.parent.name in names:
+            W[:, names.index(b.parent.name)] += W[:, j]
+            W[:, j] = 0.0
 
     if layers:
         _follow(W, Vw, Tw, layers, Vb, Tb_local, W[bi])
@@ -694,6 +702,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         local = np.full(len(Vw), -1)
         local[wi] = np.arange(len(wi))
         W[others] = transfer(Vw[wi], local[Tw[worn[Tw[:, 0]]]], W[wi], Vw[others])
+        bending = np.zeros(len(Vw), bool)
         for pc in np.unique(piece[others]):
             m = others[piece[others] == pc]
             ext = Vw[m].max(0) - Vw[m].min(0)
@@ -702,6 +711,18 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
                 W[m] = 0.0
                 W[m, j] = 1.0
                 rigid += 1
+            else:
+                bending[m] = True
+        # The nearest body spot can jump between neighbouring points of a piece (a fold, a rolled
+        # hem, a strap across a joint), and a limb turned far tore them apart: ease the jumps along
+        # the piece's own surface.
+        Tl = Tw[bending[Tw[:, 0]]]
+        e = _edges(Tl)
+        e = e[np.abs(W[e[:, 0]] - W[e[:, 1]]).sum(1) > JUMP]
+        if len(e):
+            jumps = np.zeros(len(Vw), bool)
+            jumps[e.ravel()] = True
+            _relax(W, Tl, jumps, passes(Vw, Tl, height), 0.25)
         rep.add(f"{len(np.unique(piece[others]))} loose piece(s) follow the body, {rigid} of them rigidly")
 
     # Props: an object made only of loose pieces with no mirror twin (a gun, a knife, a bat) moves
