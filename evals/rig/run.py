@@ -52,7 +52,9 @@ def code_hash():
         dirs[:] = [d for d in dirs if d != "__pycache__"]
         files += [os.path.join(root, n) for n in names]  # every file: data tables count too
     for f in sorted(files):
-        h.update(open(f, "rb").read())
+        h.update(open(f, "rb").read().replace(b"
+", b"
+"))  # the same code on any checkout
     h.update(BLENDER.encode())
     return h.hexdigest()[:12]
 
