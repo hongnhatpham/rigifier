@@ -136,7 +136,9 @@ def _local(rig, name, axis, angle):
 
 
 def _below_horizon(rig, name):
-    d = rig.data.bones[name].vector.normalized()
+    """In the world, not the parent's frame (Bone.vector), so a tilted clavicle does not change the pose."""
+    b = rig.data.bones[name]
+    d = (rig.matrix_world.to_3x3() @ (b.tail_local - b.head_local)).normalized()
     return math.asin(max(-1.0, min(1.0, -d.z)))
 
 
@@ -747,6 +749,14 @@ def main():
         # stripped artist skeleton and its actions. Then save to a neutral file and reopen it, so
         # neither its path nor any name gives the character away.
         bpy.context.scene.pop("rf_answer", None)
+        # Visibility drivers read the stripped rig: left in, they hide meshes (Rain's scarf) the
+        # moment anything evaluates. The file's saved visibility stands.
+        for o in bpy.data.objects:
+            ad = o.animation_data
+            for fc in list(ad.drivers) if ad else ():
+                if fc.data_path in ("hide_viewport", "hide_render") or fc.data_path.endswith(
+                        (".show_viewport", ".show_render")):
+                    ad.drivers.remove(fc)
         for coll in (bpy.data.armatures, bpy.data.actions):
             for item in list(coll):
                 coll.remove(item)

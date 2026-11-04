@@ -331,7 +331,9 @@ def closeup_sheet(rig, meshes, path, tmp):
 
 
 def rest_drift(rig):
-    """How far each deform bone moves with no keys at all, with limbs in FK and in IK."""
+    """How far each deform bone's head or tail moves (metres) with no keys at all, with limbs in FK
+    and in IK. Distances, not matrix entries: a rotation's entries carry no unit, and on a tiny
+    character IK's last 1e-5 rad would read as a jump."""
     out = {}
     for val in (0, 1):
         for limb in ("arm", "leg"):
@@ -343,8 +345,7 @@ def rest_drift(rig):
             if not b.use_deform:
                 continue
             pb = rig.pose.bones[b.name]
-            d = (pb.matrix - b.matrix_local)
-            err = max(abs(d[i][j]) for i in range(4) for j in range(4))
+            err = max((pb.head - b.head_local).length, (pb.tail - b.tail_local).length)
             if err > worst:
                 worst, name = err, b.name
         out["ik" if val else "fk"] = (round(worst, 6), name)
