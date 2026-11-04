@@ -881,7 +881,10 @@ def _regions_fresh(rig, objects):
 
 
 HANG = 50  # degrees below horizontal past which an upper arm counts as hanging
-A_POSE = 45  # where the A-pose solve puts a hanging arm, in degrees below horizontal
+# Where the A-pose solve puts a hanging arm, in degrees below horizontal. 45 left the arms-down
+# realistic body's armpit tearing in reach (40 small tears) and arms_up (111 big ones, 15 at 30);
+# 20 made the blockout crumple more in reach.
+A_POSE = 30
 THIGHS = 8  # degrees between pressed thighs for that solve
 
 
@@ -1155,20 +1158,29 @@ def _limb_roots(W, P, rig, names):
     """Skin that mostly follows an upper arm lets go of the torso's bones (clavicle, spine) by
     LIMB_FADE of the way down the arm. Bone heat and smoothing carry the shoulder's blend down a
     coarse arm's few rings, and raised, that skin lags its bone. (The same for thighs cost the hips
-    their give in sit and kick: their skin keeps the pelvis's share.)"""
+    their give in sit and kick: their skin keeps the pelvis's share.)
+
+    Only skin nearer the arm's bones than any other: where bone heat is unsure (a goblin's waist
+    beside a hanging arm: arm, pelvis and thigh about a fifth each) the arm may lead by a hair, and
+    taking the torso's share made the waist follow the arm (83%) and tear when it rose."""
     col = {n: j for j, n in enumerate(names)}
     mw = rig.matrix_world
+    segs = _bone_segments(rig, names)
     for root, chain in (("upperarm", ARM_BONES),):
         for s in ("L", "R"):
             j = col.get(f"{root}.{s}")
             if j is None:
                 continue
             torso = np.array([n.partition(".")[0].split("_0")[0] not in chain for n in names])
+            arm = np.array([not t and n.endswith(f".{s}") for n, t in zip(names, torso)])
             b = rig.data.bones[f"{root}.{s}"]
             h, t = np.array(mw @ b.head_local), np.array(mw @ b.tail_local)
             d = t - h
             u = ((P - h) @ d) / max(d @ d, 1e-12)
             m = (W.argmax(1) == j) & (u > 0)
+            if m.any():
+                rows = np.flatnonzero(m)
+                m[rows[~arm[nearest_bone(P[rows], segs)]]] = False
             if not m.any():
                 continue
             keep = np.clip(1.0 - u[m] / LIMB_FADE, 0.0, 1.0)[:, None]
