@@ -717,12 +717,12 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     worn = body | np.isin(piece, list(layers))
     others = np.flatnonzero(~worn)
     rigid = 0
+    bending = np.zeros(len(Vw), bool)
     if len(others):
         wi = np.flatnonzero(worn)
         local = np.full(len(Vw), -1)
         local[wi] = np.arange(len(wi))
         W[others] = transfer(Vw[wi], local[Tw[worn[Tw[:, 0]]]], W[wi], Vw[others])
-        bending = np.zeros(len(Vw), bool)
         for pc in np.unique(piece[others]):
             m = others[piece[others] == pc]
             ext = Vw[m].max(0) - Vw[m].min(0)
@@ -782,7 +782,8 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     # Only coarse meshes: a dense body's shoulder blend is already smooth, and fading it there
     # sharpened the armpit into tears; on a dense body the hip fade draws a hard belt line across
     # the belly and thighs in squat and twist (renders), though no check fails on it.
-    if float(np.linalg.norm(Vb[Tb_local[:, 0]] - Vb[Tb_local[:, 1]], axis=1).mean()) > 1.5 * EDGE * height:
+    coarse = float(np.linalg.norm(Vb[Tb_local[:, 0]] - Vb[Tb_local[:, 1]], axis=1).mean()) > 1.5 * EDGE * height
+    if coarse:
         _limb_roots(W, Vw, rig, names)
         _hip_tops(W, Vw, rig, names)
     _crotch(W, Vw, Tw, names, height)
@@ -793,6 +794,16 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     twins = _share_twins(W, Vw, piece, 1e-4 * height, names)
     if twins:
         rep.add(f"{twins} points sitting on each other share their weights")
+    # Ease what would still tear in a check pose: a loose piece's weights jump wherever the skin
+    # nearest to it does (a hair tuft from the head to the shoulders), and a coarse body can carry a
+    # whole blend on one long edge (the seam down the seat between the thighs). A dense body's
+    # blends are left to the fit.
+    ease = bending | (body & coarse)
+    if ease.any():
+        t0 = time.time()
+        eased = fit.untear(Vw, Tw, W, rig, names, ease)
+        if eased:
+            rep.add(f"{eased} points eased where a check pose would tear an edge ({time.time() - t0:.1f} s)")
 
     # 5. Clean, and give any vertex left without weights its nearest bone.
     W = clean(W, max_influences)
