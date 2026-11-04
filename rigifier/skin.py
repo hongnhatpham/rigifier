@@ -607,6 +607,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     # sharpened the armpit into tears.
     if float(np.linalg.norm(Vb[Tb_local[:, 0]] - Vb[Tb_local[:, 1]], axis=1).mean()) > 1.5 * EDGE * height:
         _limb_roots(W, Vw, rig, names)
+        _hip_tops(W, Vw, rig, names)
     _twist_ramp(W, Vw, rig, names)
 
     # 5. Clean, and give any vertex left without weights its nearest bone.
@@ -824,6 +825,37 @@ def _limb_roots(W, P, rig, names):
             rows[:, torso] *= keep
             rows[:, j] += moved
             W[m] = rows
+
+
+HIP_FADE = 0.3  # share of a thigh's length above the hip joint by which the torso's skin lets go of it
+
+
+def _hip_tops(W, P, rig, names):
+    """Torso skin above a hip joint (the buttock, the belly's sides) lets go of the thigh by
+    HIP_FADE of the thigh's length above the joint, so the blend sits near the pivot: on a coarse
+    mesh bone heat left the buttock following the thigh, and a sat-down thigh swung it forward."""
+    col = {n: j for j, n in enumerate(names)}
+    mw = rig.matrix_world
+    torso = np.array([n.partition(".")[0].split("_0")[0] not in LEG_BONES + ARM_BONES for n in names])
+    if not torso.any():
+        return
+    for s in ("L", "R"):
+        j = col.get(f"thigh.{s}")
+        if j is None:
+            continue
+        b = rig.data.bones[f"thigh.{s}"]
+        h, t = np.array(mw @ b.head_local), np.array(mw @ b.tail_local)
+        d = t - h
+        u = ((P - h) @ d) / max(d @ d, 1e-12)
+        m = (u < 0) & (W[:, j] > 0) & (W[:, torso].sum(1) > 0)
+        if not m.any():
+            continue
+        keep = np.clip(1.0 + u[m] / HIP_FADE, 0.0, 1.0)
+        moved = W[m, j] * (1.0 - keep)
+        rows = W[m][:, torso]
+        rows += moved[:, None] * rows / rows.sum(1, keepdims=True)  # to the torso bones it already has
+        W[np.ix_(np.flatnonzero(m), np.flatnonzero(torso))] = rows
+        W[m, j] *= keep
 
 
 def _twist_ramp(W, P, rig, names):
