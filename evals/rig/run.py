@@ -8,13 +8,16 @@ Checks (millimetre lines scale with the character's height, measured from its me
   rigs       Rig Character makes a rig with no error, skins every visible mesh, keeps their points,
              and agrees with the measured height within 10%
   pose       one test pose (arms_up, reach, squat, twist, sit, kick_side, frozen in measure.py):
-             the deform bones reach it; tears (edges stretched past 3x) and gaps (points on two
-             pieces that touched at rest, or the two sides of a split seam, pulling apart): none
-             over 1% of height, at most `max_tears` / `max_gaps` over 0.4%; at most `max_stretched`
-             per mille of edges past 2.5x; no small piece (a helmet, a cuff) bending more than 5%;
-             collapsed and smeared surface (faces under 0.3x or over 3x their area) within lines
+             the deform bones reach it; tears (edges stretched past 3x, or past 1.5x what an ideal
+             bend of the pose stretches them to when that is more; measure.py's Ideal) and gaps
+             (points on two pieces that touched at rest, or the two sides of a split seam, pulling
+             apart): none over 1% of height, at most `max_tears` / `max_gaps` over 0.4%; at most
+             `max_stretched` per mille of edges past 2.5x; no small piece (a helmet, a cuff)
+             bending more than 5%; collapsed and smeared surface (faces under 0.3x or over 3x their
+             area) within lines
   crumple    folds (edges bending 40 degrees more than at rest), creases (15 degrees) and collapsed
-             surface against the accepted version's (reference.json): over all poses at most 25%
+             surface, on outside surfaces only (not a lining or skin under clothes; measure.py's
+             outside), against the accepted version's (reference.json): over all poses at most 25%
              more (or 1 per mille a pose), and no pose over twice its reference plus 1 per mille
   weights    every vertex weighted by the rig's deform bones, at most 4 each, adding up to one
   controls   rest drift, IK/FK snap and space switch jumps under 0.1 mm per metre; an IK hand

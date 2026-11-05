@@ -394,6 +394,378 @@ def islands(n, E):
         lab = new
 
 
+# Which surfaces anyone can see. Crumpling counts only there: a trouser lining, the inside of an eye
+# socket or a hair cap fold where nobody looks, and a fix that made goblin's lining follow its thigh
+# was blocked by the lining's own folds. A face is outside when rays leave it to open space in a
+# few of 32 directions spread over the whole sphere, at rest or in a pose that opens the body (arms
+# up, a leg raised: a hanging arm pressed to the torso hides its side until then). One ray along
+# the normal would hide an armpit or an inner thigh that only faces another body part, and would
+# need to know which pieces are single-sided; a lining or skin under a shirt is closed in all round.
+SKY = 32
+OPEN_RAYS = 3  # a face is outside when this many rays escape (about a tenth of the sphere)
+
+
+def sky(n=SKY):
+    """n directions spread evenly over the sphere (a Fibonacci lattice)."""
+    k = np.arange(n) + 0.5
+    z = 1 - 2 * k / n
+    a = np.pi * (1 + 5 ** 0.5) * k
+    r = np.sqrt(1 - z * z)
+    return np.c_[r * np.cos(a), r * np.sin(a), z]
+
+
+def outside(P0, F, lab, height, posed=()):
+    """Per triangle: True when it is on the outside at rest, or in any of the `posed` point sets
+    (the poses that open the body: an arm pressed to the torso hides its side until raised).
+    Rays are cast once per group of triangles sharing a cell (0.6% of height), a facing (the
+    nearest of the 32 directions) and a piece, from the group's largest triangle: dense
+    characters have over a million faces."""
+    from mathutils.bvhtree import BVHTree
+    if not len(F):
+        return np.zeros(0, bool)
+    D, dirs = sky(), sky().tolist()
+
+    def frame(P):
+        a, b, c = P[F[:, 0]], P[F[:, 1]], P[F[:, 2]]
+        N = np.cross(b - a, c - a)
+        area = np.linalg.norm(N, axis=1)
+        return (a + b + c) / 3, N / np.maximum(area, 1e-30)[:, None], area
+
+    C, N, area = frame(P0)
+    cell = np.floor((C - C.min(0)) / (0.006 * height)).astype(np.int64)
+    dims = cell.max(0) + 1
+    key = ((cell[:, 0] * dims[1] + cell[:, 1]) * dims[2] + cell[:, 2]) * SKY + np.argmax(N @ D.T, axis=1)
+    _, key = np.unique(key, return_inverse=True)
+    _, group = np.unique(key.ravel() * (int(lab.max()) + 1) + lab[F[:, 0]], return_inverse=True)
+    group = group.ravel()
+    order = np.lexsort((-area, group))
+    rep = order[np.r_[True, group[order][1:] != group[order][:-1]]]  # largest triangle per group
+    eps = 1e-4 * height
+    out = np.zeros(len(rep), bool)
+    for P in (P0, *posed):
+        todo = np.flatnonzero(~out)
+        C, N, _ = frame(P) if P is not P0 else (C, N, None)
+        r = rep[todo]
+        facing = N[r] @ D.T
+        tries = np.argsort(-np.abs(facing), axis=1).tolist()  # straight out (or straight back) first
+        ahead = (facing >= 0).tolist()
+        front, back = (C[r] + eps * N[r]).tolist(), (C[r] - eps * N[r]).tolist()
+        cast = BVHTree.FromPolygons(P.tolist(), F.tolist(), all_triangles=True).ray_cast
+        for n, g in enumerate(todo.tolist()):
+            esc = 0
+            fr, bk, ah = front[n], back[n], ahead[n]
+            for k in tries[n]:
+                if cast(fr if ah[k] else bk, dirs[k])[0] is None:
+                    esc += 1
+                    if esc == OPEN_RAYS:
+                        out[g] = True
+                        break
+    return out[group]
+
+
+# The fair tear line (Hong, 2026-11-05: a raised arm on an arms-down model is judged against the
+# stretch an ideal bend of that pose needs). The ideal bend ignores the rig's weights: skin far from
+# any joint turns rigidly with its bone, and the rest settles as rigidly as it can (as-rigid-as-
+# possible: per point the best rotation, then a Laplacian solve), on a decimated copy so dense
+# characters stay quick. Written here from scratch: the key must not share the product's fitting
+# code, or a climber could game it.
+IDEAL_CAP = 4.0  # no test pose needs more (a raised arm's armpit about 2 to 3x); more means a bone
+# was misassigned, and the line stays strict (6x at most) rather than excusing a real tear
+
+
+def rotations(S):
+    """Per point, the rotation closest to S (n, 3, 3), turning rest edges into deformed ones."""
+    U, _, Vt = np.linalg.svd(S)
+    R = Vt.transpose(0, 2, 1) @ U.transpose(0, 2, 1)
+    bad = np.linalg.det(R) < 0
+    if bad.any():
+        U[bad, :, 2] *= -1
+        R[bad] = Vt[bad].transpose(0, 2, 1) @ U[bad].transpose(0, 2, 1)
+    return R
+
+
+class Arap:
+    """As-rigid-as-possible deformation of a triangle mesh X (n, 3), T (m, 3) with some points
+    pinned. No scipy in Blender: sparse sums by bincount, conjugate gradients by hand."""
+
+    def __init__(self, X, T):
+        n = len(X)
+        e = np.sort(np.r_[T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]], axis=1)
+        opp = np.r_[T[:, 2], T[:, 0], T[:, 1]]  # the corner facing each edge
+        u, v = X[e[:, 0]] - X[opp], X[e[:, 1]] - X[opp]
+        cot = (u * v).sum(1) / np.maximum(np.linalg.norm(np.cross(u, v), axis=1), 1e-30)
+        uk, inv = np.unique(e[:, 0] * n + e[:, 1], return_inverse=True)
+        # Cotangent weights, clamped: a decimated mesh has slivers and obtuse corners, whose
+        # negative or huge weights would break the solver.
+        self.w = np.clip(np.bincount(inv.ravel(), 0.5 * cot, len(uk)), 0.02, 5.0)
+        self.i, self.j, self.n = uk // n, uk % n, n
+        self.diag = self.ends(self.w)
+        self.e0 = X[self.i] - X[self.j]
+
+    def ends(self, v):
+        """Per point, the sum of an edge quantity over the edges it ends."""
+        if v.ndim == 1:
+            return np.bincount(self.i, v, self.n) + np.bincount(self.j, v, self.n)
+        return np.stack([self.ends(v[:, c]) for c in range(v.shape[1])], 1)
+
+    def solve(self, pinned, target, R, iters=10, first=200, later=40, tol=1e-4):
+        """pinned: bool (n,); target: (n, 3), where pinned points go (and where the rest start);
+        R: (n, 3, 3) starting rotations. Only free points are solved for (Jacobi-preconditioned
+        conjugate gradients, warm started). Returns positions and rotations."""
+        p = target.copy()
+        free = np.flatnonzero(~pinned)
+        nf = len(free)
+        if not nf:
+            return p, R
+        at = np.full(self.n, -1)
+        at[free] = np.arange(nf)
+        ff = (at[self.i] >= 0) & (at[self.j] >= 0)
+        fi, fj, fw = at[self.i[ff]], at[self.j[ff]], self.w[ff]
+        diag = np.maximum(self.diag[free], 1e-12)[:, None]
+
+        def lap(z):
+            return diag * z - np.stack([np.bincount(fi, fw * z[fj, c], nf) + np.bincount(fj, fw * z[fi, c], nf)
+                                        for c in range(3)], 1)
+
+        # Pinned neighbours are known: their pull moves to the right-hand side.
+        fp = (at[self.i] >= 0) & (at[self.j] < 0)
+        pf = (at[self.i] < 0) & (at[self.j] >= 0)
+        pull = np.stack([np.bincount(at[self.i[fp]], self.w[fp] * p[self.j[fp], c], nf)
+                         + np.bincount(at[self.j[pf]], self.w[pf] * p[self.i[pf], c], nf) for c in range(3)], 1)
+        x = p[free]
+        for it in range(iters):
+            r_e = self.w[:, None] * np.einsum("eab,eb->ea", 0.5 * (R[self.i] + R[self.j]), self.e0)
+            b = (np.stack([np.bincount(self.i, r_e[:, c], self.n) - np.bincount(self.j, r_e[:, c], self.n)
+                           for c in range(3)], 1))[free] + pull
+            res = b - lap(x)
+            z = res / diag
+            d = z.copy()
+            rz = (res * z).sum(0)
+            stop = tol * max(np.linalg.norm(b), 1e-30)
+            for _ in range(first if it == 0 else later):
+                if np.linalg.norm(res) < stop:
+                    break
+                Ad = lap(d)
+                alpha = rz / np.maximum((d * Ad).sum(0), 1e-30)
+                x += alpha * d
+                res -= alpha * Ad
+                z = res / diag
+                rz2 = (res * z).sum(0)
+                d = z + (rz2 / np.maximum(rz, 1e-30)) * d
+                rz = rz2
+            p[free] = x
+            e1 = p[self.i] - p[self.j]
+            S = self.ends((self.w[:, None, None] * self.e0[:, :, None] * e1[:, None, :]).reshape(-1, 9))
+            R = R.copy()
+            R[free] = rotations(S[free].reshape(-1, 3, 3))
+        return p, R
+
+    def gradients(self, p, normals, R):
+        """Per point, the linear map that best turns its rest edges into the deformed ones (its
+        normal carried by its rotation, so the map is whole): how the surface stretches there."""
+        e1 = p[self.i] - p[self.j]
+        A = self.ends((self.e0[:, :, None] * self.e0[:, None, :]).reshape(-1, 9)).reshape(-1, 3, 3)
+        B = self.ends((e1[:, :, None] * self.e0[:, None, :]).reshape(-1, 9)).reshape(-1, 3, 3)
+        s = self.ends((self.e0 ** 2).sum(1)) / np.maximum(self.ends(np.ones(len(self.i))), 1)
+        n1 = np.einsum("nab,nb->na", R, normals)
+        A += s[:, None, None] * normals[:, :, None] * normals[:, None, :]
+        B += s[:, None, None] * n1[:, :, None] * normals[:, None, :]
+        return B @ np.linalg.pinv(A)
+
+
+class Ideal:
+    """The ideal bend of each pose on a decimated copy of the character, made at rest.
+
+    Each decimated point belongs to the nearest deform bone it sees through its own mesh (sees(),
+    so torso skin beside a hanging arm is not taken for the arm's, while a separate sleeve is).
+    It is pinned to that bone when it sits well inside it: between a quarter and three quarters of
+    the way along, or past an end where no other bone joins (the top of the head, a fingertip),
+    and about as far from it as the bone's own skin. A
+    piece with nothing pinned rides whole with its bone. stretch() gives, for full-resolution edges,
+    how far the ideal bend stretches the surface around them, from the nearest decimated points."""
+
+    def __init__(self, rig, meshes, height, target=25000):
+        from mathutils.bvhtree import BVHTree
+        from mathutils.kdtree import KDTree
+        ctx = bpy.context
+        dg = ctx.evaluated_depsgraph_get()
+        total = sum(len(m.data.vertices) for m in meshes)
+        X, T, own, off = [], [], [], 0
+        for k, m in enumerate(meshes):
+            me = bpy.data.meshes.new_from_object(m.evaluated_get(dg))  # the skin at rest
+            tmp = bpy.data.objects.new("rf_ideal", me)
+            ctx.scene.collection.objects.link(tmp)
+            # Imports split a mesh along hard edges: weld the open borders shut, and only those (a
+            # hand whose skin touches the groin at a point must not be sewn to it).
+            le = np.empty(len(me.loops), np.int64)
+            me.loops.foreach_get("edge_index", le)
+            ev_ = np.empty(len(me.edges) * 2, np.int64)
+            me.edges.foreach_get("vertices", ev_)
+            border = np.unique(ev_.reshape(-1, 2)[np.bincount(le, minlength=len(me.edges)) == 1])
+            weld = tmp.modifiers.new("weld", "WELD")
+            weld.merge_threshold = 1e-5 * height / max(max(m.matrix_world.to_scale()), 1e-9)
+            if len(border):
+                tmp.vertex_groups.new(name="border").add(border.tolist(), 1.0, "REPLACE")
+                weld.vertex_group = "border"
+            else:
+                tmp.modifiers.remove(weld)
+            dec = tmp.modifiers.new("decimate", "DECIMATE")
+            dec.ratio = min(1.0, max(target / max(total, 1), 300 / max(len(me.vertices), 1)))
+            dec.use_collapse_triangulate = True
+            ev = tmp.evaluated_get(ctx.evaluated_depsgraph_get())
+            dm = ev.to_mesh()
+            dm.calc_loop_triangles()
+            co = np.empty(len(dm.vertices) * 3)
+            dm.vertices.foreach_get("co", co)
+            t = np.empty(len(dm.loop_triangles) * 3, np.int64)
+            dm.loop_triangles.foreach_get("vertices", t)
+            ev.to_mesh_clear()
+            bpy.data.objects.remove(tmp)
+            bpy.data.meshes.remove(me)
+            t = t.reshape(-1, 3)
+            used, t = np.unique(t, return_inverse=True)  # points on no triangle are dropped
+            mw = np.array(m.matrix_world)
+            X.append(co.reshape(-1, 3)[used] @ mw[:3, :3].T + mw[:3, 3])
+            T.append(t.reshape(-1, 3) + off)
+            own.append(np.full(len(used), k))
+            off += len(used)
+        X, T, own = np.concatenate(X), np.concatenate(T), np.concatenate(own)
+        self.X, self.T, self.own = X, T, own
+        self.arap = Arap(X, T)
+        nrm = np.cross(X[T[:, 1]] - X[T[:, 0]], X[T[:, 2]] - X[T[:, 0]])
+        self.normals = np.stack([np.bincount(T.ravel(), np.repeat(nrm[:, c], 3), len(X)) for c in range(3)], 1)
+        self.normals /= np.maximum(np.linalg.norm(self.normals, axis=1), 1e-30)[:, None]
+        # Bones, and which of their ends are joints (another deform bone starts or ends there).
+        rmw = rig.matrix_world
+        self.bones = [b.name for b in rig.data.bones if b.use_deform and b.get("rf_role") != "root"]
+        H = np.array([rmw @ rig.data.bones[n].head_local for n in self.bones])
+        Tl = np.array([rmw @ rig.data.bones[n].tail_local for n in self.bones])
+        size = np.maximum(np.linalg.norm(Tl - H, axis=1), 1e-9)
+        ends = np.r_[H, Tl]
+
+        def joint(p, b):
+            d = np.linalg.norm(ends - p, axis=1)
+            d[[b, b + len(H)]] = np.inf
+            return d.min() < 0.15 * size[b]
+
+        lo = np.array([0.25 if joint(H[b], b) else -1.0 for b in range(len(H))])
+        hi = np.array([0.75 if joint(Tl[b], b) else 2.0 for b in range(len(H))])
+        dvec = Tl - H
+        u = np.clip(np.einsum("nbc,bc->nb", X[:, None, :] - H[None], dvec) / (size ** 2)[None], 0, 1)
+        dist = np.linalg.norm(X[:, None, :] - (H[None] + u[..., None] * dvec[None]), axis=2)
+        near = np.argsort(dist, axis=1)[:, :3]
+        self.trees, walls, Xl = [], [], X.tolist()  # per mesh: its points to look up, its surface
+        for k in range(len(meshes)):
+            idx = np.flatnonzero(own == k)
+            kd = KDTree(len(idx))
+            for i in idx:
+                kd.insert(X[i], int(i))
+            kd.balance()
+            self.trees.append(kd)
+            tk = T[own[T[:, 0]] == k]
+            walls.append(BVHTree.FromPolygons(Xl, tk.tolist(), all_triangles=True) if len(tk) else None)
+        eps = 1e-3 * height
+
+        def sees(i, b):
+            """The bone lies behind the surface at point i (a body may come in several meshes:
+            thigh skin beside a hanging hand faces the hand), and nothing of point i's own mesh
+            lies between them (torso skin beside a hanging arm would cross the arm's skin; a
+            separate sleeve crosses nothing of its own). Layers inside one mesh block too, so such
+            a point is left free: the strict side."""
+            v = H[b] + u[i, b] * dvec[b] - X[i]
+            L = float(np.linalg.norm(v))
+            if L <= 2 * eps:
+                return True
+            if v @ self.normals[i] > -0.2 * L:  # beside or in front of the surface, not behind it
+                return False
+            bvh = walls[own[i]]
+            return bvh is None or bvh.ray_cast(X[i] + v / L * eps, v / L, L - 2 * eps)[0] is None
+
+        bone = near[:, 0].copy()
+        seen = np.zeros(len(X), bool)
+        for c in range(near.shape[1]):
+            for i in np.flatnonzero(~seen).tolist():
+                if sees(i, near[i, c]):
+                    bone[i], seen[i] = near[i, c], True
+        rows = np.arange(len(X))
+        ub, db = u[rows, bone], dist[rows, bone]
+        # Only skin about as far from the bone as its own (within 1.5x the bone's median): a hand
+        # sunk into a thigh would otherwise claim the groin and the thigh around its fingertips.
+        own_r = np.array([np.median(db[seen & (bone == k)]) if (seen & (bone == k)).any() else 0.0
+                          for k in range(len(H))])
+        pinned = seen & (ub >= lo[bone]) & (ub <= hi[bone]) & (db <= 1.5 * own_r[bone])
+        # And only where walking the surface agrees: each bone's surest points spread over the
+        # mesh, and a point keeps its pin when the bone that reaches it first is the same. The
+        # surest points have the bone as their nearest outright and wrap around it (most of a
+        # ring, as for the riders): hip skin behind a hanging hand whose bone sits just inside
+        # the hip is a patch on one side (gaps of 230 degrees and more), a limb's skin a ring.
+        cand = pinned & (near[:, 0] == bone)
+        seeds = np.zeros(len(X), bool)
+        E2 = np.c_[self.arap.i, self.arap.j]
+        for k in np.unique(bone[cand]):
+            ck = cand & (bone == k)
+            part = islands(len(X), E2[ck[E2[:, 0]] & ck[E2[:, 1]]])
+            ax = dvec[k] / size[k]
+            side = np.cross(ax, (1.0, 0, 0) if abs(ax[0]) < 0.9 else (0, 1.0, 0))
+            side /= np.linalg.norm(side)
+            rel = X - H[k]
+            ang = np.degrees(np.arctan2(rel @ np.cross(ax, side), rel @ side))
+            for p in np.unique(part[ck]):
+                idx = np.flatnonzero(ck & (part == p))
+                a = np.sort(ang[idx])
+                if len(idx) >= 4 and np.diff(np.r_[a, a[0] + 360]).max() < 150:
+                    seeds[idx] = True
+        pinned &= self.spread(np.where(seeds, bone, -1), seeds) == bone
+        # A piece with nothing pinned (a helmet, a buckle) rides whole with its bone.
+        lab = islands(len(X), np.c_[self.arap.i, self.arap.j])
+        for piece in np.unique(lab):
+            idx = np.flatnonzero(lab == piece)
+            if not pinned[idx].any():
+                bone[idx] = np.bincount(bone[idx]).argmax()
+                pinned[idx] = True
+        # Free points start out turning with the nearest pinned point along the surface (not
+        # through the air: a hand resting on a thigh must not lift the thigh with it).
+        self.start = self.spread(np.where(pinned, bone, 0), pinned)
+        self.bone, self.pinned, self.rig = bone, pinned, rig
+
+    def spread(self, label, have):
+        """Labels carried from the points that `have` one to the rest, a ring of neighbours at a
+        time over the decimated mesh (pieces nothing reaches keep theirs)."""
+        label, have = label.copy(), have.copy()
+        i, j = self.arap.i, self.arap.j
+        while True:
+            a, b = have[i] & ~have[j], have[j] & ~have[i]
+            if not (a.any() or b.any()):
+                return label
+            label[j[a]], label[i[b]] = label[i[a]], label[j[b]]
+            have[j[a]] = have[i[b]] = True
+
+    def pose(self):
+        """The ideal bend of the pose the rig holds now: per decimated point, how the surface
+        around it stretches (a 3x3 map)."""
+        rig, rmw = self.rig, np.array(self.rig.matrix_world)
+        M = np.array([rmw @ np.array(rig.pose.bones[n].matrix) @ np.linalg.inv(rmw @ np.array(rig.data.bones[n].matrix_local))
+                      for n in self.bones])
+        Rb = rotations(M[:, :3, :3].transpose(0, 2, 1))  # nearest rotation to each bone's motion
+        target = np.einsum("nab,nb->na", M[self.start, :3, :3], self.X) + M[self.start, :3, 3]
+        p, R = self.arap.solve(self.pinned, target, Rb[self.start])
+        self.F = self.arap.gradients(p, self.normals, R)
+        return self.F
+
+    def stretch(self, P0, E, owner, which):
+        """For full-resolution edges `which`: the most the ideal bend stretches them, over the four
+        decimated points nearest each edge's middle on the same mesh, up to IDEAL_CAP."""
+        out = np.ones(len(which))
+        for n, e in enumerate(which.tolist()):
+            a, b = E[e]
+            kd = self.trees[owner[a]]
+            e0 = P0[a] - P0[b]
+            near = [i for _, i, _ in kd.find_n((P0[a] + P0[b]) / 2, 4)]
+            if near:
+                out[n] = np.linalg.norm(self.F[near] @ e0, axis=1).max() / max(np.linalg.norm(e0), 1e-12)
+        return np.minimum(out, IDEAL_CAP)
+
+
 def deform(rig, meshes, height):
     """Per pose: tears along edges, gaps between pieces that touched at rest, small rigid pieces that
     bend, and surface area that collapses or smears; plus whether the pose was reached."""
@@ -407,9 +779,11 @@ def deform(rig, meshes, height):
                 hidden.append(md)
 
     def geometry():
+        """Points, edges, each point's mesh, the normals of the two faces on each two-face edge,
+        triangles; and which face each of those edges joins (two columns) and each triangle is of."""
         dg = ctx.evaluated_depsgraph_get()
-        P, E, owner, N1, N2, F = [], [], [], [], [], []
-        off = 0
+        P, E, owner, N1, N2, F, EF, TF = [], [], [], [], [], [], [], []
+        off = foff = 0
         for i, m in enumerate(meshes):
             me = m.evaluated_get(dg).to_mesh()
             me.calc_loop_triangles()
@@ -434,18 +808,23 @@ def deform(rig, meshes, height):
             two = np.flatnonzero(np.bincount(le, minlength=len(me.edges)) == 2)
             N1.append(fn[lp[first[two]]])
             N2.append(fn[lp[first[two] + 1]])
+            EF.append(np.c_[lp[first[two]], lp[first[two] + 1]] + foff)
+            tp = np.empty(len(me.loop_triangles), np.int64)
+            me.loop_triangles.foreach_get("polygon_index", tp)
+            TF.append(tp + foff)
             P.append(co)
             E.append(e.reshape(-1, 2) + off)
             F.append(t.reshape(-1, 3) + off)
             owner.append(np.full(len(co), i))
             off += len(co)
+            foff += len(me.polygons)
             m.evaluated_get(dg).to_mesh_clear()
 
         def cat(xs, w):
             return np.concatenate(xs) if xs else np.zeros((0, w))
 
         return (np.concatenate(P), cat(E, 2).astype(np.int64), np.concatenate(owner), cat(N1, 3), cat(N2, 3),
-                cat(F, 3).astype(np.int64))
+                cat(F, 3).astype(np.int64), cat(EF, 2).astype(np.int64), np.concatenate(TF).astype(np.int64))
 
     def area(P, F):
         return 0.5 * np.linalg.norm(np.cross(P[F[:, 1]] - P[F[:, 0]], P[F[:, 2]] - P[F[:, 0]]), axis=1)
@@ -455,7 +834,7 @@ def deform(rig, meshes, height):
 
     apply_pose(rig, "rest")
     rest_hips = (rig.matrix_world @ rig.pose.bones["pelvis"].head).z
-    P0, E, owner, A1, A2, F = geometry()
+    P0, E, owner, A1, A2, F, EF, TF = geometry()
     L0 = np.maximum(np.linalg.norm(P0[E[:, 0]] - P0[E[:, 1]], axis=1), 1e-12)
     S0 = area(P0, F)
     total = max(S0.sum(), 1e-12)
@@ -558,17 +937,52 @@ def deform(rig, meshes, height):
         return q[:, 1], np.hypot(q[:, 0], q[:, 2])  # along the bone, out from its axis
 
     rest_local = {n: local(n, P0[idx], False) for n, idx in riders.items()}
-    res = {}
+    # Crumpling counts on outside surfaces only: an edge when both its faces are outside.
+    clock = {}
+    t0 = time.time()
+    opened = []
+    for kind in ("arms_up", "kick_side"):
+        apply_pose(rig, kind)
+        P = geometry()[0]
+        if len(P) == len(P0):
+            opened.append(P)
+    apply_pose(rig, "rest")
+    tri_out = outside(P0, F, lab, height, opened)
+    face_out = np.zeros(int(TF.max()) + 1 if len(TF) else 0, bool)
+    face_out[TF[tri_out]] = True
+    edge_out = face_out[EF[:, 0]] & face_out[EF[:, 1]] if len(EF) else np.zeros(0, bool)
+    total_out = max(S0[tri_out].sum(), 1e-12)
+    clock["outside"] = round(time.time() - t0, 1)
+    t0 = time.time()
+    ideal = Ideal(rig, meshes, height)
+    clock["ideal_setup"] = round(time.time() - t0, 1)
+    clock["ideal_poses"] = 0.0
+    res = {"outside": {"area": round(float(S0[tri_out].sum() / total), 4),
+                       "edges": round(float(edge_out.mean()), 4) if len(edge_out) else 1.0,
+                       "pinned": round(float(ideal.pinned.mean()), 3), "ideal_points": len(ideal.X)},
+           "timing": clock}
     for kind in POSES:
         missing = apply_pose(rig, kind)
         got, short = reached(rig, kind, rest_hips)
-        P, _, _, B1, B2, _ = geometry()
+        P, _, _, B1, B2, _, _, _ = geometry()
         if len(P) != len(P0):
             res[kind] = {"error": "vertex count changed while posing"}
             continue
         L = np.linalg.norm(P[E[:, 0]] - P[E[:, 1]], axis=1)
         ratio = L / L0
-        torn = ratio > 3.0
+        raw = ratio > 3.0
+        # The fair line: an edge tears past 3x or past 1.5x what the ideal bend stretches it to,
+        # whichever is more. Only edges past 3x need the ideal bend.
+        torn = raw.copy()
+        ideal_worst = 1.0
+        if raw.any():
+            t0 = time.time()
+            ideal.pose()
+            which = np.flatnonzero(raw)
+            need = ideal.stretch(P0, E, owner, which)
+            torn[which] = ratio[which] > np.maximum(3.0, 1.5 * need)
+            ideal_worst = float(need.max())
+            clock["ideal_poses"] = round(clock["ideal_poses"] + time.time() - t0, 1)
         S = area(P, F) / np.maximum(S0, 1e-15)
         lag = {}
         for n, idx in riders.items():
@@ -591,6 +1005,8 @@ def deform(rig, meshes, height):
             "stretched_permille": round(float((ratio > 2.5).mean() * 1000), 2) if len(E) else 0.0,
             "worst": round(float(ratio.max()), 1) if len(E) else 1.0,
             "tears": int((torn & (L > 0.004 * height)).sum()), "big_tears": int((torn & (L > 0.01 * height)).sum()),
+            "tears_raw": int((raw & (L > 0.004 * height)).sum()), "big_tears_raw": int((raw & (L > 0.01 * height)).sum()),
+            "ideal_worst": round(ideal_worst, 2),  # the most the ideal bend stretches an edge past 3x
             "gaps": int((D > 0.004 * height).sum()), "big_gaps": int((D > 0.01 * height).sum()),
             "rigid_bent": int((small & ~spans & (bend > 0.05)).sum()), "small_pieces": int(small.sum()),
             "bent_pieces": [{"center": [round(c / height, 3) for c in (lo[k] + hi[k]) / 2],
@@ -598,14 +1014,15 @@ def deform(rig, meshes, height):
                              "bend": round(float(bend[k]), 3)}
                             for k in np.flatnonzero(small & ~spans & (bend > 0.05))[:8]],
             "lag": round(worst_lag[1], 4), "lag_bone": worst_lag[0],
-            "collapsed_permille": round(float(S0[S < 0.3].sum() / total * 1000), 2),
+            "collapsed_permille": round(float(S0[(S < 0.3) & tri_out].sum() / total_out * 1000), 2),
             "smeared_permille": round(float(S0[S > 3.0].sum() / total * 1000), 2),
         }
         grow = fold(B1, B2) - F0 if len(F0) == len(B1) else np.zeros(0)
-        out["folds_permille"] = round(float((grow > 40).mean() * 1000), 2) if len(grow) else 0.0
+        seen = edge_out if len(grow) else np.zeros(0, bool)
+        out["folds_permille"] = round(float((grow[seen] > 40).mean() * 1000), 2) if seen.any() else 0.0
         # Gentler bends too: a belly rippling under the hands bends its edges 15 to 40 degrees and
         # passed every other check.
-        out["creases_permille"] = round(float((grow > 15).mean() * 1000), 2) if len(grow) else 0.0
+        out["creases_permille"] = round(float((grow[seen] > 15).mean() * 1000), 2) if seen.any() else 0.0
         if out["tears"]:
             i = int(np.argmax(np.where(torn, L, 0)))
             out["longest_tear"] = {"at": [round(c / height, 3) for c in P0[E[i, 0]]],
