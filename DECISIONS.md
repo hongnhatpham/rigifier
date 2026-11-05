@@ -15,3 +15,10 @@ Hong's key design decisions for Rigifier, one line each, oldest first within eac
 ## Posing
 
 - 2026-10-29: The control picker floats in the 3D view: a see-through body in a corner, built from the rig, with a dot where each control sits (IK square, FK circle, pole diamond, sides coloured), a Hand view for fingers, and a collapse to a pill. A body map in the Rigifier panel stays as the fallback for screens where it is in the way. Not picked: the panel map alone, a pie menu on a key, or the pie as an extra shortcut. Hong picked "B, floating picker in the viewport" and "B, the panel body map as a fallback" from three options. [ROADMAP.md](ROADMAP.md)
+
+## Rigging and skinning
+
+- 2026-11-05: Rig Character stands up a character lying down, as it already turns a back-facing one around, and says so in its report. Hong picked "Stand it up" over leaving it with a warning. [evals/rig/README.md](evals/rig/README.md)
+- 2026-11-05: A clean rig is one with no defect you can see when posed. Differences from an artist's own joint and weight habits are reported but not counted; a joint far off still fails. Hong picked "No visible defect" over "Match the artists too". [evals/rig/README.md](evals/rig/README.md)
+- 2026-11-05: Raising a hanging arm overhead is judged against the stretch an ideal bend of that pose needs, not against any tear at all; exports may carry an extra shoulder helper bone (Unity's humanoid retargeting ignores it). Hong picked "Fair test + helper bone" over a fair test without the bone and over the strict test. [evals/rig/README.md](evals/rig/README.md)
+- 2026-11-05: Elbows and knees go where a real body bends (about halfway along the limb), not where some game-asset templates put them (about 42%). Hong picked "Anatomical" over "Follow game templates".
