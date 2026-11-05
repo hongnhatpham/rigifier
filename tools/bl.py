@@ -639,6 +639,10 @@ def _reimport(path, want=None):
     keep = bpy.context.window_manager  # noqa: F841
     scene = bpy.data.scenes.new("check")
     old = bpy.context.window.scene if bpy.context.window else None
+    src = old or bpy.context.scene
+    # The engine plays the clip at the character's own rate: glTF stores seconds, and importing at
+    # the new scene's default 24 fps put every pose of a 30 fps character on the wrong frame.
+    scene.render.fps, scene.render.fps_base = src.render.fps, src.render.fps_base
     if bpy.context.window:
         bpy.context.window.scene = scene
     before = set(bpy.data.objects)
