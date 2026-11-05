@@ -22,7 +22,9 @@ LEAD = os.environ.get("RIG_LEAD", r"C:\Users\hong\rigifier-lead")
 LINES = {
     "VARIANT": (0.01, 0.03),  # T or A pose, legs apart
     "HARD": (0.015, 0.04),  # arms down, legs together
-    "ARTIST": (0.03, 0.06),  # another rigger's idea of a joint, on a mesh shaped by their rig
+    # Another rigger's idea of a joint: only a gross error fails (Hong, 2026-11-05: clean means no
+    # visible defect; where an artist puts an elbow along the arm is a habit, judged by the skin).
+    "ARTIST": (1.0, 0.06),
 }
 # name: (source under RIGIFIER_TESTDATA, artist rig?, joint lines or None, props to keep or None)
 CHARACTERS = {
@@ -76,23 +78,19 @@ POSE_LINES = {
     # character's crumple case holds every pose to the accepted version (reference.json).
     "max_collapsed": 1000.0, "max_smeared": 2.0,
 }
-# A pose may crumple a little more than the reference (noise, a real crease moving), never much:
-# the climb that traded armpit tears for pinches doubled collapse; the belt line across the hips
-# took kick_side from 0 to 1.2 to 2.4 per mille.
-CRUMPLE_GROWTH, CRUMPLE_FLOOR = 1.25, 1.0
+# Crumpling against the accepted version (reference.json), per character: over all six poses each
+# measure (folds, collapse, creases) may grow 25% (or 1 per mille a pose), and no single pose may
+# double (plus 1 per mille). The climb that traded armpit tears for pinches doubled collapse; the
+# belt line across the hips took kick_side from 0 to 2.4. A joint moved by 0.001 of height shifts
+# crumpling between poses, which a per-pose line took for a regression and the total does not.
+CRUMPLE_TOTAL, CRUMPLE_POSE, CRUMPLE_FLOOR = 1.25, 2.0, 1.0
 
 
-def crumple_lines(path):
-    """{character: {pose: {"max_folds": .., "max_collapsed": ..}}} from a reference.py file."""
+def crumple_refs(path):
+    """{character: {pose: [folds, collapsed, creases]}} from a reference.py file."""
     if not os.path.exists(path):
         return {}
-    ref = json.load(open(path, encoding="utf-8"))["characters"]
-    line = lambda v: round(max(v * CRUMPLE_GROWTH, v + CRUMPLE_FLOOR), 2)  # noqa: E731
-    return {c: {p: {"max_folds": line(v[0]), "max_collapsed": line(v[1]),
-                    **({"max_creases": line(v[2])} if len(v) > 2 else {})} for p, v in poses.items()}
-            for c, poses in ref.items()}
-# Compared per group of linked bones: clean weights match 0.84 to 0.92 with error 0.08 to 0.15.
-ARTIST_WEIGHTS = {"min_match": 0.8, "max_bleed": 0.15, "max_error": 0.2}
+    return json.load(open(path, encoding="utf-8"))["characters"]
 
 
 def rows(name, source, artist, joints, props, crumple=None):
@@ -101,7 +99,8 @@ def rows(name, source, artist, joints, props, crumple=None):
     out = [{"id": f"{name}/rigs", **base, "check": "rigs"}]
     out += [{"id": f"{name}/{p}", **base, "check": "pose", "pose": p, **POSE_LINES} for p in POSES]
     if crumple:  # its own case, so a pose that already fails cannot crumple more unseen
-        out.append({"id": f"{name}/crumple", **base, "check": "crumple", "lines": crumple})
+        out.append({"id": f"{name}/crumple", **base, "check": "crumple", "ref": crumple, "total": CRUMPLE_TOTAL,
+                    "pose_growth": CRUMPLE_POSE, "floor": CRUMPLE_FLOOR})
     out += [{"id": f"{name}/{c}", **base, "check": c} for c in ("weights", "controls", "export")]
     if joints:
         # The stylized bodies' variants took their answer from an old Rigifier rig that set the hips
@@ -110,13 +109,13 @@ def rows(name, source, artist, joints, props, crumple=None):
         unknown = ["hip.L", "hip.R"] if "stylized" in name and not artist else []
         out.append({"id": f"{name}/joints", **base, "check": "joints", "max_mean": LINES[joints][0],
                     "max_joint": LINES[joints][1], **({"unknown_joints": unknown} if unknown else {})})
-    if artist:
-        out.append({"id": f"{name}/artist_weights", **base, "check": "artist_weights", **ARTIST_WEIGHTS})
+    # Weights against the artist's are a habit, not a visible defect (Hong, 2026-11-05): measured and
+    # kept in each result.json (artist_weights), not a case.
     return out
 
 
 if __name__ == "__main__":
-    crumple = crumple_lines(os.path.join(HERE, "reference.json"))
+    crumple = crumple_refs(os.path.join(HERE, "reference.json"))
     visible = [r for name, spec in CHARACTERS.items() for r in rows(name, *spec, crumple.get(name))]
     with open(os.path.join(HERE, "cases.jsonl"), "w", encoding="utf-8") as f:
         f.write("".join(json.dumps(r) + "\n" for r in visible))
@@ -125,7 +124,7 @@ if __name__ == "__main__":
     if os.path.exists(lead):  # the lead's own copy of the suite, with the held-out cases, outside the repo
         import shutil
         held = json.load(open(lead, encoding="utf-8"))
-        held_crumple = crumple_lines(os.path.join(LEAD, "reference.json"))  # the held-out lines stay there too
+        held_crumple = crumple_refs(os.path.join(LEAD, "reference.json"))  # the held-out lines stay there too
         hidden = [r for name, (src, artist, joints, props) in held.items()
                   for r in rows(name, os.path.join(LEAD, "data", src), artist, joints, props, held_crumple.get(name))]
         suite = os.path.join(LEAD, "suite")

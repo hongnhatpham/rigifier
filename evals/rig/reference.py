@@ -1,9 +1,9 @@
 """Record each character's crumpling per pose (folds, collapsed surface, creases; per mille) from one
 measured version of the code, as the line the next climb may not cross: make_cases.py turns it
 into each pose case's `max_folds` and `max_collapsed`. The lead refreshes it after accepting a
-climb, having judged the sheets; an existing OUT is merged, each pose keeping the version lower on
-more of its numbers (all of them from that one version, so some real version meets them), so the
-line only ratchets towards cleaner skin.
+climb, having judged the sheets; an existing OUT is merged, each character keeping the version whose
+totals over all poses are lower on more measures (every number from that one version, so a real
+version meets them), so the line only ratchets towards cleaner skin.
 
     python evals/rig/reference.py CACHE_DIR OUT.json   (CACHE_DIR = .cache/<code hash>)
 """
@@ -24,16 +24,17 @@ def main(cache, out):
                  for k, v in m.get("stretch", {}).items() if "creases_permille" in v}
         if poses:
             ref[folder.rsplit("-", 1)[0]] = poses
-    if os.path.exists(out):  # ratchet: a pose keeps whichever version crumpled less
+    if os.path.exists(out):  # ratchet: a character keeps whichever version crumpled less, whole
         old = json.load(open(out, encoding="utf-8"))["characters"]
         for c, poses in ref.items():
-            for k, v in poses.items():
-                o = old.get(c, {}).get(k)
-                if o is None or len(o) != len(v):
-                    continue
-                better = sum(a < b for a, b in zip(o, v)) - sum(a > b for a, b in zip(o, v))
-                if better > 0 or (better == 0 and sum(o) < sum(v)):
-                    poses[k] = o  # every number from one real version, never mixed
+            o = old.get(c)
+            if not o or set(o) != set(poses) or any(len(o[p]) != len(poses[p]) for p in poses):
+                continue
+            tot = lambda d: [sum(v[k] for v in d.values()) for k in range(len(next(iter(d.values()))))]  # noqa: E731
+            to, tn = tot(o), tot(poses)
+            better = sum(a < b for a, b in zip(to, tn)) - sum(a > b for a, b in zip(to, tn))
+            if better > 0 or (better == 0 and sum(to) < sum(tn)):
+                ref[c] = o  # every number from one real version, never mixed
     json.dump({"code": os.path.basename(os.path.normpath(cache)), "characters": ref},
               open(out, "w", encoding="utf-8"), indent=1, sort_keys=True)
     print(len(ref), "characters ->", out)

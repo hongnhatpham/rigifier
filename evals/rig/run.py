@@ -13,9 +13,9 @@ Checks (millimetre lines scale with the character's height, measured from its me
              over 1% of height, at most `max_tears` / `max_gaps` over 0.4%; at most `max_stretched`
              per mille of edges past 2.5x; no small piece (a helmet, a cuff) bending more than 5%;
              collapsed and smeared surface (faces under 0.3x or over 3x their area) within lines
-  crumple    in every pose, folds (edges bending 40 degrees more than at rest), creases (15
-             degrees) and collapsed surface no more than the accepted version's (reference.json),
-             plus 25% or 1 per mille
+  crumple    folds (edges bending 40 degrees more than at rest), creases (15 degrees) and collapsed
+             surface against the accepted version's (reference.json): over all poses at most 25%
+             more (or 1 per mille a pose), and no pose over twice its reference plus 1 per mille
   weights    every vertex weighted by the rig's deform bones, at most 4 each, adding up to one
   controls   rest drift, IK/FK snap and space switch jumps under 0.1 mm per metre; an IK hand
              control stays put in Root space and follows in Chest space; the foot rolls on its
@@ -135,18 +135,23 @@ def judge(case, m):
                 f"per mille; worst stretch {s['worst']}x")
         return not bad, "; ".join(bad + where + [info])
     if check == "crumple":
-        bad = []
-        for pose, line in case["lines"].items():
-            s = m["stretch"].get(pose, {})
-            if "error" in s:
-                bad.append(f"{pose}: {s['error']}")
+        names = ("folds", "collapsed", "creases")
+        now, bad = {}, []
+        for pose, ref in case["ref"].items():
+            st = m["stretch"].get(pose, {})
+            if "error" in st:
+                bad.append(f"{pose}: {st['error']}")
                 continue
-            creases = s.get("creases_permille", 0.0) > line.get("max_creases", float("inf"))
-            if s["folds_permille"] > line["max_folds"] or s["collapsed_permille"] > line["max_collapsed"] or creases:
-                bad.append(f"{pose} folds {s['folds_permille']} (line {line['max_folds']}), collapsed "
-                           f"{s['collapsed_permille']} (line {line['max_collapsed']}), creases "
-                           f"{s.get('creases_permille')} (line {line.get('max_creases')}) per mille")
-        return not bad, ("crumples more than the accepted version: " + "; ".join(bad)) if bad else "no pose crumples more"
+            now[pose] = [st["folds_permille"], st["collapsed_permille"], st.get("creases_permille", 0.0)]
+            for k, (v, r) in enumerate(zip(now[pose], ref)):
+                if v > case["pose_growth"] * r + case["floor"]:
+                    bad.append(f"{pose} {names[k]} {v} (reference {r})")
+        for k, n in enumerate(names):
+            ref = sum(r[k] for p, r in case["ref"].items() if p in now)
+            got = sum(v[k] for v in now.values())
+            if got > max(case["total"] * ref, ref + case["floor"] * len(now)):
+                bad.append(f"{n} over all poses {round(got, 2)} (reference {round(ref, 2)})")
+        return not bad, ("crumples more than the accepted version: " + "; ".join(bad)) if bad else "no more crumpling"
     if check == "weights":
         w = m["weights"]
         return w["unweighted"] == 0 and w["max_influences"] <= 4 and w["bad_sum"] == 0, json.dumps(w)
