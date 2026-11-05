@@ -891,7 +891,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     if coarse:
         _limb_roots(W, Vw, rig, names)
         _hip_tops(W, Vw, rig, names)
-    _crotch(W, Vw, Tw, names, height)
+    _crotch(W, Vw, Tw, names, height, piece)
     _twist_ramp(W, Vw, rig, names)
     # Ease what would still tear in a check pose: a loose piece's weights jump wherever the skin
     # nearest to it does (a hair tuft from the head to the shoulders), and a coarse body can carry a
@@ -908,6 +908,9 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     bound = _bind_contacts(W, Vw, Tw, piece, holders, height)
     if bound:
         rep.add(f"{bound} points where pieces touch move together")
+    riding = _bind_rigid(W, Vw, Tw, piece, height)
+    if riding:
+        rep.add(f"{riding} points of skin touching a rigid piece move with it")
     twins = _share_twins(W, Vw, piece, 1e-4 * height, names)
     if twins:
         rep.add(f"{twins} points sitting on each other share their weights")
@@ -1389,16 +1392,45 @@ def _shoulders(W, V, T, names, height, passes=None, rings=None):
 CROTCH_PASSES = 10  # smoothing passes over the crotch's blend between the thighs, at typical density
 
 
-def _crotch(W, V, T, names, height):
+def _contacts(P, piece, mask, height):
+    """Pairs of points in `mask` on different pieces that touch (within TOUCH of the height)."""
+    from mathutils.kdtree import KDTree
+    idx = np.flatnonzero(mask)
+    if len(idx) < 2 or len(np.unique(piece[idx])) < 2:
+        return np.zeros((0, 2), np.int64)
+    kd = KDTree(len(idx))
+    for k, i in enumerate(idx):
+        kd.insert(P[i], k)
+    kd.balance()
+    r = TOUCH * height
+    pairs = [(i, idx[k]) for i in idx for _, k, _ in kd.find_range(P[i], r)
+             if idx[k] > i and piece[idx[k]] != piece[i]]
+    return np.array(pairs, np.int64).reshape(-1, 2)
+
+
+def _crotch(W, V, T, names, height, piece=None):
     """Widen the blend between the two thighs at the crotch, on meshes no coarser than typical:
     where it is narrow, a seam down the middle (between legs pressed together, a trouser seam) has
-    one thigh on one side and the other thigh on the other, and tears when one leg lifts."""
+    one thigh on one side and the other thigh on the other, and tears when one leg lifts.
+
+    Layers lying on each other there (a shirt's hem on the trousers' waist) are smoothed as one
+    surface where they touch: smoothed apart, each over its own piece, they drifted apart and a
+    twisting waist opened gaps between them."""
     k = EDGE * height / max(float(np.linalg.norm(V[T[:, 0]] - V[T[:, 1]], axis=1).mean()), 1e-12)
     col = {n: j for j, n in enumerate(names)}
     if k < 1 / 1.5 or "thigh.L" not in col or "thigh.R" not in col:
         return
     zone = (W[:, col["thigh.L"]] > 0.02) & (W[:, col["thigh.R"]] > 0.02)
-    _relax(W, T, _rings(T, zone, max(int(round(k)), 1)), min(int(round(CROTCH_PASSES * k * k)), 200))
+    e = _edges(T)
+    mask = _rings(T, zone, max(int(round(k)), 1), e)
+    touch = _contacts(V, piece, mask, height) if piece is not None else np.zeros((0, 2), np.int64)
+    _relax(W, T, mask, min(int(round(CROTCH_PASSES * k * k)), 200), e=np.concatenate([e, touch]))
+    if len(touch):
+        pts, local = np.unique(touch, return_inverse=True)
+        grp = _groups(len(pts), local.reshape(-1, 2))
+        acc = np.zeros((grp.max() + 1, W.shape[1]))
+        np.add.at(acc, grp, W[pts])
+        W[pts] = acc[grp] / np.bincount(grp)[grp][:, None]
 
 
 TOUCH = 0.001  # points of two pieces closer than this share of height touch
@@ -1458,6 +1490,57 @@ def _bind_contacts(W, P, T, piece, holders, height):
     bound[pts] = True
     _relax(W, T, _rings(T, bound, 2) & ~bound, 6)
     return len(pts)
+
+
+RIDE = 0.25  # least share of a rigid piece's bone that skin touching it must have to move with it
+
+
+def _bind_rigid(W, P, T, piece, height):
+    """Skin touching a rigid piece (teeth in a mouth, a shoe's sole under its collar) that already
+    leans on that piece's bone moves with it there: the jaw's skin, a quarter neck, opened a gap
+    around the head's teeth when the head turned, and a collar half on the shin parted from the
+    shoe. Skin not on that bone (an eyelid over the eye bone's eyeball) keeps its own weights.
+    The change fades over the rings around. Returns how many points were bound."""
+    from mathutils.kdtree import KDTree
+    ids, inv = np.unique(piece, return_inverse=True)
+    if len(ids) < 2:
+        return 0
+    top = W.argmax(1)
+    one = W.max(1) > 0.999
+    rigid = np.ones(len(ids), bool)
+    np.logical_and.at(rigid, inv, one)
+    first = np.full(len(ids), -1)
+    first[inv[::-1]] = top[::-1]
+    same = np.ones(len(ids), bool)
+    np.logical_and.at(same, inv, top == first[inv])
+    rigid &= same
+    hard = np.flatnonzero(rigid[inv])
+    soft = ~rigid[inv]
+    if not len(hard) or not soft.any():
+        return 0
+    r = TOUCH * height
+    lo, hi = P[hard].min(0) - r, P[hard].max(0) + r
+    cand = np.flatnonzero(soft & (P >= lo).all(1) & (P <= hi).all(1))
+    if not len(cand):
+        return 0
+    kd = KDTree(len(hard))
+    for k, i in enumerate(hard):
+        kd.insert(P[i], k)
+    kd.balance()
+    bound = np.zeros(len(W), bool)
+    for i in cand:
+        hit = kd.find(P[i])
+        if hit[0] is None or hit[2] > r:
+            continue
+        j = top[hard[hit[1]]]
+        if W[i, j] >= RIDE * W[i].sum():
+            W[i] = 0.0
+            W[i, j] = 1.0
+            bound[i] = True
+    if bound.any():
+        # Wider than _bind_contacts' fade: a shoe's collar half on the shin tore over two rings.
+        _relax(W, T, _rings(T, bound, 4) & ~bound, 12)
+    return int(bound.sum())
 
 
 def _groups(n, E):
