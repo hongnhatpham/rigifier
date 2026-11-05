@@ -59,6 +59,9 @@ CHARACTERS = {
     "pm_zombie": ("artists/pm_zombie/model.glb", True, "ARTIST", None),
     "kenney_female_a": ("artists/kenney_female_a/model.glb", True, "ARTIST", None),
 }
+# Artist files whose rest pose lies the character down (the rig's animation stands it up): turned
+# upright about X (degrees) after the rig is stripped, as the character a user would bring.
+UPRIGHT = {"brain_stem": -90.0}
 POSES = ("arms_up", "reach", "squat", "twist", "sit", "kick_side")
 POSE_LINES = {
     # No tear or gap longer than 1% of height (always visible: a wrist, a sleeve, hair blowing out,
@@ -94,7 +97,7 @@ ARTIST_WEIGHTS = {"min_match": 0.8, "max_bleed": 0.15, "max_error": 0.2}
 
 def rows(name, source, artist, joints, props, crumple=None):
     base = {"character": name, "source": source, **({"artist": True} if artist else {}),
-            **({"props": props} if props else {})}
+            **({"props": props} if props else {}), **({"upright_x": UPRIGHT[name]} if name in UPRIGHT else {})}
     out = [{"id": f"{name}/rigs", **base, "check": "rigs"}]
     out += [{"id": f"{name}/{p}", **base, "check": "pose", "pose": p, **POSE_LINES} for p in POSES]
     if crumple:  # its own case, so a pose that already fails cannot crumple more unseen

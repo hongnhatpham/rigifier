@@ -61,7 +61,7 @@ def measured(case):
     """The character's measurement, made now or waited for if another case is making it."""
     src = os.path.join(DATA, case["source"])
     stamp = hashlib.sha1(json.dumps([DATA, case["source"], os.path.getsize(src), os.path.getmtime(src),
-                                     case.get("props")]).encode()).hexdigest()[:8]  # the test file itself
+                                     case.get("props"), case.get("upright_x")]).encode()).hexdigest()[:8]  # the test file itself
     out = os.path.join(CACHE, code_hash(), f"{case['character']}-{stamp}")
     result = os.path.join(out, "result.json")
     lock = os.path.join(out, ".lock")
@@ -76,7 +76,8 @@ def measured(case):
             continue
         try:
             args = {"source": os.path.join(DATA, case["source"]), "out": out, "artist": case.get("artist", False),
-                    **({"props": case["props"]} if "props" in case else {})}
+                    **({"props": case["props"]} if "props" in case else {}),
+                    **({"upright_x": case["upright_x"]} if "upright_x" in case else {})}
             p = subprocess.run([BLENDER, "-b", "--factory-startup", "--disable-autoexec", "--python",
                                 os.path.join(HERE, "measure.py"), "--", json.dumps(args)],
                                capture_output=True, text=True, encoding="utf-8", errors="replace")

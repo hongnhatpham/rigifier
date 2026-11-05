@@ -18,7 +18,7 @@ import traceback
 
 import bpy
 import numpy as np
-from mathutils import Quaternion, Vector
+from mathutils import Matrix, Quaternion, Vector
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, REPO)
@@ -83,9 +83,11 @@ def artist_joints(arm):
     return out
 
 
-def load_artist(src, keep_props=None):
+def load_artist(src, keep_props=None, upright_x=0.0):
     """Import an artist's character, keep its joints and weights, strip its rig. keep_props names
-    the props to keep, for kits that attach every weapon at once."""
+    the props to keep, for kits that attach every weapon at once. upright_x turns the character
+    about X (degrees) after stripping, for a rig whose rest pose lies it down and whose animation
+    stands it up (BrainStem): a user's character stands."""
     if src.lower().endswith(".blend"):
         bpy.ops.wm.open_mainfile(filepath=src, load_ui=False)
     else:
@@ -121,6 +123,15 @@ def load_artist(src, keep_props=None):
     for o in list(bpy.data.objects):
         if o not in keep:
             bpy.data.objects.remove(o, do_unlink=True)
+    if upright_x:
+        R = Matrix.Rotation(math.radians(upright_x), 4, "X")
+        for o in keep:
+            if o.parent is None:
+                o.matrix_world = R @ o.matrix_world
+        R3 = np.array(R.to_3x3())
+        answer = answer and {k: list(R3 @ np.array(v)) for k, v in answer.items()}
+        aseg = [(R3 @ h, R3 @ t) for h, t in aseg]
+        bpy.context.view_layer.update()
     return keep, answer, (bones, Wart, aseg, hops)
 
 
@@ -744,7 +755,7 @@ def main():
     artist = None
     try:
         if a.get("artist"):
-            meshes, answer, artist = load_artist(a["source"], a.get("props"))
+            meshes, answer, artist = load_artist(a["source"], a.get("props"), a.get("upright_x", 0.0))
         else:
             bpy.ops.wm.open_mainfile(filepath=a["source"], load_ui=False)
             answer = answer_from_variant()
