@@ -815,19 +815,20 @@ def _arm(b, side, sign, cx, c, tip2, k_ap, neck_base_z, want_fingers):
     along = rel @ a
     radial = np.linalg.norm(rel - np.outer(along, a), axis=1)
     beyond = (b.P[:, 0] - edge_x) * sign > -0.02 * H
-    keep = (radial < 0.07 * H) & beyond & (along > 0.3 * L) & (along < 1.02 * L)
+    keep = (radial < 0.07 * H) & beyond & (along > 0.15 * L) & (along < 1.02 * L)
     q, qa = rel[keep], along[keep]
-    steps = np.arange(0.35, 1.0, 0.01) * L
-    girth, centres = [], []
-    for s in steps:
+
+    def slab(s):
+        """(girth, centre) of the arm's cross-section s along it, or (nan, None)."""
         m = np.abs(qa - s) < 0.008 * L
         if m.sum() < 4:
-            girth.append(np.nan)
-            centres.append(None)
-            continue
+            return np.nan, None
         p1, p2 = q[m] @ e1, q[m] @ e2
-        girth.append((p1.max() - p1.min()) + (p2.max() - p2.min()))
-        centres.append(S + s * a + 0.5 * (p1.max() + p1.min()) * e1 + 0.5 * (p2.max() + p2.min()) * e2)
+        return ((p1.max() - p1.min()) + (p2.max() - p2.min()),
+                S + s * a + 0.5 * (p1.max() + p1.min()) * e1 + 0.5 * (p2.max() + p2.min()) * e2)
+
+    steps = np.arange(0.35, 1.0, 0.01) * L
+    girth, centres = zip(*(slab(s) for s in steps))
     g = np.array(girth)
     # The wrist sits about two thirds of the way to the fingertips, a little sooner under a cartoon's
     # big hands; past four fifths the narrow fingers would pass for it.
@@ -841,9 +842,12 @@ def _arm(b, side, sign, cx, c, tip2, k_ap, neck_base_z, want_fingers):
     else:
         s_w, wi = 0.76 * L, None
     wrist = centres[wi] if wi is not None and centres[wi] is not None else S + s_w * a
+    # The elbow at 0.56 of the way to the wrist: the nearest girth sample, or on an upper arm too short
+    # to reach them (they start at 0.35 of the arm) its own cross-section, where snapping to the first
+    # sample pushed a cartoon's elbow out.
     s_e = 0.56 * s_w
-    ei = int(np.argmin(np.abs(steps - s_e)))
-    elbow = centres[ei] if centres[ei] is not None else S + s_e * a
+    elbow = centres[int(np.argmin(np.abs(steps - s_e)))] if s_e >= steps[0] else slab(s_e)[1]
+    elbow = elbow if elbow is not None else S + s_e * a
     elbow = _bend(S, np.array(elbow, float), np.array(wrist, float), np.array([0.0, 1.0, 0.0]), 0.015)
 
     out = {"shoulder": S, "elbow": elbow, "wrist": np.array(wrist, float)}
