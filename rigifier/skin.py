@@ -788,22 +788,24 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         _hip_tops(W, Vw, rig, names)
     _crotch(W, Vw, Tw, names, height)
     _twist_ramp(W, Vw, rig, names)
-    bound = _bind_contacts(W, Vw, Tw, piece, holders, height)
-    if bound:
-        rep.add(f"{bound} points where pieces touch move together")
-    twins = _share_twins(W, Vw, piece, 1e-4 * height, names)
-    if twins:
-        rep.add(f"{twins} points sitting on each other share their weights")
     # Ease what would still tear in a check pose: a loose piece's weights jump wherever the skin
     # nearest to it does (a hair tuft from the head to the shoulders), and a coarse body can carry a
     # whole blend on one long edge (the seam down the seat between the thighs). A dense body's
-    # blends are left to the fit.
+    # blends are left to the fit. Before pieces are bound and twins share: easing after them pulled
+    # bound points apart again (gaps on a robot's plates).
     ease = bending | (body & coarse)
     if ease.any():
         t0 = time.time()
         eased = fit.untear(Vw, Tw, W, rig, names, ease)
         if eased:
             rep.add(f"{eased} points eased where a check pose would tear an edge ({time.time() - t0:.1f} s)")
+
+    bound = _bind_contacts(W, Vw, Tw, piece, holders, height)
+    if bound:
+        rep.add(f"{bound} points where pieces touch move together")
+    twins = _share_twins(W, Vw, piece, 1e-4 * height, names)
+    if twins:
+        rep.add(f"{twins} points sitting on each other share their weights")
 
     # 5. Clean, and give any vertex left without weights its nearest bone.
     W = clean(W, max_influences)
