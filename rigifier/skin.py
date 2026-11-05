@@ -892,6 +892,9 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         _limb_roots(W, Vw, rig, names)
         _hip_tops(W, Vw, rig, names)
     _crotch(W, Vw, Tw, names, height, piece)
+    cores = _limb_cores(W, Vw, Tw, rig, names)
+    if cores:
+        rep.add(f"{cores} points in the middle of a thigh follow it")
     _twist_ramp(W, Vw, rig, names)
     # Ease what would still tear in a check pose: a loose piece's weights jump wherever the skin
     # nearest to it does (a hair tuft from the head to the shoulders), and a coarse body can carry a
@@ -1589,6 +1592,73 @@ def _hip_tops(W, P, rig, names):
         rows += moved[:, None] * rows / rows.sum(1, keepdims=True)  # to the torso bones it already has
         W[np.ix_(np.flatnonzero(m), np.flatnonzero(torso))] = rows
         W[m, j] *= keep
+
+
+CORE = 0.9  # least share of a thigh's middle skin the thigh carries
+CORE_FADE = (0.15, 0.3)  # that share fades in from this far along the bone (from either end) to full
+
+
+def _limb_cores(W, P, T, rig, names):
+    """The middle of a thigh moves with its bone, as artists paint it: bone heat spreads the
+    pelvis's share far down a short thigh (half of it at the back of a goblin's mid-thigh, a fifth
+    on a cartoon's), and that skin lagged the bent leg. Skin in the middle of the thigh's length
+    keeps at least CORE on it, fading out toward the hip and knee, where another limb's bone is
+    about as near (a hand resting on the thigh, the other leg), and past the leg's own surface (a
+    skirt stays loose). Returns how many points changed."""
+    col = {n: j for j, n in enumerate(names)}
+    segs = _bone_segments(rig, names)
+    e = _edges(T)
+    span = np.zeros(len(P))  # each point's longest edge
+    np.maximum.at(span, e.ravel(), np.repeat(np.linalg.norm(P[e[:, 0]] - P[e[:, 1]], axis=1), 2))
+    total = 0
+    for s in ("L", "R"):
+        j = col.get(f"thigh.{s}")
+        if j is None:
+            continue
+        h, t = segs[j]
+        d = t - h
+        u = ((P - h) @ d) / max(d @ d, 1e-12)
+        mid = np.minimum(u, 1 - u)
+        rows = np.flatnonzero(mid > CORE_FADE[0])
+        # A thigh of a few long edges (a box leg) has no rings to carry the blends at its ends.
+        if len(rows) < 8 or np.median(span[rows]) > 0.3 * np.linalg.norm(d):
+            continue
+        own = np.linalg.norm(P[rows] - (h + np.clip(u[rows], 0, 1)[:, None] * d), axis=1)
+        other = np.full(len(rows), np.inf)
+        b = rig.data.bones[f"thigh.{s}"]
+        chain = {b.name} | {c.name for c in b.children} | ({b.parent.name} if b.parent else set())
+        for k, (h2, t2) in enumerate(segs):
+            if names[k] in chain:  # the hip and knee: the fade along the bone handles them
+                continue
+            d2 = t2 - h2
+            u2 = np.clip(((P[rows] - h2) @ d2) / max(d2 @ d2, 1e-12), 0, 1)
+            other = np.minimum(other, np.linalg.norm(P[rows] - (h2 + u2[:, None] * d2), axis=1))
+        near = own < other
+        if near.sum() < 8:
+            continue
+        surface = np.percentile(own[near], 20)
+
+        def ramp(x):
+            x = np.clip(x, 0, 1)
+            return x * x * (3 - 2 * x)
+
+        c = (ramp((mid[rows] - CORE_FADE[0]) / (CORE_FADE[1] - CORE_FADE[0]))
+             * ramp((other / np.maximum(own, 1e-12) - 1.0) / 1.0)
+             * ramp((2.0 * surface - own) / (0.6 * surface)))
+        target = CORE * c
+        S = W[rows].sum(1)
+        have = W[rows, j]
+        low = (have < target * S) & (S > 0)
+        if not low.any():
+            continue
+        r, tg, S, have = rows[low], target[low], S[low], have[low]
+        Wr = W[r]
+        rest = S - have
+        Wr *= ((1 - tg) * S / np.maximum(rest, 1e-12))[:, None]
+        Wr[:, j] = tg * S
+        W[r] = Wr
+        total += len(r)
+    return total
 
 
 def _twist_ramp(W, P, rig, names):
