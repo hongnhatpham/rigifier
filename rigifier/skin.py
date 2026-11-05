@@ -220,8 +220,113 @@ def nearest_bone(P, segs):
     return owner
 
 
+LININGS = []  # faces of linings each heat() call found, for the report
+WALL = 0.01  # how thick (share of height) a garment modelled with an inside wall may be
+LINING = 0.001  # least share of the surface one stretch of a garment's lining covers
+AROUND = 120  # widest gap (degrees) a lining leaves around its bone
+
+
+def _nearest_on_bones(P, segs):
+    """(index of the nearest bone, nearest point on it) for points P."""
+    best = np.full(len(P), np.inf)
+    near = np.zeros_like(P)
+    owner = np.zeros(len(P), int)
+    for i, (h, t) in enumerate(segs):
+        d = t - h
+        c = h + np.clip(((P - h) @ d) / max(d @ d, 1e-12), 0, 1)[:, None] * d
+        dist = np.linalg.norm(P - c, axis=1)
+        m = dist < best
+        best[m], near[m], owner[m] = dist[m], c[m], i
+    return owner, near
+
+
+def _linings(V, T, segs, height):
+    """Faces of a shell's inside wall (trousers or a tunic modelled with thickness, one piece with
+    the body): each looks at its nearest bone, and just behind it lies the outer wall, looking
+    away from that same bone. (Between two fingers or toes a side looks at the neighbour's bone,
+    and the wall behind it belongs to its own: not a lining.) Returns a mask over T."""
+    fn = np.cross(V[T[:, 1]] - V[T[:, 0]], V[T[:, 2]] - V[T[:, 0]])
+    C = V[T].mean(1)
+    owner, near = _nearest_on_bones(C, segs)
+    away = C - near
+    lining = np.zeros(len(T), bool)
+    cand = np.flatnonzero(np.einsum("ij,ij->i", fn, away) < 0)
+    if len(cand) == 0:
+        return lining
+    bvh = BVHTree.FromPolygons(V.tolist(), T.tolist(), all_triangles=True)
+    unit = fn / np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-30)
+    eps, reach = 1e-5 * height, WALL * height
+    for f in cand:
+        d = Vector(-unit[f])
+        loc, _, g, _ = bvh.ray_cast(Vector(C[f]) + d * eps, d, reach)
+        if loc is not None and g != f and owner[g] == owner[f] and fn[g] @ away[f] > 0:
+            lining[f] = True
+    if lining.any():
+        # A garment's lining wraps around the bone it lines (a sleeve, a trouser leg, a boot top).
+        # The inner side of an arm hanging against the ribs, the skin under a chin and a lighter
+        # copy's folded-over edges lie to one side of theirs, eyelids are tiny, and leaving those
+        # out of the solve broke bone heat.
+        area = 0.5 * np.linalg.norm(fn, axis=1)
+        idx = np.flatnonzero(lining)
+        lab = components(len(V), T[idx])[T[idx][:, 0]]
+        ids, inv = np.unique(lab, return_inverse=True)
+        share = np.bincount(inv, weights=area[idx]) / area.sum()
+        for k in range(len(ids)):
+            m = idx[inv == k]
+            j = int(np.bincount(owner[m]).argmax())
+            h, t = segs[j]
+            u = (t - h) / max(np.linalg.norm(t - h), 1e-12)
+            e1 = np.cross(u, [0.0, 0.0, 1.0] if abs(u[2]) < 0.9 else [1.0, 0.0, 0.0])
+            e1 /= np.linalg.norm(e1)
+            rel = C[m] - h
+            ang = np.sort(np.degrees(np.arctan2(rel @ np.cross(u, e1), rel @ e1)))
+            gap = float(np.diff(np.r_[ang, ang[0] + 360.0]).max())
+            if share[k] < LINING or gap > AROUND:
+                lining[m] = False
+    return lining
+
+
 def heat(context, rig, V, T, names, height):
-    """Bone heat weights for a temporary mesh (V, T). Rows are vertices, columns bones in `names`."""
+    """Bone heat weights for a temporary mesh (V, T). Rows are vertices, columns bones in `names`.
+
+    Bone heat leaves out every bone behind a point's surface, and a surface facing a ray hides the
+    bone from it: a shell's lining got only the weights seeping in from its hems (a goblin's
+    trouser lining carried pelvis and shin and lagged the thigh it lines), and turned outward it
+    hid the bones from the outer wall instead. Linings are left out of the solve and take the
+    weights of the outer wall just behind them."""
+    lining = _linings(V, T, _bone_segments(rig, names), height)
+    LININGS.append(int(lining.sum()))
+    if not lining.any():
+        return _heat(context, rig, V, T, names, height)
+    T_all, T = T, T[~lining]
+    W = _heat(context, rig, V, T, names, height)
+    own = np.zeros(len(V), bool)
+    own[T.ravel()] = True
+    loose = np.setdiff1d(np.unique(T_all[lining]), np.flatnonzero(own))  # points on linings only
+    if len(loose):
+        N = normals(V, T_all)
+        bvh = BVHTree.FromPolygons(V.tolist(), T.tolist(), all_triangles=True)
+        eps, reach = 1e-5 * height, WALL * height
+        rows, spots, faces, miss = [], [], [], []
+        for i in loose:
+            d = Vector(-N[i])
+            loc, _, f, _ = bvh.ray_cast(Vector(V[i]) + d * eps, d, reach)
+            if loc is None:
+                miss.append(i)
+            else:
+                rows.append(i)
+                spots.append(loc)
+                faces.append(f)
+        if rows:
+            tri = T[np.array(faces)]
+            bc = _barycentric(np.array(spots), V[tri[:, 0]], V[tri[:, 1]], V[tri[:, 2]])
+            W[rows] = bc[:, :1] * W[tri[:, 0]] + bc[:, 1:2] * W[tri[:, 1]] + bc[:, 2:] * W[tri[:, 2]]
+        if miss:
+            W[miss] = transfer(V, T, W, V[miss])
+    return W
+
+
+def _heat(context, rig, V, T, names, height):
     ob = mesh_object(context, "rf_solve", V, T)
     W = np.zeros((len(V), len(names)), np.float64)
     keep_deform = {b.name: b.use_deform for b in rig.data.bones}
@@ -948,7 +1053,10 @@ def _body_heat(context, rig, V, T, names, height, rep, full, systems):
     there: the body is posed into an A pose with first weights (kept apart by detection's marks,
     `systems` from region_labels on the full body's points `full`), solved there, and the weights
     used on the rest pose point by point. Mixamo and AccuRig ask the user for that pose instead."""
+    LININGS.clear()
     W = heat(context, rig, V, T, names, height)
+    if LININGS and LININGS[0]:
+        rep.add(f"{LININGS[0]} faces of a garment's inside wall take the weights of its outside")
     sk = fit.Skeleton(rig)
     pose = _a_pose(sk, rig)
     if not pose or (W.sum(1) > 0).mean() < 0.97:
