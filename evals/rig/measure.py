@@ -63,7 +63,45 @@ def _family(names):
         return {f"{j}.{s}": f"{b}_joint_{s}_{i}" for s in "LR" for j, b, i in
                 (("shoulder", "arm", 1), ("elbow", "arm", 2), ("wrist", "arm", 3), ("hip", "leg", 1),
                  ("knee", "leg", 2), ("ankle", "leg", 3))}
+    for probe, sides, joints in NAMED:  # each rig's own words for its joints ({S}: its side token)
+        if has(probe):
+            out = {}
+            for s, tok in zip("LR", sides):
+                for j, cands in joints.items():
+                    cands = [cands] if isinstance(cands, str) else cands
+                    c = next((c.format(S=tok) for c in cands if c.startswith("@child:") or has(c.format(S=tok))), None)
+                    if c:
+                        out[f"{j}.{s}"] = c
+            return out
     return None
+
+
+# Bone naming of further artist rigs: (a bone that identifies the rig, its side tokens for L and R,
+# {joint: the bone whose head is that joint, or candidates in order; "@child:" takes that bone's child}).
+NAMED = [
+    ("DEF-UpperArm1.L", ("L", "R"), {"shoulder": "DEF-UpperArm1.{S}", "elbow": "DEF-Forearm1.{S}",
+                                     "wrist": ["DEF-Wrist.{S}", "@child:DEF-Forearm2.{S}"], "hip": "DEF-Thigh1.{S}",
+                                     "knee": "DEF-Knee1.{S}", "ankle": "DEF-Foot.{S}"}),  # Blender Studio, Sprite Fright
+    ("upperarm.l", ("l", "r"), {"shoulder": "upperarm.{S}", "elbow": "lowerarm.{S}", "wrist": "wrist.{S}",
+                                "hip": "upperleg.{S}", "knee": "lowerleg.{S}", "ankle": "foot.{S}"}),  # KayKit, dotted
+    ("ForeArm_L", ("L", "R"), {"shoulder": "Arm_{S}", "elbow": "ForeArm_{S}", "wrist": "Hand_{S}",
+                               "hip": "UpLeg_{S}", "knee": "Leg_{S}", "ankle": "Foot_{S}"}),
+    ("l_forearm", ("l", "r"), {"shoulder": "{S}_arm_1", "elbow": "{S}_forearm", "wrist": "@child:{S}_forearm",
+                               "hip": "{S}_leg_1", "knee": "{S}_leg_2", "ankle": "{S}_foot"}),
+    ("Forearm.FK.L", ("L", "R"), {"shoulder": "Shoulder.FK.{S}", "elbow": "Forearm.FK.{S}",
+                                  "wrist": "@child:Forearm.FK.{S}", "hip": "Thigh.FK.{S}", "knee": "Calf.FK.{S}",
+                                  "ankle": "Foot.FK.{S}"}),
+    ("DEF-upper_arm.L", ("L", "R"), {"shoulder": "DEF-upper_arm.{S}", "elbow": "DEF-forearm.{S}", "wrist": "DEF-hand.{S}",
+                                     "hip": "DEF-thigh.{S}", "knee": "DEF-shin.{S}", "ankle": "DEF-foot.{S}"}),  # Rigify
+    ("upper_arm.L", ("L", "R"), {"shoulder": "upper_arm.{S}", "elbow": "forearm.{S}", "wrist": "hand.{S}",
+                                 "hip": "thigh.{S}", "knee": "shin.{S}", "ankle": "foot.{S}"}),  # Rigify metarig names
+    ("UpperArm.l", ("l", "r"), {"shoulder": "UpperArm.{S}", "elbow": "LowerArm.{S}", "wrist": "Hand.{S}",
+                                "hip": "UpperLeg.{S}", "knee": "LowerLeg.{S}", "ankle": "Foot.{S}"}),
+    ("Left elbow", ("Left", "Right"), {"shoulder": "{S} arm", "elbow": "{S} elbow", "wrist": "{S} wrist",
+                                       "hip": "{S} leg", "knee": "{S} knee"}),
+    ("Upperarm.Left", ("Left", "Right"), {"shoulder": "Upperarm.{S}", "elbow": "Forearm.{S}", "wrist": "Hand.{S}",
+                                          "hip": "Thigh.{S}", "knee": "Shin.{S}", "ankle": "Foot.{S}"}),
+]
 
 
 def artist_joints(arm):

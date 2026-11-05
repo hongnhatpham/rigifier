@@ -60,6 +60,21 @@ CHARACTERS = {
     "q_modular_soldier": ("artists/q_modular_soldier/model.glb", True, "ARTIST", None),
     "pm_zombie": ("artists/pm_zombie/model.glb", True, "ARTIST", None),
     "kenney_female_a": ("artists/kenney_female_a/model.glb", True, "ARTIST", None),
+    # Added 2026-11-05, new families (CC0 unless noted). Quaternius Animated Mech Pack: mechs of rigid
+    # plates, backward-bending legs (no joint answer).
+    "q_mech_george": ("new/q_mech_george.blend", True, None, None),
+    "q_mech_leela": ("new/q_mech_leela.blend", True, None, None),
+    "q_mech_mike": ("new/q_mech_mike.blend", True, None, None),
+    "q_mech_stan": ("new/q_mech_stan.blend", True, None, None),
+    # Blender Studio, Sprite Fright (CC-BY, Blender Foundation, studio.blender.org): production rigs.
+    "bs_phil": ("new/bs_phil.blend", True, "ARTIST", None),
+    "bs_victoria": ("new/bs_victoria.blend", True, "ARTIST", None),
+    # OpenGameArt, CC0: Exotrooper (nublet), Grapple Girl (Quandtum), Knight rigged mid poly
+    # (crownjoshua, armour as separate objects), Very Low Poly Human (Clint Bellanger).
+    "oga_exotrooper": ("new/oga_exotrooper.blend", True, "ARTIST", None),
+    "oga_grapple_girl": ("new/oga_grapple_girl.blend", True, "ARTIST", None),
+    "oga_knight_mid": ("new/oga_knight_mid.blend", True, "ARTIST", None),
+    "oga_very_low_poly": ("new/oga_very_low_poly.blend", True, "ARTIST", None),
 }
 # Artist files whose rest pose lies the character down (the rig's animation stands it up): turned
 # upright about X (degrees) after the rig is stripped, as the character a user would bring.
