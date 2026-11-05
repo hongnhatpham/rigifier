@@ -5,7 +5,10 @@
     python tools/hp.py bench [ARGS...]    measure four characters at a time, then bench.py on evals/rig
                                           there (ARGS pass through) and the headline
     python tools/hp.py measure [NAME...]  measure characters ahead (every case's character by default)
-    python tools/hp.py sheets NAME...     render contact sheets there and copy them to out/hp/
+    python tools/hp.py sheets NAME... [--base HASH]
+                                          render contact sheets there and copy them to out/hp/
+                                          (--base: that code version's cached rigs, no sync, to
+                                          out/hp/NAME/sheet_HASH.png)
     python tools/hp.py fetch NAME...      copy characters' result.json back to out/hp/
     python tools/hp.py exp NAME...|all [--base HASH] [--sheet]
                                           quick skinning try (~15 s a character): re-skin each cached
@@ -355,6 +358,23 @@ def blend(args):
 
 
 def sheets(names):
+    base = next((names[i + 1] for i, a in enumerate(names[:-1]) if a == "--base"), None)
+    if base:  # an earlier code version's cached rigs, as they are: no sync
+        names = [n for i, n in enumerate(names) if n != "--base" and (i == 0 or names[i - 1] != "--base")]
+        blender = r"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe"
+        ps(f"""Set-Location '{REPO}'
+foreach ($n in @({','.join(f"'{n}'" for n in names)})) {{
+  $d = Get-ChildItem '{REPO}\\evals\\rig\\.cache\\{base}' -Directory | Where-Object {{ $_.Name -like "$n-*" }} | Select-Object -First 1
+  & '{blender}' -b --factory-startup --disable-autoexec --python evals/rig/sheets.py -- $d.FullName | Out-Null
+}}""", capture=True)
+        for n in names:
+            dst = os.path.join(LOCAL, "out", "hp", n)
+            os.makedirs(dst, exist_ok=True)
+            src = f"{HOST}:{REPO}/evals/rig/.cache/{base}/{n}-*/sheet.png".replace("\\", "/")
+            subprocess.run(["scp", "-q", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", src,
+                            os.path.join(dst, f"sheet_{base}.png")])
+        print("sheets in", os.path.join(LOCAL, "out", "hp"))
+        return
     sync()
     ps(f"""$env:RIGIFIER_TESTDATA='{DATA}'
 Set-Location '{REPO}'

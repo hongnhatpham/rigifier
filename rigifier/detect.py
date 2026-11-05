@@ -510,6 +510,78 @@ def detect(V, T, fingers=True):
     return J, info
 
 
+# --- lying down --------------------------------------------------------------------------------
+
+
+def lying_turn(V, T):
+    """The rotation (3x3) that stands up a character lying on its back or front, head up, or None
+    when it stands. Files from Y-up programs often arrive this way.
+
+    Lying, the body is long across the floor and thin upward: the vertical is its depth, the
+    smallest extent by far (a T pose's arm span can match its height, so the long axis alone does
+    not say which way is up). Seen from above, the body mirrors across its spine: of the two
+    floor axes, the one it mirrors across runs left to right, and the other runs from the feet to
+    the head. The feet end is where the middle stays empty between the legs; with the legs
+    together, the end with more of the body (shoulders, arms and head against shins and feet)."""
+    V, T = np.asarray(V, np.float64), np.asarray(T, np.int64)
+    if len(V) < 8 or len(T) < 4:
+        return None
+    lo, hi = V.min(0), V.max(0)
+    ext = hi - lo
+    if not (ext[2] < 0.5 * max(ext[0], ext[1]) and ext[2] < 1.3 * min(ext[0], ext[1])):
+        return None
+    vs = max(ext[0], ext[1]) / 200.0
+    P = sample_surface(V, T, 0.5 * vs)
+    i = np.floor((P[:, 0] - lo[0]) / vs).astype(int)
+    j = np.floor((P[:, 1] - lo[1]) / vs).astype(int)
+    F = np.zeros((i.max() + 1, j.max() + 1), bool)
+    F[i, j] = True
+    F = _close(F)
+
+    def mirrored(G):
+        """(overlap with its mirror image, mirror column) for G mirrored across its rows' middle."""
+        n = len(G)
+        best = (-1.0, 0.5 * (n - 1))
+        for s in range(-n // 4, n // 4 + 1):  # props held out to one side shift the middle
+            M = np.zeros_like(G)
+            src = G[::-1]
+            if s >= 0:
+                M[s:] = src[:n - s]
+            else:
+                M[:n + s] = src[-s:]
+            iou = (G & M).sum() / max((G | M).sum(), 1)
+            if iou > best[0]:
+                best = (float(iou), 0.5 * (n - 1 + s))
+        return best
+
+    (ix, cx), (iy, cy) = mirrored(F), mirrored(F.T)
+    lr = 0 if ix >= iy else 1  # the left-right axis
+    iou, mid = (ix, cx) if lr == 0 else (iy, cy)
+    if iou < 0.5:
+        return None  # nothing mirrors: not a body lying on its back or front
+    G = F if lr == 0 else F.T  # rows left to right, columns feet to head (or head to feet)
+    filled = np.flatnonzero(G.any(0))
+    a, b = int(filled.min()), int(filled.max())
+    rows = np.arange(len(G))
+    centre = G[np.abs(rows - mid) <= 1.0].any(0)
+    n = b - a + 1
+    k = int(0.45 * n)  # the legs' half, up to the crotch, at either end
+    gap_lo, gap_hi = int((~centre[a:a + k]).sum()), int((~centre[b - k + 1:b + 1]).sum())
+    if abs(gap_lo - gap_hi) > 0.05 * n:
+        head_hi = gap_lo > gap_hi  # the empty middle between the legs (feet may touch) is at the feet
+    else:
+        third = max(n // 3, 1)
+        head_hi = G[:, b - third + 1:b + 1].sum() > G[:, a:a + third].sum()
+    if DEBUG.get("on"):
+        DEBUG["lying"] = {"iou": (ix, iy), "mid": mid, "gaps": (gap_lo, gap_hi), "n": n, "head_hi": head_hi,
+                          "thirds": (int(G[:, a:a + n // 3].sum()), int(G[:, b - n // 3 + 1:b + 1].sum()))}
+    h = np.zeros(3)
+    h[1 - lr] = 1.0 if head_hi else -1.0
+    left = np.zeros(3)
+    left[lr] = 1.0
+    return np.array([left, np.cross(h, left), h])
+
+
 # --- eyes --------------------------------------------------------------------------------------
 
 
@@ -815,19 +887,20 @@ def _arm(b, side, sign, cx, c, tip2, k_ap, neck_base_z, want_fingers):
     along = rel @ a
     radial = np.linalg.norm(rel - np.outer(along, a), axis=1)
     beyond = (b.P[:, 0] - edge_x) * sign > -0.02 * H
-    keep = (radial < 0.07 * H) & beyond & (along > 0.3 * L) & (along < 1.02 * L)
+    keep = (radial < 0.07 * H) & beyond & (along > 0.15 * L) & (along < 1.02 * L)
     q, qa = rel[keep], along[keep]
-    steps = np.arange(0.35, 1.0, 0.01) * L
-    girth, centres = [], []
-    for s in steps:
+
+    def slab(s):
+        """(girth, centre) of the arm's cross-section s along it, or (nan, None)."""
         m = np.abs(qa - s) < 0.008 * L
         if m.sum() < 4:
-            girth.append(np.nan)
-            centres.append(None)
-            continue
+            return np.nan, None
         p1, p2 = q[m] @ e1, q[m] @ e2
-        girth.append((p1.max() - p1.min()) + (p2.max() - p2.min()))
-        centres.append(S + s * a + 0.5 * (p1.max() + p1.min()) * e1 + 0.5 * (p2.max() + p2.min()) * e2)
+        return ((p1.max() - p1.min()) + (p2.max() - p2.min()),
+                S + s * a + 0.5 * (p1.max() + p1.min()) * e1 + 0.5 * (p2.max() + p2.min()) * e2)
+
+    steps = np.arange(0.35, 1.0, 0.01) * L
+    girth, centres = zip(*(slab(s) for s in steps))
     g = np.array(girth)
     # The wrist sits about two thirds of the way to the fingertips, a little sooner under a cartoon's
     # big hands; past four fifths the narrow fingers would pass for it.
@@ -841,9 +914,12 @@ def _arm(b, side, sign, cx, c, tip2, k_ap, neck_base_z, want_fingers):
     else:
         s_w, wi = 0.76 * L, None
     wrist = centres[wi] if wi is not None and centres[wi] is not None else S + s_w * a
+    # The elbow at 0.56 of the way to the wrist: the nearest girth sample, or on an upper arm too short
+    # to reach them (they start at 0.35 of the arm) its own cross-section, where snapping to the first
+    # sample pushed a cartoon's elbow out.
     s_e = 0.56 * s_w
-    ei = int(np.argmin(np.abs(steps - s_e)))
-    elbow = centres[ei] if centres[ei] is not None else S + s_e * a
+    elbow = centres[int(np.argmin(np.abs(steps - s_e)))] if s_e >= steps[0] else slab(s_e)[1]
+    elbow = elbow if elbow is not None else S + s_e * a
     elbow = _bend(S, np.array(elbow, float), np.array(wrist, float), np.array([0.0, 1.0, 0.0]), 0.015)
 
     out = {"shoulder": S, "elbow": elbow, "wrist": np.array(wrist, float)}

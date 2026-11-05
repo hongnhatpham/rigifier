@@ -104,15 +104,34 @@ def rig_character(context, objects, fingers=True, max_influences=4):
     # Joints are found in the rig's own space: a rig the user has moved still lines up.
     to_rig = np.array(reuse.matrix_world.inverted()) if reuse is not None else np.eye(4)
 
-    def find():
+    def points():
         with armatures_off(objects):
             dg = context.evaluated_depsgraph_get()
             dg.update()
             Vw, T = detect.gather(objects, dg)
-            Vr = Vw @ to_rig[:3, :3].T + to_rig[:3, 3]
-            return Vw, Vr, T, *detect.detect(Vr, T, fingers=fingers)
+            return Vw, Vw @ to_rig[:3, :3].T + to_rig[:3, 3], T
 
-    Vw, V, T, joints, info = find()
+    def find(got=None):
+        Vw, Vr, T = got or points()
+        return Vw, Vr, T, *detect.detect(Vr, T, fingers=fingers)
+
+    got = points()
+    up = detect.lying_turn(got[1], got[2])
+    if up is not None:
+        # Lying down: stand it up where it lay, on the same floor, before looking for joints.
+        Vr = got[1]
+        c = Vector((Vr.min(0) + Vr.max(0)) / 2)
+        lift = float(Vr[:, 2].min() - ((Vr - np.array(c)) @ up[2]).min() - c.z)
+        stand = (Matrix.Translation(c + Vector((0.0, 0.0, lift))) @ Matrix(up.tolist()).to_4x4()
+                 @ Matrix.Translation(-c))
+        if reuse is not None:  # found in the rig's own space
+            stand = reuse.matrix_world @ stand @ reuse.matrix_world.inverted()
+        for o in objects:
+            if o.parent not in objects:
+                o.matrix_world = stand @ o.matrix_world
+        context.view_layer.update()
+        got = None
+    Vw, V, T, joints, info = find(got)
     for r in old - {reuse}:
         _remove_rig(r, objects)
     turned = False
@@ -182,6 +201,8 @@ def rig_character(context, objects, fingers=True, max_influences=4):
     summary = [f"Rigged in {time.time() - t0:.1f} s, {sum(1 for b in arm.bones if b.use_deform)} bones",
                (f"Fingers: {len(found)}" if found else "Hands without fingers")
                + (", eyes" if info.get("eyes") else "")]
+    if up is not None:
+        summary.append("! Stood up: it was lying down")
     if turned:
         summary.append("! Turned to face front (-Y)")
     summary += ["! " + w for w in info["warnings"] if not (turned and "+Y" in w)]
