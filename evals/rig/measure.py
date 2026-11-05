@@ -869,6 +869,12 @@ def main():
         turn = meshes[0].matrix_world @ before.inverted()
         if not all(abs(a - b) < 1e-6 for ra, rb in zip(turn, Matrix.Identity(4)) for a, b in zip(ra, rb)):
             res["turned"] = True
+            # Rig stands a lying character up: its height is measured standing, as it now is (every
+            # line that scales with height would otherwise scale with its depth).
+            dg = bpy.context.evaluated_depsgraph_get()
+            zs = [(o.matrix_world @ v.co).z for o in meshes for v in o.evaluated_get(dg).data.vertices]
+            res["height_before_turn"] = res["height"]
+            res["height"] = round(max(zs) - min(zs), 4)
             if answer:
                 answer = {k: list(turn @ Vector(p)) for k, p in answer.items()}
             if artist:
