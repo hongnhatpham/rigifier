@@ -76,9 +76,10 @@ CHARACTERS = {
     "oga_knight_mid": ("new/oga_knight_mid.blend", True, "ARTIST", None),
     "oga_very_low_poly": ("new/oga_very_low_poly.blend", True, "ARTIST", None),
 }
-# Artist files whose rest pose lies the character down (the rig's animation stands it up): turned
-# upright about X (degrees) after the rig is stripped, as the character a user would bring.
-UPRIGHT = {"brain_stem": -90.0}
+# Artist files whose rest pose lies the character down are no longer stood up here: Rig Character
+# stands a lying character up itself (Hong, 2026-11-05), so brain_stem tests that. A case may still
+# name upright_x (degrees about X) for a file that should not test it.
+UPRIGHT = {}
 POSES = ("arms_up", "reach", "squat", "twist", "sit", "kick_side")
 POSE_LINES = {
     # No tear or gap longer than 1% of height (always visible: a wrist, a sleeve, hair blowing out,
