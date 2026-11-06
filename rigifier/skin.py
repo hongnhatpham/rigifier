@@ -668,6 +668,11 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     rig["rf_max_weights"] = int(max_influences)
     height = float(rig.get("rf_height", 1.8))
     names = [b.name for b in rig.data.bones if b.use_deform and b.get(ROLE) != "root"]
+    skinless = set()
+    if rig.get("rf_no_arms"):  # a body with no arms: its stub arm bones (and clavicles) carry no skin
+        skinless = {n for n in names if str(rig.data.bones[n].get(ROLE, n)).partition(".")[0].split("_0")[0]
+                    in ARM_BONES + ("clavicle",)}
+        names = [n for n in names if n not in skinless]
     # Weights live in the mesh, so pieces sharing one (a mirrored copy made with Alt+D) would end
     # up with the weights of whichever was written last: give each its own. Only pieces rigged
     # together; a copy elsewhere in the file keeps sharing with the first of them.
@@ -914,10 +919,18 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         if eased:
             rep.add(f"{eased} points eased where a check pose would tear an edge ({time.time() - t0:.1f} s)")
 
-    plated = _plates(W, piece, {pc: js for pc, js in held.items() if pc not in layers}, stiff)
+    trimmed = _near_bones(W, piece, rig, names, stiff, set(layers))
+    if trimmed:
+        rep.add(f"{trimmed} points of pieces let go of bones far along the chain from the one they follow")
+    plated = _plates(W, piece, {pc: js for pc, js in held.items() if pc not in layers}, stiff,
+                     set(np.unique(piece[bending & coarse]).tolist()), Vw, np.array([h for h, _ in _bone_segments(rig, names)]))
+    jointed = _joint_pieces(W, Vw, piece, rig, names, stiff, set(layers))
+    if jointed.any():
+        rep.add(f"{len(np.unique(piece[jointed]))} piece(s) at a joint ride the bone below it")
+    plated = plated | jointed
     if plated.any():
         rides = [names[int(W[plated & (piece == pc)][0].argmax())] for pc in np.unique(piece[plated])]
-        rep.add(f"{len(rides)} plate(s) ride the one bone inside each: "
+        rep.add(f"{len(rides)} plate(s) ride one bone each: "
                 + ", ".join(f"{n} ({rides.count(n)})" if rides.count(n) > 1 else n for n in sorted(set(rides))))
     bound = _bind_contacts(W, Vw, Tw, piece, holders, height, plated)
     if bound:
@@ -948,6 +961,9 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         if only_near:
             cols = [j for j, nm in enumerate(names) if nm in only_near]
             keep = Wo[:, cols].sum(1) <= 0 if cols else None
+        for vg in list(ob.vertex_groups):  # weights an earlier rig gave bones that now carry none
+            if vg.name in skinless and not vg.lock_weight:
+                ob.vertex_groups.remove(vg)
         _write(ob, Wo, names, keep, max_influences)
         _hook(ob, rig)
     return rep.done()
@@ -1098,16 +1114,23 @@ def _body_heat(context, rig, V, T, names, height, rep, full, systems):
         Vp += first[:, j:j + 1] * (hom @ S[j, :3, :].T)
     heads = {n: S[j, :3, :] @ np.r_[sk.head[c], 1.0] for j, (n, c) in enumerate(zip(names, cols))}
     tails = {n: S[j, :3, :] @ np.r_[sk.tail[c], 1.0] for j, (n, c) in enumerate(zip(names, cols))}
+    # Posed on blended first weights, a few triangles where limbs press together can be squashed
+    # flat, and one degenerate triangle stops bone heat for every bone (a stout body's thighs set
+    # apart flattened 8 of 20000 and nothing got weights): solve without them.
+    area = lambda P: np.linalg.norm(np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]]), axis=1)  # noqa: E731
+    flat = area(Vp) <= 1e-3 * area(V)
     tmp = _armature(context, heads, tails)
     try:
-        Wp = heat(context, tmp, Vp, T, names, height)
+        Wp = heat(context, tmp, Vp, T[~flat], names, height)
     finally:
         arm = tmp.data
         bpy.data.objects.remove(tmp, do_unlink=True)
         bpy.data.armatures.remove(arm)
-    if (Wp.sum(1) > 0).mean() < 0.97:
+    got = Wp.sum(1) > 0
+    if got.mean() < 0.97:
         rep.add("bone heat failed in an A pose; solved as modelled")
         return W
+    Wp[~got] = W[~got]  # points only on squashed triangles
     rep.add(f"solved in an A pose ({', '.join(sorted(sk.names[i] for i in pose))} turned)")
     return Wp
 
@@ -1452,27 +1475,145 @@ TOUCH = 0.001  # points of two pieces closer than this share of height touch
 FEW = 6  # touching pairs between two pieces that still count as meeting at a point, not lying along
 
 
-def _plates(W, piece, hard, stiff):
+def _plates(W, piece, hard, stiff, loose=(), P=None, joints=None):
     """A piece around a single bone that is not a garment on the body (a robot's armour plate, a
     blockout's forearm), `hard` {piece: bones inside it}, and follows that bone for at least PLATE
     of its weight rides it alone: blended, a mech's thigh plate sheared across the hip and its
-    shoulder shell swelled. A piece around a joint (a hip block over the thighs' tops, a knee ball)
-    keeps its blend. Returns a mask of the points made rigid."""
+    shoulder shell swelled. So does a loose piece around no bone (`loose`, points P) beside a joint
+    rather than around one (no joint, `joints` heads, inside its box): a thin plate on a mech's
+    foot (foot 0.69, shin 0.31) tore squatting, where a shoe's collar round the ankle must bend; a
+    skirt or a cape, spread over several bones, bends. Coarse meshes only: on a dense body a shoe's
+    parts made rigid tore squatting. A piece around a joint (a hip block over
+    the thighs' tops, a knee ball) keeps its blend. Returns a mask of the points made rigid."""
     out = np.zeros(len(W), bool)
-    if not hard:
+    if not hard and not loose:
         return out
     ids, inv = np.unique(piece, return_inverse=True)
     S = np.zeros((len(ids), W.shape[1]))
     np.add.at(S, inv, W)
     top = S.argmax(1)
     share = S[np.arange(len(ids)), top] / np.maximum(S.sum(1), 1e-12)
-    ride = np.array([share[k] >= PLATE and hard.get(pc) == {int(top[k])} for k, pc in enumerate(ids)])
+
+    def beside(k):  # no joint inside the loose piece's box
+        m = inv == k
+        lo, hi = P[m].min(0), P[m].max(0)
+        return not ((joints >= lo) & (joints <= hi)).all(1).any()
+
+    ride = np.array([share[k] >= PLATE and (hard.get(pc) == {int(top[k])} or (pc in loose and beside(k)))
+                     for k, pc in enumerate(ids)])
     rows = ride[inv] & ~stiff
     r = np.flatnonzero(rows)
     W[r] = 0.0
     W[r, top[inv[r]]] = 1.0
     stiff[r] = True
     return rows
+
+
+def _near_bones(W, piece, rig, names, stiff, skip, share=0.5):
+    """A piece other than the body (a backpack, an armour plate, a mech's foot) that mostly follows
+    one bone (`share` of its weight or more) keeps weight only on bones reached from it through
+    neighbours (parent, children, siblings) that carry a tenth of the piece or more, and on those
+    neighbours. Bone heat also hands a piece bones further along the chain, which move apart from
+    it: a backpack on the chest took some neck and head and tore when the head turned; a mech's
+    foot plate a third of the thigh (through a shin with 7%) and tore squatting. A boot from shin
+    to toes keeps them all. Not clothes (`skip`) or the biggest piece. Returns how many points
+    changed."""
+    col = {n: j for j, n in enumerate(names)}
+    near = {}
+    for j, n in enumerate(names):
+        b = rig.data.bones[n]
+        s = {j} | {col[c.name] for c in b.children if c.name in col}
+        if b.parent is not None:
+            s |= {col[c.name] for c in b.parent.children if c.name in col}
+            if b.parent.name in col:
+                s.add(col[b.parent.name])
+        near[j] = s
+    ids, inv, cnt = np.unique(piece, return_inverse=True, return_counts=True)
+    big = int(np.argmax(cnt))
+    changed = 0
+    for k, pc in enumerate(ids):
+        if k == big or pc in skip:
+            continue
+        m = np.flatnonzero((inv == k) & ~stiff)
+        if len(m) < 3:
+            continue
+        S = W[m].sum(0)
+        top = int(S.argmax())
+        if S[top] < share * S.sum():
+            continue
+        keep, grown, grow = set(near[top]), {top}, [top]
+        while grow:  # on through neighbours that carry a tenth of the piece
+            for i in near[grow.pop()]:
+                if i not in grown and S[i] >= 0.1 * S.sum():
+                    grown.add(i)
+                    keep |= near[i]
+                    grow.append(i)
+        far = np.ones(W.shape[1], bool)
+        far[list(keep)] = False
+        if not (W[m][:, far] > 0).any():
+            continue
+        sub = W[m]
+        sub[:, far] = 0.0
+        tot = sub.sum(1, keepdims=True)
+        lone = tot[:, 0] <= 0
+        sub[lone, top] = 1.0
+        tot[lone] = 1.0
+        W[m] = sub / tot
+        changed += len(m)
+    return changed
+
+
+LIMB_JOINTS = {("pelvis", "thigh"), ("thigh", "shin"), ("shin", "foot"), ("clavicle", "upperarm"),
+               ("upperarm", "forearm"), ("forearm", "hand")}
+
+
+def _joint_pieces(W, P, piece, rig, names, stiff, skip):
+    """A piece split between a limb bone and its parent (each a quarter or more: a mech's hip block,
+    a strut from the pelvis to the hip, a piston at the knee) whose middle lies near the joint
+    (within 1.5 times its own reach: a mech's hip struts sit 1.3 times out) rides the child bone
+    alone: turning about the joint, near its own middle, moves it little, where blended it stretched
+    between the two and tore. Only pieces under half the child bone's length across (not a whole
+    leg piece bending at the knee), and not clothes (`skip`) or the biggest piece. Returns a mask
+    of the points made rigid."""
+    out = np.zeros(len(W), bool)
+    col = {n: j for j, n in enumerate(names)}
+    role = {j: str(rig.data.bones[n].get(ROLE, "")).partition(".")[0] for j, n in enumerate(names)}
+    parent = {}
+    for j, n in enumerate(names):
+        p = rig.data.bones[n].parent
+        if p is not None and p.name in col and (role[col[p.name]], role[j]) in LIMB_JOINTS:
+            parent[j] = col[p.name]
+    if not parent:
+        return out
+    mw = rig.matrix_world
+    head = {j: np.array(mw @ rig.data.bones[names[j]].head_local) for j in parent}
+    length = {j: rig.data.bones[names[j]].length * mw.to_scale()[0] for j in parent}
+    ids, inv, cnt = np.unique(piece, return_inverse=True, return_counts=True)
+    big = int(np.argmax(cnt))
+    for k, pc in enumerate(ids):
+        if k == big or pc in skip:
+            continue
+        m = (inv == k) & ~stiff
+        if m.sum() < 3:
+            continue
+        S = W[m].sum(0)
+        a, b = np.argsort(-S)[:2]
+        tot = S.sum()
+        if S[b] < 0.25 * tot or S[a] + S[b] < 0.8 * tot:
+            continue
+        child = a if parent.get(a) == b else b if parent.get(b) == a else None
+        if child is None:
+            continue
+        lo, hi = P[m].min(0), P[m].max(0)
+        reach = 0.5 * float(np.linalg.norm(hi - lo))
+        if reach > 0.5 * length[child] or np.linalg.norm(head[child] - 0.5 * (lo + hi)) > 1.5 * reach:
+            continue
+        r = np.flatnonzero(m)
+        W[r] = 0.0
+        W[r, child] = 1.0
+        stiff[r] = True
+        out[r] = True
+    return out
 
 
 def _bind_contacts(W, P, T, piece, holders, height, plated=None):
