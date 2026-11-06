@@ -236,7 +236,11 @@ def rig_character(context, objects, fingers=True, max_influences=4):
     bpy.ops.object.mode_set(mode="EDIT")
     arm.use_mirror_x = False
     user_parents = _clear_generated(rig)
-    skeleton.build_deform(arm, joints, info["height"])
+    made = skeleton.build_deform(arm, joints, info["height"])
+    if rig["rf_no_arms"]:  # where the stub arms were put, so Apply Joints can tell the user moved them
+        for role, b in made.items():
+            if _arm_role(role):
+                b["rf_stub"] = (*b.head, *b.tail)
     parts.build_deform(arm, parts.load(rig), info["height"])
     bpy.ops.object.mode_set(mode="OBJECT")
     controls.build(context, rig, Vw)
@@ -265,6 +269,11 @@ def rig_character(context, objects, fingers=True, max_influences=4):
         print("[rigifier]", line)
     rig["rf_summary"] = "\n".join(summary)
     return rig, summary + lines
+
+
+def _arm_role(role):
+    """An arm bone, or the clavicle it hangs from: the bones a body with no arms leaves skinless."""
+    return str(role).partition(".")[0].split("_0")[0] in skin.ARM_BONES + ("clavicle",)
 
 
 def _clear_generated(rig):
@@ -323,9 +332,13 @@ def apply_joints(context, rig, max_influences=4):
     context.view_layer.objects.active = rig
     rig.data.use_mirror_x = False
     bpy.ops.object.mode_set(mode="EDIT")
+    tol = 1e-4 * float(rig.get("rf_height", 1.8))
     for b in rig.data.edit_bones:
         if b.use_deform and "rf_z" in b:
             b.align_roll(Vector(b["rf_z"]))
+        stub = b.get("rf_stub")
+        if stub is not None and ((b.head - Vector(stub[:3])).length > tol or (b.tail - Vector(stub[3:])).length > tol):
+            rig["rf_no_arms"] = 0  # the user moved the stub arms onto real ones: trust them and skin them
     bpy.ops.object.mode_set(mode="OBJECT")
     parts.save(rig, parts.sync_from_bones(rig, parts.load(rig)))
     meshes = skinned_meshes(rig)
