@@ -919,6 +919,9 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         if eased:
             rep.add(f"{eased} points eased where a check pose would tear an edge ({time.time() - t0:.1f} s)")
 
+    trimmed = _near_bones(W, piece, rig, names, stiff, set(layers))
+    if trimmed:
+        rep.add(f"{trimmed} points of pieces let go of bones far along the chain from the one they follow")
     plated = _plates(W, piece, {pc: js for pc, js in held.items() if pc not in layers}, stiff)
     jointed = _joint_pieces(W, Vw, piece, rig, names, stiff, set(layers))
     if jointed.any():
@@ -1485,6 +1488,60 @@ def _plates(W, piece, hard, stiff):
     W[r, top[inv[r]]] = 1.0
     stiff[r] = True
     return rows
+
+
+def _near_bones(W, piece, rig, names, stiff, skip, share=0.5):
+    """A piece other than the body (a backpack, an armour plate, a mech's foot) that mostly follows
+    one bone (`share` of its weight or more) keeps weight only on bones reached from it through
+    neighbours (parent, children, siblings) that carry a tenth of the piece or more, and on those
+    neighbours. Bone heat also hands a piece bones further along the chain, which move apart from
+    it: a backpack on the chest took some neck and head and tore when the head turned; a mech's
+    foot plate a third of the thigh (through a shin with 7%) and tore squatting. A boot from shin
+    to toes keeps them all. Not clothes (`skip`) or the biggest piece. Returns how many points
+    changed."""
+    col = {n: j for j, n in enumerate(names)}
+    near = {}
+    for j, n in enumerate(names):
+        b = rig.data.bones[n]
+        s = {j} | {col[c.name] for c in b.children if c.name in col}
+        if b.parent is not None:
+            s |= {col[c.name] for c in b.parent.children if c.name in col}
+            if b.parent.name in col:
+                s.add(col[b.parent.name])
+        near[j] = s
+    ids, inv, cnt = np.unique(piece, return_inverse=True, return_counts=True)
+    big = int(np.argmax(cnt))
+    changed = 0
+    for k, pc in enumerate(ids):
+        if k == big or pc in skip:
+            continue
+        m = np.flatnonzero((inv == k) & ~stiff)
+        if len(m) < 3:
+            continue
+        S = W[m].sum(0)
+        top = int(S.argmax())
+        if S[top] < share * S.sum():
+            continue
+        keep, grown, grow = set(near[top]), {top}, [top]
+        while grow:  # on through neighbours that carry a tenth of the piece
+            for i in near[grow.pop()]:
+                if i not in grown and S[i] >= 0.1 * S.sum():
+                    grown.add(i)
+                    keep |= near[i]
+                    grow.append(i)
+        far = np.ones(W.shape[1], bool)
+        far[list(keep)] = False
+        if not (W[m][:, far] > 0).any():
+            continue
+        sub = W[m]
+        sub[:, far] = 0.0
+        tot = sub.sum(1, keepdims=True)
+        lone = tot[:, 0] <= 0
+        sub[lone, top] = 1.0
+        tot[lone] = 1.0
+        W[m] = sub / tot
+        changed += len(m)
+    return changed
 
 
 LIMB_JOINTS = {("pelvis", "thigh"), ("thigh", "shin"), ("shin", "foot"), ("clavicle", "upperarm"),
