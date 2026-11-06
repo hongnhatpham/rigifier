@@ -916,7 +916,9 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
 
     plated = _plates(W, piece, {pc: js for pc, js in held.items() if pc not in layers}, stiff)
     if plated.any():
-        rep.add(f"{len(np.unique(piece[plated]))} plate(s) ride the one bone inside each")
+        rides = [names[int(W[plated & (piece == pc)][0].argmax())] for pc in np.unique(piece[plated])]
+        rep.add(f"{len(rides)} plate(s) ride the one bone inside each: "
+                + ", ".join(f"{n} ({rides.count(n)})" if rides.count(n) > 1 else n for n in sorted(set(rides))))
     bound = _bind_contacts(W, Vw, Tw, piece, holders, height, plated)
     if bound:
         rep.add(f"{bound} points where pieces touch move together")
