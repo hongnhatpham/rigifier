@@ -959,6 +959,7 @@ def deform(rig, meshes, height):
     clock["ideal_poses"] = 0.0
     res = {"outside": {"area": round(float(S0[tri_out].sum() / total), 4),
                        "edges": round(float(edge_out.mean()), 4) if len(edge_out) else 1.0,
+                       "fold_edges": int(edge_out.sum()),  # how many edges the per mille counts are over
                        "pinned": round(float(ideal.pinned.mean()), 3), "ideal_points": len(ideal.X)},
            "timing": clock}
     for kind in POSES:

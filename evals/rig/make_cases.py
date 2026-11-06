@@ -80,6 +80,9 @@ CHARACTERS = {
 # stands a lying character up itself (Hong, 2026-11-05), so brain_stem tests that. A case may still
 # name upright_x (degrees about X) for a file that should not test it.
 UPRIGHT = {}
+# Artist rigs whose bone for a joint is not that joint (oga_grapple_girl's "Shoulder" bones start at
+# the middle of the chest: a clavicle): not scored.
+UNKNOWN_JOINTS = {"oga_grapple_girl": ["shoulder.L", "shoulder.R"]}
 POSES = ("arms_up", "reach", "squat", "twist", "sit", "kick_side")
 POSE_LINES = {
     # No tear or gap longer than 1% of height (always visible: a wrist, a sleeve, hair blowing out,
@@ -103,10 +106,15 @@ CRUMPLE_TOTAL, CRUMPLE_POSE, CRUMPLE_FLOOR = 1.25, 2.0, 1.0
 
 
 def crumple_refs(path):
-    """{character: {pose: [folds, collapsed, creases]}} from a reference.py file."""
+    """{character: ({pose: [folds, collapsed, creases]}, floor)} from a reference.py file. The floor
+    is CRUMPLE_FLOOR per mille, or two edges' worth on a mesh so coarse that one folded edge is more
+    (a 1,576-point game character: one edge was 2.9 per mille)."""
     if not os.path.exists(path):
         return {}
-    return json.load(open(path, encoding="utf-8"))["characters"]
+    d = json.load(open(path, encoding="utf-8"))
+    n = d.get("fold_edges", {})
+    return {c: (poses, max(CRUMPLE_FLOOR, round(2000.0 / n[c], 2)) if n.get(c) else CRUMPLE_FLOOR)
+            for c, poses in d["characters"].items()}
 
 
 def rows(name, source, artist, joints, props, crumple=None):
@@ -115,14 +123,15 @@ def rows(name, source, artist, joints, props, crumple=None):
     out = [{"id": f"{name}/rigs", **base, "check": "rigs"}]
     out += [{"id": f"{name}/{p}", **base, "check": "pose", "pose": p, **POSE_LINES} for p in POSES]
     if crumple:  # its own case, so a pose that already fails cannot crumple more unseen
-        out.append({"id": f"{name}/crumple", **base, "check": "crumple", "ref": crumple, "total": CRUMPLE_TOTAL,
-                    "pose_growth": CRUMPLE_POSE, "floor": CRUMPLE_FLOOR})
+        out.append({"id": f"{name}/crumple", **base, "check": "crumple", "ref": crumple[0], "total": CRUMPLE_TOTAL,
+                    "pose_growth": CRUMPLE_POSE, "floor": crumple[1]})
     out += [{"id": f"{name}/{c}", **base, "check": c} for c in ("weights", "controls", "export")]
     if joints:
         # The stylized bodies' variants took their answer from an old Rigifier rig that set the hips
         # 4% of height below where the legs join the body (the realistic answers sit at the join,
         # artist rigs from 1.4% below to 6% above it): their true hips are not known, so not scored.
         unknown = ["hip.L", "hip.R"] if "stylized" in name and not artist else []
+        unknown += UNKNOWN_JOINTS.get(name, [])
         out.append({"id": f"{name}/joints", **base, "check": "joints", "max_mean": LINES[joints][0],
                     "max_joint": LINES[joints][1], **({"unknown_joints": unknown} if unknown else {})})
     # Weights against the artist's are a habit, not a visible defect (Hong, 2026-11-05): measured and

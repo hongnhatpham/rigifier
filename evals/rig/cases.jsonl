@@ -451,7 +451,7 @@
 {"id": "oga_grapple_girl/weights", "character": "oga_grapple_girl", "source": "new/oga_grapple_girl.blend", "artist": true, "check": "weights"}
 {"id": "oga_grapple_girl/controls", "character": "oga_grapple_girl", "source": "new/oga_grapple_girl.blend", "artist": true, "check": "controls"}
 {"id": "oga_grapple_girl/export", "character": "oga_grapple_girl", "source": "new/oga_grapple_girl.blend", "artist": true, "check": "export"}
-{"id": "oga_grapple_girl/joints", "character": "oga_grapple_girl", "source": "new/oga_grapple_girl.blend", "artist": true, "check": "joints", "max_mean": 1.0, "max_joint": 0.06}
+{"id": "oga_grapple_girl/joints", "character": "oga_grapple_girl", "source": "new/oga_grapple_girl.blend", "artist": true, "check": "joints", "max_mean": 1.0, "max_joint": 0.06, "unknown_joints": ["shoulder.L", "shoulder.R"]}
 {"id": "oga_knight_mid/rigs", "character": "oga_knight_mid", "source": "new/oga_knight_mid.blend", "artist": true, "check": "rigs"}
 {"id": "oga_knight_mid/arms_up", "character": "oga_knight_mid", "source": "new/oga_knight_mid.blend", "artist": true, "check": "pose", "pose": "arms_up", "max_big_tears": 0, "max_tears": 20, "max_big_gaps": 0, "max_gaps": 20, "max_stretched": 2.0, "max_rigid_bent": 0, "max_lag": 0.02, "max_collapsed": 1000.0, "max_smeared": 2.0}
 {"id": "oga_knight_mid/reach", "character": "oga_knight_mid", "source": "new/oga_knight_mid.blend", "artist": true, "check": "pose", "pose": "reach", "max_big_tears": 0, "max_tears": 20, "max_big_gaps": 0, "max_gaps": 20, "max_stretched": 2.0, "max_rigid_bent": 0, "max_lag": 0.02, "max_collapsed": 1000.0, "max_smeared": 2.0}

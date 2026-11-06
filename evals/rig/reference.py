@@ -14,7 +14,7 @@ import sys
 
 
 def main(cache, out):
-    ref = {}
+    ref, edges = {}, {}
     for folder in sorted(os.listdir(cache)):
         p = os.path.join(cache, folder, "result.json")
         if not os.path.exists(p):
@@ -24,6 +24,7 @@ def main(cache, out):
                  for k, v in m.get("stretch", {}).items() if "creases_permille" in v}
         if poses:
             ref[folder.rsplit("-", 1)[0]] = poses
+            edges[folder.rsplit("-", 1)[0]] = m.get("stretch", {}).get("outside", {}).get("fold_edges")
     if os.path.exists(out):  # ratchet: a character keeps whichever version crumpled less, whole
         old = json.load(open(out, encoding="utf-8"))["characters"]
         for c, poses in ref.items():
@@ -35,7 +36,8 @@ def main(cache, out):
             better = sum(a < b for a, b in zip(to, tn)) - sum(a > b for a, b in zip(to, tn))
             if better > 0 or (better == 0 and sum(to) < sum(tn)):
                 ref[c] = o  # every number from one real version, never mixed
-    json.dump({"code": os.path.basename(os.path.normpath(cache)), "characters": ref},
+    json.dump({"code": os.path.basename(os.path.normpath(cache)), "characters": ref,
+               "fold_edges": {c: n for c, n in edges.items() if n}},
               open(out, "w", encoding="utf-8"), indent=1, sort_keys=True)
     print(len(ref), "characters ->", out)
 
