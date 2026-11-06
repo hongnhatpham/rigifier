@@ -1295,12 +1295,14 @@ def _run_copies(name, meshes, copies, B, head_only=False):
                                       f"lies with its head toward {_axis(F[:, 2])}" if not stands else
                                       f"faces {faces}, not -Y"))
         said = "; ".join(n.lstrip("! ") for n in notes)
-        diag = _round({k: v for k, v in detect.DEBUG.items() if k in ("lying", "sideways", "facing", "toes_x")})
+        diag = _round({k: v for k, v in detect.DEBUG.items()
+                       if k in ("lying", "lying_shape", "sideways", "facing", "toes_x")})
         brief = {k: ({kk: vv for kk, vv in v.items() if kk not in ("w", "centre")} if isinstance(v, dict) else v)
                  for k, v in diag.items()}  # the width profiles stay in the json
         log("orient", "PASS" if ok else "FAIL", name, label + (" (head only)" if head_only else ""),
             f"{time.time() - t0:.1f}s", what, f"[{said}]" if said else "", "" if ok else json.dumps(brief))
-        ORIENT_LOG.append({"body": name, "copy": label, "ok": ok, "what": what, "notes": notes, **diag})
+        ORIENT_LOG.append({"body": name, "copy": label, "ok": ok, "what": what, "notes": notes,
+                           "was": {"front": _axis(-(R @ B)[:, 1]), "up": _axis((R @ B)[:, 2])}, **diag})
         bad += not ok
         for o in roots:
             o.matrix_world = base[o]
@@ -1433,6 +1435,10 @@ def orient_check(a):
     name = a["name"]
     meshes, answer = _suite_character(a)
     B = _body_frame(answer)
+    if a.get("frame") and not answer:  # no joints: how the test spec says it lies in its file
+        axis = {f"{s}{k}": v * np.eye(3)[i] for i, k in enumerate("XYZ") for s, v in (("+", 1), ("-", -1))}
+        left, up = axis[a["frame"]["left"]], axis[a["frame"]["up"]]
+        B = np.column_stack([left, np.cross(up, left), up])
     N = B.T  # turns the character as loaded to stand facing -Y
     copies = ([("as_is", np.eye(3))] if not np.allclose(B, np.eye(3)) else []) + [
         (label, C @ N) for label, C in TURNS + LYING]

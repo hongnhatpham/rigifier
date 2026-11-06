@@ -58,6 +58,9 @@ def blender(cmd, args, quiet=False):
 ORIENT_VARIANTS = {n: ["arm_up", "shield", "staff", "build", "gown"]
                    for n in ("male_realistic", "male_stylized", "q_lis", "kenney_female_a")}
 ORIENT_VARIANTS["male_stylized_legs_together"] = ["big_head"]
+# How a character lies in its file when it has no answer joints to say (the rest stand as built,
+# facing -Y): brain_stem lies face down, head toward -Y (its feet say so once stood up).
+ORIENT_FRAME = {"brain_stem": {"left": "+X", "up": "-Y"}}
 
 
 def orient(given, jobs, shots=False):
@@ -74,7 +77,7 @@ def orient(given, jobs, shots=False):
     def one(n):
         c = chars[n]
         args = {"name": n, "source": os.path.join(DATA, c["source"]), "artist": c.get("artist", False),
-                "variants": ORIENT_VARIANTS.get(n, []),
+                "variants": ORIENT_VARIANTS.get(n, []), "frame": ORIENT_FRAME.get(n),
                 **{k: c[k] for k in ("props", "upright_x") if k in c},
                 "out": os.path.join(OUT, "orient"), **({"shots": os.path.join(OUT, "orient")} if shots else {})}
         p = subprocess.run([BLENDER, "-b", "--factory-startup", "--disable-autoexec", "--python",
