@@ -1214,6 +1214,12 @@ def _suite_character(a):
             for md in o.modifiers:
                 if md.type in measure.DEFORMERS:
                     md.show_viewport = False
+    # Saved and reopened as measure.py does: removed objects otherwise linger in the view layer
+    # (the import's selection on the props stayed, and Rig Character took only the selection).
+    import tempfile
+    path = os.path.join(tempfile.mkdtemp(), "character.blend")
+    bpy.ops.wm.save_as_mainfile(filepath=path)
+    bpy.ops.wm.open_mainfile(filepath=path, load_ui=False)
     return _candidates(), answer
 
 
