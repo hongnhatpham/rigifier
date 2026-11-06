@@ -920,6 +920,10 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
             rep.add(f"{eased} points eased where a check pose would tear an edge ({time.time() - t0:.1f} s)")
 
     plated = _plates(W, piece, {pc: js for pc, js in held.items() if pc not in layers}, stiff)
+    jointed = _joint_pieces(W, Vw, piece, rig, names, stiff, set(layers))
+    if jointed.any():
+        rep.add(f"{len(np.unique(piece[jointed]))} piece(s) at a joint ride the bone below it")
+    plated = plated | jointed
     if plated.any():
         rides = [names[int(W[plated & (piece == pc)][0].argmax())] for pc in np.unique(piece[plated])]
         rep.add(f"{len(rides)} plate(s) ride the one bone inside each: "
@@ -1481,6 +1485,59 @@ def _plates(W, piece, hard, stiff):
     W[r, top[inv[r]]] = 1.0
     stiff[r] = True
     return rows
+
+
+LIMB_JOINTS = {("pelvis", "thigh"), ("thigh", "shin"), ("shin", "foot"), ("clavicle", "upperarm"),
+               ("upperarm", "forearm"), ("forearm", "hand")}
+
+
+def _joint_pieces(W, P, piece, rig, names, stiff, skip):
+    """A piece split between a limb bone and its parent (each a quarter or more: a mech's hip block,
+    a strut from the pelvis to the hip, a piston at the knee) whose middle lies near the joint
+    (within 1.5 times its own reach: a mech's hip struts sit 1.3 times out) rides the child bone
+    alone: turning about the joint, near its own middle, moves it little, where blended it stretched
+    between the two and tore. Only pieces under half the child bone's length across (not a whole
+    leg piece bending at the knee), and not clothes (`skip`) or the biggest piece. Returns a mask
+    of the points made rigid."""
+    out = np.zeros(len(W), bool)
+    col = {n: j for j, n in enumerate(names)}
+    role = {j: str(rig.data.bones[n].get(ROLE, "")).partition(".")[0] for j, n in enumerate(names)}
+    parent = {}
+    for j, n in enumerate(names):
+        p = rig.data.bones[n].parent
+        if p is not None and p.name in col and (role[col[p.name]], role[j]) in LIMB_JOINTS:
+            parent[j] = col[p.name]
+    if not parent:
+        return out
+    mw = rig.matrix_world
+    head = {j: np.array(mw @ rig.data.bones[names[j]].head_local) for j in parent}
+    length = {j: rig.data.bones[names[j]].length * mw.to_scale()[0] for j in parent}
+    ids, inv, cnt = np.unique(piece, return_inverse=True, return_counts=True)
+    big = int(np.argmax(cnt))
+    for k, pc in enumerate(ids):
+        if k == big or pc in skip:
+            continue
+        m = (inv == k) & ~stiff
+        if m.sum() < 3:
+            continue
+        S = W[m].sum(0)
+        a, b = np.argsort(-S)[:2]
+        tot = S.sum()
+        if S[b] < 0.25 * tot or S[a] + S[b] < 0.8 * tot:
+            continue
+        child = a if parent.get(a) == b else b if parent.get(b) == a else None
+        if child is None:
+            continue
+        lo, hi = P[m].min(0), P[m].max(0)
+        reach = 0.5 * float(np.linalg.norm(hi - lo))
+        if reach > 0.5 * length[child] or np.linalg.norm(head[child] - 0.5 * (lo + hi)) > 1.5 * reach:
+            continue
+        r = np.flatnonzero(m)
+        W[r] = 0.0
+        W[r, child] = 1.0
+        stiff[r] = True
+        out[r] = True
+    return out
 
 
 def _bind_contacts(W, P, T, piece, holders, height, plated=None):
