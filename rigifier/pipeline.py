@@ -131,6 +131,21 @@ def rig_character(context, objects, fingers=True, max_influences=4):
                 o.matrix_world = stand @ o.matrix_world
         context.view_layer.update()
         got = None
+    quarter = up is None and detect.sideways(got[1], got[2])
+    if quarter:
+        # Standing but facing +-X: a quarter turn about its own centre puts its left and right along
+        # X; the facing test below then settles its front from its back.
+        Vr = got[1]
+        c = (Vr.min(0) + Vr.max(0)) / 2
+        turn = (Matrix.Translation((c[0], c[1], 0)) @ Matrix.Rotation(math.pi / 2, 4, "Z")
+                @ Matrix.Translation((-c[0], -c[1], 0)))
+        if reuse is not None:  # found in the rig's own space
+            turn = reuse.matrix_world @ turn @ reuse.matrix_world.inverted()
+        for o in objects:
+            if o.parent not in objects:
+                o.matrix_world = turn @ o.matrix_world
+        context.view_layer.update()
+        got = None
     Vw, V, T, joints, info = find(got)
     for r in old - {reuse}:
         _remove_rig(r, objects)
@@ -203,7 +218,7 @@ def rig_character(context, objects, fingers=True, max_influences=4):
                + (", eyes" if info.get("eyes") else "")]
     if up is not None:
         summary.append("! Stood up: it was lying down")
-    if turned:
+    if turned or quarter:
         summary.append("! Turned to face front (-Y)")
     summary += ["! " + w for w in info["warnings"] if not (turned and "+Y" in w)]
     c = (Vw.min(0) + Vw.max(0)) / 2

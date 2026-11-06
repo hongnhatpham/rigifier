@@ -27,7 +27,8 @@ from mathutils.bvhtree import BVHTree
 from . import fit
 from .skeleton import ROLE
 
-HIDE_WHILE_SOLVING = {"SUBSURF", "MULTIRES", "ARMATURE"}
+# Build animates faces appearing (at the first frame it shows none): the rest shape is all of them.
+HIDE_WHILE_SOLVING = {"SUBSURF", "MULTIRES", "ARMATURE", "BUILD"}
 METHOD = "heat"  # "heat": Blender's bone heat; "voxel": distance through the body (voxel_skin)
 SMOOTH = 4  # weight smoothing passes over a body of typical density (edges ~0.8% of its height)
 EDGE = 0.0077  # that typical edge length, as a share of height
@@ -663,6 +664,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     only_near: bone names (a new part). Vertices those bones do not reach keep their old weights,
     so adding a tail does not undo hand-painted fixes elsewhere."""
     rep = SkinReport()
+    LININGS.clear()  # per skin, whichever solve (bone heat, the voxel copy) finds them
     rig["rf_max_weights"] = int(max_influences)
     height = float(rig.get("rf_height", 1.8))
     names = [b.name for b in rig.data.bones if b.use_deform and b.get(ROLE) != "root"]
@@ -812,11 +814,13 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         _follow(W, Vw, Tw, layers, Vb, Tb_local, W[bi])
         rep.add(f"{len(layers)} piece(s) of clothes follow the body under them")
     # A small piece around a single bone (an eyeball) moves rigidly with it.
+    stiff = np.zeros(len(Vw), bool)  # points of pieces that move rigidly with one bone
     for pc, js in held.items():
         m = np.flatnonzero(piece == pc)
         if len(js) == 1 and np.linalg.norm(Vw[m].max(0) - Vw[m].min(0)) < 0.1 * height:
             W[m] = 0.0
             W[m, next(iter(js))] = 1.0
+            stiff[m] = True
 
     # 4. Everything else takes the weights of the nearest body surface (clothes included).
     worn = body | np.isin(piece, list(layers))
@@ -835,6 +839,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
                 j = int(np.argmax(W[m].sum(0)))
                 W[m] = 0.0
                 W[m, j] = 1.0
+                stiff[m] = True
                 rigid += 1
             else:
                 bending[m] = True
@@ -875,6 +880,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
             j = int(np.argmax(np.bincount(carrier, weights=W[m].sum(0), minlength=len(names))))
             W[m] = 0.0
             W[m, j] = 1.0
+            stiff[m] = True
             props += 1
         if props:
             rep.add(f"{props} prop(s) move rigidly with the bone that carries them")
@@ -892,7 +898,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         _limb_roots(W, Vw, rig, names)
         _hip_tops(W, Vw, rig, names)
     _crotch(W, Vw, Tw, names, height, piece)
-    cores = _limb_cores(W, Vw, Tw, rig, names)
+    cores = _limb_cores(W, Vw, Tw, rig, names, stiff)
     if cores:
         rep.add(f"{cores} points in the middle of a thigh follow it")
     _twist_ramp(W, Vw, rig, names)
@@ -908,7 +914,10 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         if eased:
             rep.add(f"{eased} points eased where a check pose would tear an edge ({time.time() - t0:.1f} s)")
 
-    bound = _bind_contacts(W, Vw, Tw, piece, holders, height)
+    plated = _plates(W, piece, {pc: js for pc, js in held.items() if pc not in layers}, stiff)
+    if plated.any():
+        rep.add(f"{len(np.unique(piece[plated]))} plate(s) ride the one bone inside each")
+    bound = _bind_contacts(W, Vw, Tw, piece, holders, height, plated)
     if bound:
         rep.add(f"{bound} points where pieces touch move together")
     riding = _bind_rigid(W, Vw, Tw, piece, height)
@@ -1436,17 +1445,42 @@ def _crotch(W, V, T, names, height, piece=None):
         W[pts] = acc[grp] / np.bincount(grp)[grp][:, None]
 
 
+PLATE = 0.6  # least share of a piece's weight on one bone for it to ride that bone alone
 TOUCH = 0.001  # points of two pieces closer than this share of height touch
 FEW = 6  # touching pairs between two pieces that still count as meeting at a point, not lying along
 
 
-def _bind_contacts(W, P, T, piece, holders, height):
+def _plates(W, piece, hard, stiff):
+    """A piece around a single bone that is not a garment on the body (a robot's armour plate, a
+    blockout's forearm), `hard` {piece: bones inside it}, and follows that bone for at least PLATE
+    of its weight rides it alone: blended, a mech's thigh plate sheared across the hip and its
+    shoulder shell swelled. A piece around a joint (a hip block over the thighs' tops, a knee ball)
+    keeps its blend. Returns a mask of the points made rigid."""
+    out = np.zeros(len(W), bool)
+    if not hard:
+        return out
+    ids, inv = np.unique(piece, return_inverse=True)
+    S = np.zeros((len(ids), W.shape[1]))
+    np.add.at(S, inv, W)
+    top = S.argmax(1)
+    share = S[np.arange(len(ids)), top] / np.maximum(S.sum(1), 1e-12)
+    ride = np.array([share[k] >= PLATE and hard.get(pc) == {int(top[k])} for k, pc in enumerate(ids)])
+    rows = ride[inv] & ~stiff
+    r = np.flatnonzero(rows)
+    W[r] = 0.0
+    W[r, top[inv[r]]] = 1.0
+    stiff[r] = True
+    return rows
+
+
+def _bind_contacts(W, P, T, piece, holders, height, plated=None):
     """Points of two different pieces that touch at rest (a blockout's thighs, armour on a body, a
     layer of clothes) take the same weights, the average of theirs, so they move together instead
     of opening a gap. Only pieces with bones inside them: a loose layer (hair, a scarf) already takes
     the body's weights where it lies, and a single point of it bound to what it brushes would tear.
-    Rigid pieces (eyeballs) keep theirs: an eyelid must not ride the eye. Returns how many points
-    were bound."""
+    Rigid pieces (eyeballs) keep theirs: an eyelid must not ride the eye; plates (`plated`) still
+    bind, or two primitives of a blockout's waist parted in a twist. Returns how many points were
+    bound."""
     from mathutils.kdtree import KDTree
     ids, inv, cnt = np.unique(piece, return_inverse=True, return_counts=True)
     if len(ids) < 2:
@@ -1460,7 +1494,7 @@ def _bind_contacts(W, P, T, piece, holders, height):
     same = np.ones(len(ids), bool)
     np.logical_and.at(same, inv, top == first[inv])
     rigid &= same
-    flex = ~rigid[inv] & np.isin(piece, list(holders))
+    flex = (~rigid[inv] | (plated if plated is not None else False)) & np.isin(piece, list(holders))
     r = TOUCH * height
     small = np.flatnonzero(flex & (inv != np.argmax(cnt)))  # a contact always has a side off the biggest piece
     if not len(small):
@@ -1598,13 +1632,14 @@ CORE = 0.9  # least share of a thigh's middle skin the thigh carries
 CORE_FADE = (0.15, 0.3)  # that share fades in from this far along the bone (from either end) to full
 
 
-def _limb_cores(W, P, T, rig, names):
+def _limb_cores(W, P, T, rig, names, stiff=None):
     """The middle of a thigh moves with its bone, as artists paint it: bone heat spreads the
     pelvis's share far down a short thigh (half of it at the back of a goblin's mid-thigh, a fifth
     on a cartoon's), and that skin lagged the bent leg. Skin in the middle of the thigh's length
     keeps at least CORE on it, fading out toward the hip and knee, where another limb's bone is
     about as near (a hand resting on the thigh, the other leg), and past the leg's own surface (a
-    skirt stays loose). Returns how many points changed."""
+    skirt stays loose). A rigid piece (a holster on the thigh) stays whole with its one bone.
+    Returns how many points changed."""
     col = {n: j for j, n in enumerate(names)}
     segs = _bone_segments(rig, names)
     e = _edges(T)
@@ -1619,7 +1654,7 @@ def _limb_cores(W, P, T, rig, names):
         d = t - h
         u = ((P - h) @ d) / max(d @ d, 1e-12)
         mid = np.minimum(u, 1 - u)
-        rows = np.flatnonzero(mid > CORE_FADE[0])
+        rows = np.flatnonzero((mid > CORE_FADE[0]) & (True if stiff is None else ~stiff))
         # A thigh of a few long edges (a box leg) has no rings to carry the blends at its ends.
         if len(rows) < 8 or np.median(span[rows]) > 0.3 * np.linalg.norm(d):
             continue

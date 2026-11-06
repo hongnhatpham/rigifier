@@ -110,6 +110,11 @@ def export(context, rig, engine, filepath, animations=True):
     shape_keys = any(m.data.shape_keys for m in meshes)
     tracks = _clip_tracks(rig, actions)
     folded = None
+    # Build animates faces appearing, which no engine plays (at the first frame it shows none):
+    # the file gets the whole mesh.
+    built = [(m, m.show_viewport, m.show_render) for o in meshes for m in o.modifiers if m.type == "BUILD"]
+    for m, _, _ in built:
+        m.show_viewport = m.show_render = False
     try:
         if engine in ("UNITY", "GODOT"):
             folded = _fold_twist(rig, meshes)
@@ -155,6 +160,8 @@ def export(context, rig, engine, filepath, animations=True):
                     export_rest_position_armature=True,
                 )
     finally:
+        for m, vp, rd in built:
+            m.show_viewport, m.show_render = vp, rd
         _unfold_twist(rig, meshes, folded)
         _remove_tracks(rig, tracks)
         context.scene.frame_set(frame)
