@@ -500,6 +500,10 @@ def detect(V, T, fingers=True):
     # as long behind the shin as in front (a bare or stubby game foot, toes 0.02 ahead and heel 0.03
     # behind) is no evidence: two such feet flipped a front-facing character by a hair.
     facing_back = bool(feet and fwd < back * 0.8 and back - fwd > 0.06 * H)
+    # As clear the other way: the feet say it faces front. Neither: front and back look alike.
+    facing = "back" if facing_back else "front" if feet and back < fwd * 0.8 and fwd - back > 0.06 * H else None
+    if DEBUG.get("on"):
+        DEBUG["facing"] = {"toes": round(float(fwd / H), 3), "heels": round(float(back / H), 3), "feet": bool(feet)}
     if facing_back:
         b.warnings.append("Faces +Y, away from the front view")
 
@@ -508,6 +512,7 @@ def detect(V, T, fingers=True):
         "warnings": b.warnings,
         "legs_apart": bool(legs_apart),
         "facing_back": bool(facing_back),
+        "facing": facing,
         "fingers": sorted({k.split("_")[0] for k in J if k.split("_")[0] in FINGERS}),
         "eyes": "eye.L" in J,
         "regions": {k: (np.concatenate(v) if isinstance(v, list) else v) for k, v in b.regions.items()
@@ -520,6 +525,17 @@ def detect(V, T, fingers=True):
 # --- lying down --------------------------------------------------------------------------------
 
 
+HEM = 0.8  # an end at least this wide at its very end, against its widest nearby, is a hem
+
+
+def _hem(w):
+    """How wide an outline is at its very end (the first 5% of its length), against the widest it
+    gets within its first fifth (`w`: widths along the body from that end). A fifth: further on,
+    a short body's arms (a chibi, a game mini) outspan any hem. Gowns 0.98, heads 0.66 at most."""
+    n = len(w)
+    return float(np.median(w[:max(int(0.05 * n), 1)])) / max(float(w[:max(int(0.2 * n), 2)].max()), 1.0)
+
+
 def lying_turn(V, T):
     """The rotation (3x3) that stands up a character lying on its back or front, head up, or None
     when it stands. Files from Y-up programs often arrive this way.
@@ -529,13 +545,31 @@ def lying_turn(V, T):
     not say which way is up). Seen from above, the body mirrors across its spine: of the two
     floor axes, the one it mirrors across runs left to right, and the other runs from the feet to
     the head. The feet end is where the middle stays empty between the legs; with the legs
-    together, the end with more of the body (shoulders, arms and head against shins and feet)."""
+    together, where a long skirt's hem ends it, or else the end with less of the body."""
     V, T = np.asarray(V, np.float64), np.asarray(T, np.int64)
     if len(V) < 8 or len(T) < 4:
         return None
     lo, hi = V.min(0), V.max(0)
     ext = hi - lo
-    if not (ext[2] < 0.5 * max(ext[0], ext[1]) and ext[2] < 1.3 * min(ext[0], ext[1])):
+    # Its shape from the middle 80% of its surface along each axis: a bat or sword held out in
+    # front, pointing up or down into the floor once the body lies down, is a small share of it.
+    # Lying test copies rise at most 0.55 of their length (a backpack and a bat) and 1.12 of their
+    # width, standing ones 1.66 of their width or more; a wide mech stands only 0.41 of its arm
+    # span tall, so both lines count.
+    A = V[T]
+    area = 0.5 * np.linalg.norm(np.cross(A[:, 1] - A[:, 0], A[:, 2] - A[:, 0]), axis=1)
+    if area.sum() <= 0:
+        return None
+    C = A.mean(1)
+    bulk = np.empty(3)
+    for ax in range(3):
+        o = np.argsort(C[:, ax])
+        cw = np.cumsum(area[o]) / area.sum()
+        pick = C[o, ax][np.minimum(np.searchsorted(cw, [0.1, 0.9]), len(o) - 1)]
+        bulk[ax] = pick[1] - pick[0]
+    if DEBUG.get("on"):
+        DEBUG["lying_shape"] = [bulk[2] / max(bulk[0], bulk[1], 1e-12), bulk[2] / max(min(bulk[0], bulk[1]), 1e-12)]
+    if not (bulk[2] < 0.6 * max(bulk[0], bulk[1]) and bulk[2] < 1.3 * min(bulk[0], bulk[1])):
         return None
     vs = max(ext[0], ext[1]) / 200.0
     P = sample_surface(V, T, 0.5 * vs)
@@ -577,24 +611,23 @@ def lying_turn(V, T):
     if abs(gap_lo - gap_hi) > 0.05 * n:
         head_hi = gap_lo > gap_hi  # the empty middle between the legs (feet may touch) is at the feet
     else:
-        # Legs together or in a gown: the head is narrow and the shoulders (with the arms) much
-        # wider just past it; at the feet end, shins, knees or a hem are no wider than the feet.
+        # Legs together, in a gown, or a chibi. A long skirt's hem is the widest part of its end:
+        # the outline only narrows from it toward the waist, where a head is narrower at its very
+        # top than a little further down. With no hem at one end alone, the head end has more
+        # body: head, shoulders and arms against shins and feet; a chibi's head alone outweighs
+        # its short legs (the flare from a narrow head to the shoulders took a chibi's legs for
+        # its shoulders, and the bulk alone a gown's hem for the head).
         w = G[:, a:b + 1].sum(0).astype(float)
-        e, s = max(int(0.12 * n), 1), max(int(0.35 * n), 2)
-
-        def flare(w):
-            near = w[:e][w[:e] > 0]
-            return w[e:s].max() / max(float(np.median(near)) if len(near) else 1.0, 1.0)
-
-        lo_f, hi_f = flare(w), flare(w[::-1])
-        if max(lo_f, hi_f) > 1.5 and max(lo_f, hi_f) > 1.3 * min(lo_f, hi_f):
-            head_hi = hi_f > lo_f
+        third = max(n // 3, 1)
+        hem_lo, hem_hi = _hem(w), _hem(w[::-1])
+        if (hem_lo >= HEM) != (hem_hi >= HEM):
+            head_hi = hem_lo >= HEM
         else:
-            third = max(n // 3, 1)
-            head_hi = G[:, b - third + 1:b + 1].sum() > G[:, a:a + third].sum()
+            head_hi = w[n - third:].sum() > w[:third].sum()
     if DEBUG.get("on"):
         DEBUG["lying"] = {"iou": (ix, iy), "mid": mid, "gaps": (gap_lo, gap_hi), "n": n, "head_hi": head_hi,
-                          "thirds": (int(G[:, a:a + n // 3].sum()), int(G[:, b - n // 3 + 1:b + 1].sum()))}
+                          "thirds": (int(G[:, a:a + n // 3].sum()), int(G[:, b - n // 3 + 1:b + 1].sum())),
+                          "w": G[:, a:b + 1].sum(0).tolist(), "centre": "".join("1" if c else "0" for c in centre[a:b + 1])}
     h = np.zeros(3)
     h[1 - lr] = 1.0 if head_hi else -1.0
     left = np.zeros(3)
@@ -618,29 +651,78 @@ def _mirror_iou(G):
     return best
 
 
-def sideways(V, T):
-    """True when a standing character faces +-X, its left and right along Y. A body mirrors across
-    its spine: seen from the front its silhouette matches its mirror image, seen from the side it
-    does not (feet, face, chest and back differ). Every standing test body's front view mirrors
-    better by 0.11 or more; the margin keeps a boxy robot, near alike both ways, as it stands."""
+def _standing_points(V, T):
+    """(surface points about every 1/300 of the height, floor, height) of a standing body."""
     V, T = np.asarray(V, np.float64), np.asarray(T, np.int64)
-    if len(V) < 8 or len(T) < 4:
-        return False
     lo, hi = V.min(0), V.max(0)
-    vs = (hi[2] - lo[2]) / 150.0
-    if vs <= 0:
-        return False
-    P = sample_surface(V, T, 0.5 * vs)
-    k = np.floor((P[:, 2] - lo[2]) / vs).astype(int)
+    H = float(hi[2] - lo[2])
+    return (sample_surface(V, T, H / 300.0) if H > 0 else V), float(lo[2]), H
+
+
+def _core_mirrors(P, vs, half):
+    """[seen along Y, seen along X]: how well each outline (rows across, columns up, cells vs),
+    cut to within `half` of its middle, matches its mirror image."""
     iou = []
     for a in (0, 1):
-        i = np.floor((P[:, a] - lo[a]) / vs).astype(int)
+        Q = P[np.abs(P[:, a] - np.median(P[:, a])) < half]
+        lo = Q.min(0)
+        k = np.floor((Q[:, 2] - lo[2]) / vs).astype(int)
+        i = np.floor((Q[:, a] - lo[a]) / vs).astype(int)
         F = np.zeros((i.max() + 1, k.max() + 1), bool)
         F[i, k] = True
         iou.append(_mirror_iou(_close(F)))
+    return iou
+
+
+def sideways(V, T):
+    """True when a standing character faces +-X, its left and right along Y. A body mirrors across
+    its spine: seen from the front its legs and trunk match their mirror image, seen from the side
+    they do not (feet stick out in front; the seat, chest and face differ). Each outline is cut to
+    0.15 of the height either side of its middle, so an arm held out or raised, or a shield or a
+    staff held at one side, falls mostly outside it; the legs (below 0.3 of the height) and the
+    whole height vote together. Test bodies turned four ways, raising an arm or holding a shield
+    or staff, win their side by 0.08 or more, but a blocky game mini: 0.04 to 0.06 with a shield or
+    staff, and a tie raising an arm (the raised hand makes it so much taller that the legs' band
+    reaches its other arm). The line leans to leaving one as it stands."""
+    if len(V) < 8 or len(T) < 4:
+        return False
+    P, floor, H = _standing_points(V, T)
+    if H <= 0:
+        return False
+    legs = _core_mirrors(P[P[:, 2] < floor + 0.3 * H], H / 150.0, 0.15 * H)
+    whole = _core_mirrors(P, H / 150.0, 0.15 * H)
+    vote = 0.5 * ((legs[1] - legs[0]) + (whole[1] - whole[0]))
     if DEBUG.get("on"):
-        DEBUG["sideways"] = iou
-    return iou[1] > iou[0] + 0.05
+        DEBUG["sideways"] = [legs, whole, vote]
+        facing_x(V, T)
+    return vote > 0.03
+
+
+def facing_x(V, T):
+    """Which way a character standing sideways faces: +1 toward +X, -1 toward -X, 0 when its side
+    outline cannot tell. Seen from the side, its feet stick out further in front of its shins than
+    behind them. No feet to speak of (stilts, a hem to the floor: the outline at the floor hardly
+    longer than the shins are deep), or a foot about as long either way, says nothing. Only the
+    legs count: what stands at one side (a staff) is cut off as in `sideways`."""
+    if len(V) < 8 or len(T) < 4:
+        return 0
+    P, floor, H = _standing_points(V, T)
+    z = P[:, 2] - floor
+    low = z < 0.3 * H
+    P, z = P[low], z[low]
+    near = np.abs(P[:, 1] - np.median(P[:, 1])) < 0.15 * H
+    P, z = P[near], z[near]
+    foot, shin = P[z < 0.03 * H, 0], P[(z > 0.12 * H) & (z < 0.2 * H), 0]
+    if len(foot) < 10 or len(shin) < 10:
+        return 0
+    s0, s1 = np.percentile(shin, 2), np.percentile(shin, 98)
+    mid = 0.5 * (s0 + s1)
+    ahead, behind = np.percentile(foot, 99) - mid, mid - np.percentile(foot, 1)
+    if DEBUG.get("on"):
+        DEBUG["toes_x"] = [ahead / H, behind / H, (s1 - s0) / H]
+    if ahead + behind < s1 - s0 + 0.04 * H or abs(ahead - behind) < 0.02 * H:
+        return 0
+    return 1 if ahead > behind else -1
 
 
 # --- eyes --------------------------------------------------------------------------------------

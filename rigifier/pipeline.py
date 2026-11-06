@@ -75,13 +75,18 @@ def character_meshes(context):
     return out
 
 
+# Off while detecting, as while skinning: the rest shape, every face showing (Build shows none at
+# its first frame). Subdivision stays: detection sees the smooth body.
+REST_OFF = skin.HIDE_WHILE_SOLVING - {"SUBSURF", "MULTIRES"}
+
+
 @contextmanager
-def armatures_off(objects):
-    """Detect on the rest shape: switch off Armature modifiers for a moment."""
+def rest_shape(objects):
+    """Detect on the rest shape: switch off Armature and Build modifiers for a moment."""
     off = []
     for ob in objects:
         for m in ob.modifiers:
-            if m.type == "ARMATURE" and m.show_viewport:
+            if m.type in REST_OFF and m.show_viewport:
                 m.show_viewport = False
                 off.append(m)
     try:
@@ -91,21 +96,17 @@ def armatures_off(objects):
             m.show_viewport = True
 
 
-def rig_character(context, objects, fingers=True, max_influences=4):
-    """Rig and skin `objects` as one humanoid. Returns (rig, summary lines)."""
-    t0 = time.time()
-    if context.mode != "OBJECT":
-        bpy.ops.object.mode_set(mode="OBJECT")
-    old = {rig_of(o) for o in objects} - {None}
-    if len(old) > 1:
-        raise RuntimeError("The selection mixes meshes of different characters; select one character")
-    # Re-rigging rebuilds the same rig object, so its animation and anything users added stay.
-    reuse = next(iter(old)) if old else None
+def orient(context, objects, reuse=None, fingers=True):
+    """Stand a character up facing front (-Y, its left on +X) before rigging it: one lying down is
+    stood up, one facing +-X gets a quarter turn, one facing away is turned around. Moves the
+    objects. Returns (Vw, V, T, joints, info, notes): points in world and in the rig's own space
+    (`reuse`, a rig being rebuilt), triangles, what detect found as it now stands, and report
+    lines for each turn."""
     # Joints are found in the rig's own space: a rig the user has moved still lines up.
     to_rig = np.array(reuse.matrix_world.inverted()) if reuse is not None else np.eye(4)
 
     def points():
-        with armatures_off(objects):
+        with rest_shape(objects):
             dg = context.evaluated_depsgraph_get()
             dg.update()
             Vw, T = detect.gather(objects, dg)
@@ -132,12 +133,15 @@ def rig_character(context, objects, fingers=True, max_influences=4):
         context.view_layer.update()
         got = None
     quarter = up is None and detect.sideways(got[1], got[2])
+    toes = 0
     if quarter:
-        # Standing but facing +-X: a quarter turn about its own centre puts its left and right along
-        # X; the facing test below then settles its front from its back.
+        # Standing but facing +-X: a quarter turn about its own centre faces it front the way its
+        # toes point; the facing test below still turns it around if its feet say it faces away.
         Vr = got[1]
+        toes = detect.facing_x(Vr, got[2])
         c = (Vr.min(0) + Vr.max(0)) / 2
-        turn = (Matrix.Translation((c[0], c[1], 0)) @ Matrix.Rotation(math.pi / 2, 4, "Z")
+        angle = -math.pi / 2 if toes > 0 else math.pi / 2  # +X to -Y, or -X (or unknown) to -Y
+        turn = (Matrix.Translation((c[0], c[1], 0)) @ Matrix.Rotation(angle, 4, "Z")
                 @ Matrix.Translation((-c[0], -c[1], 0)))
         if reuse is not None:  # found in the rig's own space
             turn = reuse.matrix_world @ turn @ reuse.matrix_world.inverted()
@@ -147,8 +151,7 @@ def rig_character(context, objects, fingers=True, max_influences=4):
         context.view_layer.update()
         got = None
     Vw, V, T, joints, info = find(got)
-    for r in old - {reuse}:
-        _remove_rig(r, objects)
+    feet_say = info["facing"]
     turned = False
     if info["facing_back"]:
         # Engines expect the character to face -Y; turn it around its own centre and look again.
@@ -161,6 +164,32 @@ def rig_character(context, objects, fingers=True, max_influences=4):
         context.view_layer.update()
         Vw, V, T, joints, info = find()
         turned = True
+    notes = []
+    if up is not None:
+        notes.append("! Stood up: it was lying down")
+    if turned or quarter:
+        notes.append("! Turned to face front (-Y)")
+    if (up is not None or (quarter and not toes)) and feet_say is None:
+        # Turned from how it was built, and nothing told its front from its back.
+        notes.append("! Could not tell front from back: check it faces -Y")
+    if turned:
+        info["warnings"] = [w for w in info["warnings"] if "+Y" not in w]
+    return Vw, V, T, joints, info, notes
+
+
+def rig_character(context, objects, fingers=True, max_influences=4):
+    """Rig and skin `objects` as one humanoid. Returns (rig, summary lines)."""
+    t0 = time.time()
+    if context.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    old = {rig_of(o) for o in objects} - {None}
+    if len(old) > 1:
+        raise RuntimeError("The selection mixes meshes of different characters; select one character")
+    # Re-rigging rebuilds the same rig object, so its animation and anything users added stay.
+    reuse = next(iter(old)) if old else None
+    Vw, V, T, joints, info, notes = orient(context, objects, reuse, fingers)
+    for r in old - {reuse}:
+        _remove_rig(r, objects)
 
     if reuse is not None:
         rig, arm = reuse, reuse.data
@@ -216,11 +245,7 @@ def rig_character(context, objects, fingers=True, max_influences=4):
     summary = [f"Rigged in {time.time() - t0:.1f} s, {sum(1 for b in arm.bones if b.use_deform)} bones",
                (f"Fingers: {len(found)}" if found else "Hands without fingers")
                + (", eyes" if info.get("eyes") else "")]
-    if up is not None:
-        summary.append("! Stood up: it was lying down")
-    if turned or quarter:
-        summary.append("! Turned to face front (-Y)")
-    summary += ["! " + w for w in info["warnings"] if not (turned and "+Y" in w)]
+    summary += notes + ["! " + w for w in info["warnings"]]
     c = (Vw.min(0) + Vw.max(0)) / 2
     if abs(c[0]) > 0.05 * info["height"] or abs(c[1]) > 0.05 * info["height"]:
         summary.append("! Off the world origin")
@@ -292,7 +317,7 @@ def apply_joints(context, rig, max_influences=4):
     bpy.ops.object.mode_set(mode="OBJECT")
     parts.save(rig, parts.sync_from_bones(rig, parts.load(rig)))
     meshes = skinned_meshes(rig)
-    with armatures_off(meshes):
+    with rest_shape(meshes):
         dg = context.evaluated_depsgraph_get()
         dg.update()
         V, _ = detect.gather(meshes, dg) if meshes else (None, None)
@@ -314,7 +339,7 @@ def reskin(context, rig, max_influences=4):
 
 
 def _mesh_points(context, meshes):
-    with armatures_off(meshes):
+    with rest_shape(meshes):
         dg = context.evaluated_depsgraph_get()
         dg.update()
         return detect.gather(meshes, dg)
