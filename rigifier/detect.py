@@ -574,8 +574,21 @@ def lying_turn(V, T):
     if abs(gap_lo - gap_hi) > 0.05 * n:
         head_hi = gap_lo > gap_hi  # the empty middle between the legs (feet may touch) is at the feet
     else:
-        third = max(n // 3, 1)
-        head_hi = G[:, b - third + 1:b + 1].sum() > G[:, a:a + third].sum()
+        # Legs together or in a gown: the head is narrow and the shoulders (with the arms) much
+        # wider just past it; at the feet end, shins, knees or a hem are no wider than the feet.
+        w = G[:, a:b + 1].sum(0).astype(float)
+        e, s = max(int(0.12 * n), 1), max(int(0.35 * n), 2)
+
+        def flare(w):
+            near = w[:e][w[:e] > 0]
+            return w[e:s].max() / max(float(np.median(near)) if len(near) else 1.0, 1.0)
+
+        lo_f, hi_f = flare(w), flare(w[::-1])
+        if max(lo_f, hi_f) > 1.5 and max(lo_f, hi_f) > 1.3 * min(lo_f, hi_f):
+            head_hi = hi_f > lo_f
+        else:
+            third = max(n // 3, 1)
+            head_hi = G[:, b - third + 1:b + 1].sum() > G[:, a:a + third].sum()
     if DEBUG.get("on"):
         DEBUG["lying"] = {"iou": (ix, iy), "mid": mid, "gaps": (gap_lo, gap_hi), "n": n, "head_hi": head_hi,
                           "thirds": (int(G[:, a:a + n // 3].sum()), int(G[:, b - n // 3 + 1:b + 1].sum()))}

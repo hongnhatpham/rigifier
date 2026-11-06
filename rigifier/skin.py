@@ -914,7 +914,10 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         if eased:
             rep.add(f"{eased} points eased where a check pose would tear an edge ({time.time() - t0:.1f} s)")
 
-    bound = _bind_contacts(W, Vw, Tw, piece, holders, height)
+    plated = _plates(W, piece, {pc: js for pc, js in held.items() if pc not in layers}, stiff)
+    if plated.any():
+        rep.add(f"{len(np.unique(piece[plated]))} plate(s) ride the one bone inside each")
+    bound = _bind_contacts(W, Vw, Tw, piece, holders, height, plated)
     if bound:
         rep.add(f"{bound} points where pieces touch move together")
     riding = _bind_rigid(W, Vw, Tw, piece, height)
@@ -1442,17 +1445,42 @@ def _crotch(W, V, T, names, height, piece=None):
         W[pts] = acc[grp] / np.bincount(grp)[grp][:, None]
 
 
+PLATE = 0.6  # least share of a piece's weight on one bone for it to ride that bone alone
 TOUCH = 0.001  # points of two pieces closer than this share of height touch
 FEW = 6  # touching pairs between two pieces that still count as meeting at a point, not lying along
 
 
-def _bind_contacts(W, P, T, piece, holders, height):
+def _plates(W, piece, hard, stiff):
+    """A piece around a single bone that is not a garment on the body (a robot's armour plate, a
+    blockout's forearm), `hard` {piece: bones inside it}, and follows that bone for at least PLATE
+    of its weight rides it alone: blended, a mech's thigh plate sheared across the hip and its
+    shoulder shell swelled. A piece around a joint (a hip block over the thighs' tops, a knee ball)
+    keeps its blend. Returns a mask of the points made rigid."""
+    out = np.zeros(len(W), bool)
+    if not hard:
+        return out
+    ids, inv = np.unique(piece, return_inverse=True)
+    S = np.zeros((len(ids), W.shape[1]))
+    np.add.at(S, inv, W)
+    top = S.argmax(1)
+    share = S[np.arange(len(ids)), top] / np.maximum(S.sum(1), 1e-12)
+    ride = np.array([share[k] >= PLATE and hard.get(pc) == {int(top[k])} for k, pc in enumerate(ids)])
+    rows = ride[inv] & ~stiff
+    r = np.flatnonzero(rows)
+    W[r] = 0.0
+    W[r, top[inv[r]]] = 1.0
+    stiff[r] = True
+    return rows
+
+
+def _bind_contacts(W, P, T, piece, holders, height, plated=None):
     """Points of two different pieces that touch at rest (a blockout's thighs, armour on a body, a
     layer of clothes) take the same weights, the average of theirs, so they move together instead
     of opening a gap. Only pieces with bones inside them: a loose layer (hair, a scarf) already takes
     the body's weights where it lies, and a single point of it bound to what it brushes would tear.
-    Rigid pieces (eyeballs) keep theirs: an eyelid must not ride the eye. Returns how many points
-    were bound."""
+    Rigid pieces (eyeballs) keep theirs: an eyelid must not ride the eye; plates (`plated`) still
+    bind, or two primitives of a blockout's waist parted in a twist. Returns how many points were
+    bound."""
     from mathutils.kdtree import KDTree
     ids, inv, cnt = np.unique(piece, return_inverse=True, return_counts=True)
     if len(ids) < 2:
@@ -1466,7 +1494,7 @@ def _bind_contacts(W, P, T, piece, holders, height):
     same = np.ones(len(ids), bool)
     np.logical_and.at(same, inv, top == first[inv])
     rigid &= same
-    flex = ~rigid[inv] & np.isin(piece, list(holders))
+    flex = (~rigid[inv] | (plated if plated is not None else False)) & np.isin(piece, list(holders))
     r = TOUCH * height
     small = np.flatnonzero(flex & (inv != np.argmax(cnt)))  # a contact always has a side off the biggest piece
     if not len(small):
