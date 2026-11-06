@@ -553,8 +553,9 @@ def lying_turn(V, T):
     ext = hi - lo
     # Its shape from the middle 80% of its surface along each axis: a bat or sword held out in
     # front, pointing up or down into the floor once the body lies down, is a small share of it.
-    # Lying test copies rise at most 0.55 of their length (a backpack and a bat), standing ones
-    # 0.9 or more.
+    # Lying test copies rise at most 0.55 of their length (a backpack and a bat) and 1.12 of their
+    # width, standing ones 1.66 of their width or more; a wide mech stands only 0.41 of its arm
+    # span tall, so both lines count.
     A = V[T]
     area = 0.5 * np.linalg.norm(np.cross(A[:, 1] - A[:, 0], A[:, 2] - A[:, 0]), axis=1)
     if area.sum() <= 0:
