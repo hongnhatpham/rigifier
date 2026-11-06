@@ -1827,8 +1827,9 @@ def _limb_cores(W, P, T, rig, names, stiff=None):
         u = ((P - h) @ d) / max(d @ d, 1e-12)
         mid = np.minimum(u, 1 - u)
         rows = np.flatnonzero((mid > CORE_FADE[0]) & (True if stiff is None else ~stiff))
-        # A thigh of a few long edges (a box leg) has no rings to carry the blends at its ends.
-        if len(rows) < 8 or np.median(span[rows]) > 0.3 * np.linalg.norm(d):
+        # A thigh of a few long edges (a box leg, its points' longest edges 0.86 to 1.4 of the bone)
+        # has no rings to carry the blends at its ends; a game character's (0.3 to 0.45) has.
+        if len(rows) < 8 or np.median(span[rows]) > 0.5 * np.linalg.norm(d):
             continue
         own = np.linalg.norm(P[rows] - (h + np.clip(u[rows], 0, 1)[:, None] * d), axis=1)
         other = np.full(len(rows), np.inf)
