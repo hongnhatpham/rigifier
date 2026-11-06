@@ -177,6 +177,17 @@ def orient(context, objects, reuse=None, fingers=True):
     return Vw, V, T, joints, info, notes
 
 
+def _included(view_layer, coll):
+    """Whether `coll` is in `view_layer` and neither it nor a collection holding it is excluded."""
+    def walk(lc):
+        if lc.exclude:
+            return False
+        if lc.collection == coll:
+            return True
+        return any(walk(ch) for ch in lc.children)
+    return any(walk(ch) for ch in view_layer.layer_collection.children)
+
+
 def rig_character(context, objects, fingers=True, max_influences=4):
     """Rig and skin `objects` as one humanoid. Returns (rig, summary lines)."""
     t0 = time.time()
@@ -197,18 +208,12 @@ def rig_character(context, objects, fingers=True, max_influences=4):
         base = max(objects, key=lambda o: len(o.data.vertices)).name
         arm = bpy.data.armatures.new(f"{base}_rig")
         rig = bpy.data.objects.new(f"{base}_rig", arm)
-        context.scene.collection.objects.link(rig)
         # Beside the character in its own collection, when that collection is in this view layer:
         # one excluded from it, or belonging only to another scene (old files), would hide the rig
-        # from the view layer and the build would fail.
-        for c in objects[0].users_collection:
-            if c != context.scene.collection:
-                c.objects.link(rig)
-                if context.view_layer.objects.get(rig.name) is not None:
-                    context.scene.collection.objects.unlink(rig)
-                else:
-                    c.objects.unlink(rig)
-                break
+        # from the view layer and the build would fail. Otherwise the scene's own collection.
+        home = next((c for c in objects[0].users_collection
+                     if c != context.scene.collection and _included(context.view_layer, c)), None)
+        (home or context.scene.collection).objects.link(rig)
     rig[MARK] = 1
     rig["rf_height"] = float(info["height"])
     rig["rf_floor"] = float(V[:, 2].min())
