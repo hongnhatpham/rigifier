@@ -1313,7 +1313,7 @@
    ]
   }
  },
- "code": "4bc87ac70e9b",
+ "code": "84216d0dba2a",
  "fold_edges": {
   "brain_stem": 57615,
   "bs_phil": 16251,
@@ -1356,5 +1356,34 @@
   "q_shaun": 8843,
   "q_soldier_male": 1205,
   "rain": 42732
+ },
+ "joint_worst": {
+  "bs_phil": 0.0724,
+  "bs_victoria": 0.0381,
+  "cesium_man": 0.0443,
+  "kenney_female_a": 0.0971,
+  "male_realistic_arms_down": 0.0158,
+  "male_realistic_backwards": 0.0086,
+  "male_realistic_legs_together": 0.0296,
+  "male_realistic_tpose": 0.022,
+  "male_stylized_arms_down": 0.0253,
+  "male_stylized_backwards": 0.0024,
+  "male_stylized_legs_together": 0.0795,
+  "male_stylized_tpose": 0.0134,
+  "oga_exotrooper": 0.3132,
+  "oga_grapple_girl": 0.125,
+  "oga_knight_mid": 0.0393,
+  "oga_very_low_poly": 0.0594,
+  "pm_zombie": 0.0455,
+  "q_casual_female": 0.0356,
+  "q_cyberpunk": 0.0451,
+  "q_knight_golden_female": 0.0388,
+  "q_knight_male": 0.0386,
+  "q_lis": 0.0518,
+  "q_modular_soldier": 0.0313,
+  "q_sam": 0.0506,
+  "q_shaun": 0.0927,
+  "q_soldier_male": 0.0438,
+  "rain": 0.0527
  }
 }

@@ -13,8 +13,11 @@ import os
 import sys
 
 
+GROSS = 0.06  # worst joint error (share of height) past which a rig's skeleton is wrong
+
+
 def main(cache, out):
-    ref, edges = {}, {}
+    ref, edges, worst = {}, {}, {}
     for folder in sorted(os.listdir(cache)):
         p = os.path.join(cache, folder, "result.json")
         if not os.path.exists(p):
@@ -25,10 +28,19 @@ def main(cache, out):
         if poses:
             ref[folder.rsplit("-", 1)[0]] = poses
             edges[folder.rsplit("-", 1)[0]] = m.get("stretch", {}).get("outside", {}).get("fold_edges")
+            j = m.get("joints") or {}
+            if j.get("errors"):
+                worst[folder.rsplit("-", 1)[0]] = max(j["errors"].values())
     if os.path.exists(out):  # ratchet: a character keeps whichever version crumpled less, whole
-        old = json.load(open(out, encoding="utf-8"))["characters"]
+        prev = json.load(open(out, encoding="utf-8"))
+        old = prev["characters"]
+        old_worst = prev.get("joint_worst", {})
         for c, poses in ref.items():
             o = old.get(c)
+            # An entry measured on a rig whose joints were grossly wrong (a skeleton on the wrong
+            # body parts) does not hold back one whose joints are right.
+            if old_worst.get(c, 0.0) > GROSS >= worst.get(c, 0.0):
+                continue
             if not o or set(o) != set(poses) or any(len(o[p]) != len(poses[p]) for p in poses):
                 continue
             tot = lambda d: [sum(v[k] for v in d.values()) for k in range(len(next(iter(d.values()))))]  # noqa: E731
@@ -36,8 +48,10 @@ def main(cache, out):
             better = sum(a < b for a, b in zip(to, tn)) - sum(a > b for a, b in zip(to, tn))
             if better > 0 or (better == 0 and sum(to) < sum(tn)):
                 ref[c] = o  # every number from one real version, never mixed
+                if c in old_worst:
+                    worst[c] = old_worst[c]
     json.dump({"code": os.path.basename(os.path.normpath(cache)), "characters": ref,
-               "fold_edges": {c: n for c, n in edges.items() if n}},
+               "fold_edges": {c: n for c, n in edges.items() if n}, "joint_worst": worst},
               open(out, "w", encoding="utf-8"), indent=1, sort_keys=True)
     print(len(ref), "characters ->", out)
 
