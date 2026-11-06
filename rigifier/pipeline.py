@@ -198,10 +198,16 @@ def rig_character(context, objects, fingers=True, max_influences=4):
         arm = bpy.data.armatures.new(f"{base}_rig")
         rig = bpy.data.objects.new(f"{base}_rig", arm)
         context.scene.collection.objects.link(rig)
+        # Beside the character in its own collection, when that collection is in this view layer:
+        # one excluded from it, or belonging only to another scene (old files), would hide the rig
+        # from the view layer and the build would fail.
         for c in objects[0].users_collection:
             if c != context.scene.collection:
                 c.objects.link(rig)
-                context.scene.collection.objects.unlink(rig)
+                if context.view_layer.objects.get(rig.name) is not None:
+                    context.scene.collection.objects.unlink(rig)
+                else:
+                    c.objects.unlink(rig)
                 break
     rig[MARK] = 1
     rig["rf_height"] = float(info["height"])
