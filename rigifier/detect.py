@@ -551,7 +551,24 @@ def lying_turn(V, T):
         return None
     lo, hi = V.min(0), V.max(0)
     ext = hi - lo
-    if not (ext[2] < 0.5 * max(ext[0], ext[1]) and ext[2] < 1.3 * min(ext[0], ext[1])):
+    # Its shape from the middle 80% of its surface along each axis: a bat or sword held out in
+    # front, pointing up or down into the floor once the body lies down, is a small share of it.
+    # Lying test copies rise at most 0.55 of their length (a backpack and a bat), standing ones
+    # 0.9 or more.
+    A = V[T]
+    area = 0.5 * np.linalg.norm(np.cross(A[:, 1] - A[:, 0], A[:, 2] - A[:, 0]), axis=1)
+    if area.sum() <= 0:
+        return None
+    C = A.mean(1)
+    bulk = np.empty(3)
+    for ax in range(3):
+        o = np.argsort(C[:, ax])
+        cw = np.cumsum(area[o]) / area.sum()
+        pick = C[o, ax][np.minimum(np.searchsorted(cw, [0.1, 0.9]), len(o) - 1)]
+        bulk[ax] = pick[1] - pick[0]
+    if DEBUG.get("on"):
+        DEBUG["lying_shape"] = [bulk[2] / max(bulk[0], bulk[1], 1e-12), bulk[2] / max(min(bulk[0], bulk[1]), 1e-12)]
+    if not (bulk[2] < 0.6 * max(bulk[0], bulk[1]) and bulk[2] < 1.3 * min(bulk[0], bulk[1])):
         return None
     vs = max(ext[0], ext[1]) / 200.0
     P = sample_surface(V, T, 0.5 * vs)
