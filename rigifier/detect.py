@@ -680,8 +680,10 @@ def sideways(V, T):
     they do not (feet stick out in front; the seat, chest and face differ). Each outline is cut to
     0.15 of the height either side of its middle, so an arm held out or raised, or a shield or a
     staff held at one side, falls mostly outside it; the legs (below 0.3 of the height) and the
-    whole height vote together. Every test body, turned four ways, raising an arm or holding a
-    shield or staff, wins its side by 0.08 or more; the line leans to leaving one as it stands."""
+    whole height vote together. Test bodies turned four ways, raising an arm or holding a shield
+    or staff, win their side by 0.08 or more, but a blocky game mini: 0.04 to 0.06 with a shield or
+    staff, and a tie raising an arm (the raised hand makes it so much taller that the legs' band
+    reaches its other arm). The line leans to leaving one as it stands."""
     if len(V) < 8 or len(T) < 4:
         return False
     P, floor, H = _standing_points(V, T)
