@@ -668,6 +668,11 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     rig["rf_max_weights"] = int(max_influences)
     height = float(rig.get("rf_height", 1.8))
     names = [b.name for b in rig.data.bones if b.use_deform and b.get(ROLE) != "root"]
+    skinless = set()
+    if rig.get("rf_no_arms"):  # a body with no arms: its stub arm bones (and clavicles) carry no skin
+        skinless = {n for n in names if str(rig.data.bones[n].get(ROLE, n)).partition(".")[0].split("_0")[0]
+                    in ARM_BONES + ("clavicle",)}
+        names = [n for n in names if n not in skinless]
     # Weights live in the mesh, so pieces sharing one (a mirrored copy made with Alt+D) would end
     # up with the weights of whichever was written last: give each its own. Only pieces rigged
     # together; a copy elsewhere in the file keeps sharing with the first of them.
@@ -948,6 +953,9 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         if only_near:
             cols = [j for j, nm in enumerate(names) if nm in only_near]
             keep = Wo[:, cols].sum(1) <= 0 if cols else None
+        for vg in list(ob.vertex_groups):  # weights an earlier rig gave bones that now carry none
+            if vg.name in skinless and not vg.lock_weight:
+                ob.vertex_groups.remove(vg)
         _write(ob, Wo, names, keep, max_influences)
         _hook(ob, rig)
     return rep.done()

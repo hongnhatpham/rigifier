@@ -82,6 +82,20 @@ def _smooth(a, k=3):
     return np.array([np.median(p[i:i + k]) for i in range(len(a))])
 
 
+def _head_drop(ws, min_rows):
+    """Index of the head's lowest row, read down from the top of a width profile: the row above
+    the first one more than twice as wide as anything above it (a helmet on broad shoulders, a big
+    block head on a body whose arms stick out under it), with the head at least min_rows tall.
+    For bodies with no narrower neck between head and shoulders. None if nothing steps out."""
+    n = len(ws)
+    widest = 0.0
+    for i in range(n - 1, 0, -1):
+        widest = max(widest, ws[i])
+        if ws[i - 1] > 2.0 * widest and n - i >= min_rows:
+            return i
+    return None
+
+
 def _mirror(p, cx):
     return np.array([2.0 * cx - p[0], p[1], p[2]])
 
@@ -125,6 +139,7 @@ class Body:
         self.regions = {}  # surface points known to be an arm or the body (arms hanging close)
         self.arm_levels = {}  # side -> {slice height: index of that arm's curve}
         self.arm_tracks = {}  # side -> (centres, radii) down the arm
+        self.no_arms = set()  # sides where what hangs beside the body runs down to the floor
 
     def loops_at(self, z, points=False):
         """Where a horizontal plane at height z cuts the mesh: (centre, radius) per closed curve.
@@ -357,6 +372,16 @@ def detect(V, T, fingers=True):
         rows_at = np.flatnonzero(F[i_tip, k_min:]) + k_min
         tips[side] = (b.x(i_tip) + sign * 0.5 * vs, b.z(int(np.median(rows_at))))
         tip_top = max(tip_top, int(rows_at.max()))
+    arm_reach = min(abs(tips["L"][0] - cx), abs(tips["R"][0] - cx))
+    # Arms held out (T or A pose) or hanging: hanging arms reach out less than 0.2 of the height.
+    # Walked in from the outermost point, an arm held out is a run 0.21 of the height thick at most
+    # (a coarse game character's); on both sides thicker than 0.4 it is something long hanging
+    # beside the body, seen side on: legs beside a body with no arms (a walker mech, 0.6), traced
+    # below as hanging arms. (A blocky soldier's broad hanging arms read 0.29 and 0.48: traced as
+    # hanging, its joints came right but its loose gloves took the thighs' weights, so it stays
+    # with arms held out for now.)
+    walks = {s: _walk(b, sign, c, tips[s]) for s, sign in (("L", 1), ("R", -1))}
+    hanging = arm_reach < 0.2 * H or min(t for _, t in walks.values()) * vs > 0.4 * H
 
     # Neck: the narrowest row that is narrow against both the head above and the shoulders below.
     n = len(ws)
@@ -367,17 +392,29 @@ def detect(V, T, fingers=True):
     # pass for it.
     if tip_top - crotch_k < 0.85 * n:
         lo_i = max(lo_i, tip_top - crotch_k + 1)
-    best, neck_i = 9.0, None
-    for i in range(lo_i, n - 2):
-        ref = min(above[i], below[i])
-        if ref <= 0:
-            continue
-        r = ws[i] / ref
-        if r < best:
-            best, neck_i = r, i
+
+    def narrowest(lo):
+        best, at = 9.0, None
+        for i in range(lo, n - 2):
+            ref = min(above[i], below[i])
+            if ref > 0 and ws[i] / ref < best:
+                best, at = ws[i] / ref, i
+        return best, at
+
+    best, neck_i = narrowest(lo_i)
     if neck_i is None or best > 0.92:
         b.warnings.append("No clear neck: neck estimated")
-        neck_i = int(0.73 * n)
+        # Arms hanging (or none: a walker mech) and no neck narrower than the head: a head (a
+        # helmet) on shoulders as wide as the body, or no head at all, the shoulders at the top.
+        head_rows = int(0.03 * H / vs)
+        neck_i = (_head_drop(ws, head_rows) or n - 1 - head_rows) if hanging else int(0.73 * n)
+    if not hanging:
+        # The neck is above where the arms' upper outline steps up onto the head: a mech's cockpit
+        # can narrow under its arms, and the shoulders would follow the neck down.
+        lines = [_shoulder_line(b, w, t) for w, t in walks.values() if len(w) >= 8]
+        lines = [k for k in lines if k is not None]
+        if lines and ks[neck_i] < max(lines):
+            neck_i = min(int(max(lines) - crotch_k), n - 3)
     neck_k = int(ks[neck_i])
     neck_z = b.z(neck_k)
     sh_i = neck_i
@@ -404,7 +441,6 @@ def detect(V, T, fingers=True):
                 break
             prev = edge
         armpits[side] = k_ap
-    arm_reach = min(abs(tips["L"][0] - cx), abs(tips["R"][0] - cx))
 
     def torso_y(z, frac=0.62, half=None):
         """A point between the front and back of the torso at height z (0 = front, 1 = back)."""
@@ -416,9 +452,15 @@ def detect(V, T, fingers=True):
         return sp[0] + frac * (sp[1] - sp[0])
 
     side_joints = {}
-    hanging = arm_reach < 0.2 * H
+    arms = {s: _arm_hanging(b, s, sign, cx, c, neck_base_z, fingers, b.z(crotch_k)) if hanging else None
+            for s, sign in (("L", 1), ("R", -1))}
+    no_arms = b.no_arms == {"L", "R"}
+    if no_arms:
+        # No arms (a walker mech): short level stubs at the top of the body's sides keep the
+        # skeleton whole for engines and animators; skinning gives them no skin.
+        b.warnings.append("No arms found: arm bones added, with no skin")
     for side, sign in (("L", 1), ("R", -1)):
-        arm = _arm_hanging(b, side, sign, cx, c, neck_base_z, fingers, b.z(crotch_k)) if hanging else None
+        arm = _stub_arm(b, sign, cx, c, neck_base_z, torso_y) if no_arms else arms[side]
         if arm is None:
             arm = _arm(b, side, sign, cx, c, tips[side], armpits[side], neck_base_z, fingers)
         side_joints[side] = arm
@@ -515,6 +557,7 @@ def detect(V, T, fingers=True):
         "facing": facing,
         "fingers": sorted({k.split("_")[0] for k in J if k.split("_")[0] in FINGERS}),
         "eyes": "eye.L" in J,
+        "arms": not no_arms,
         "regions": {k: (np.concatenate(v) if isinstance(v, list) else v) for k, v in b.regions.items()
                     if len(v)},
         "centre_x": cx,
@@ -921,17 +964,14 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
 # --- arms --------------------------------------------------------------------------------------
 
 
-def _armpit(b, sign, c, tip2):
+def _walk(b, sign, c, tip2):
     """Walk in from the hand along the arm, a silhouette column at a time, following the arm's own
-    run; the armpit is the corner where the skin under the arm drops away down the torso's flank.
-
-    Returns (column, row of the arm's underside there), or None. Unlike scanning rows down from the
-    shoulder, this holds when the arm's underside is not flat (a sleeve hanging lower by the body, a
-    fist lower than the forearm)."""
-    F, vs = b.F, b.vs
+    run: [(column, bottom row, top row)] from the hand inward, and the arm's thickness in rows (the
+    median run over 15% to 50% of the way in)."""
+    F = b.F
     i_tip = b.col(tip2[0])
     prev = (b.row(tip2[1]),) * 2
-    walk = []  # (column, bottom row, top row), from the hand inward
+    walk = []
     for i in range(i_tip, c, -sign):
         runs = _runs(F[i])
         if not runs:
@@ -944,8 +984,31 @@ def _armpit(b, sign, c, tip2):
         prev = r
     n = len(walk)
     if n < 8:
+        return walk, 0.0
+    return walk, float(np.median([t - bt + 1 for _, bt, t in walk[int(0.15 * n):max(int(0.5 * n), int(0.15 * n) + 1)]]))
+
+
+def _shoulder_line(b, walk, thick):
+    """The row where the arm's upper outline, walked in from the hand, jumps up onto the head (a
+    neck or a mech's cockpit), or None when it rises smoothly into the neck."""
+    for k in range(1, len(walk)):
+        if walk[k][2] - walk[k - 1][2] > max(2.0 * thick, 0.06 * b.H / b.vs):
+            return walk[k - 1][2]
+    return None
+
+
+def _armpit(b, sign, c, tip2):
+    """The armpit: walking in from the hand along the arm (`_walk`), the corner where the skin under
+    the arm drops away down the torso's flank.
+
+    Returns (column, row of the arm's underside there), or None. Unlike scanning rows down from the
+    shoulder, this holds when the arm's underside is not flat (a sleeve hanging lower by the body, a
+    fist lower than the forearm)."""
+    vs = b.vs
+    walk, thick = _walk(b, sign, c, tip2)
+    n = len(walk)
+    if n < 8:
         return None
-    thick = float(np.median([t - bt + 1 for _, bt, t in walk[int(0.15 * n):max(int(0.5 * n), int(0.15 * n) + 1)]]))
     drop = max(1.5 * thick, 0.04 * b.H / vs)
     look = int(drop) + 2  # a flank at 45 degrees still drops this far within this many columns
     B = np.array([bt for _, bt, _ in walk])
@@ -1125,6 +1188,21 @@ def _fit_line(P):
     return c, d, float((off ** 2).sum(1).mean())
 
 
+def _stub_arm(b, sign, cx, c, neck_base_z, torso_y):
+    """Arm bones for a body with no arms: level, held out from the top of the body's side, about a
+    third of the height long in all (no skin follows them)."""
+    H = b.H
+    z = neck_base_z - 0.04 * H
+    r = b.run_at(b.row(z), c)
+    edge = b.x(r[1] if sign > 0 else r[0]) + sign * 0.5 * b.vs if r else cx + sign * 0.1 * H
+    S = np.array([edge - sign * 0.02 * H, torso_y(z, 0.5), z])
+    out = np.array([float(sign), 0.0, 0.0])
+    E = S + 0.15 * H * out
+    W = E + 0.13 * H * out
+    return {"shoulder": S, "elbow": _bend(S, E, W, np.array([0.0, 1.0, 0.0]), 0.015), "wrist": W,
+            "hand_end": W + 0.07 * H * out, "_palm_n": _palm_normal(out, None, sign)}
+
+
 def _arm_hanging(b, side, sign, cx, c, neck_base_z, want_fingers, crotch_z):
     """An arm hanging at the side or bent: follow it down through horizontal slices of the mesh.
 
@@ -1166,6 +1244,11 @@ def _arm_hanging(b, side, sign, cx, c, neck_base_z, want_fingers, crotch_z):
                     track.append((z, arm[0], arm[1]))
         z -= step
     if armpit is None or len(track) < 8:
+        return None
+    if track[-1][0] < crotch_z - 0.1 * H:
+        # Followed down past the crotch nearly to the floor: a leg beside a body with no arms (a
+        # walker mech), not an arm. Hands hang at most a little under the crotch.
+        b.no_arms.add(side)
         return None
     if arm_pts:
         b.regions[f"arm.{side}"] = np.concatenate(arm_pts)
