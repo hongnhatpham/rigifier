@@ -522,6 +522,17 @@ def detect(V, T, fingers=True):
 # --- lying down --------------------------------------------------------------------------------
 
 
+HEM = 0.8  # an end at least this wide at its very end, against its widest nearby, is a hem
+
+
+def _hem(w):
+    """How wide an outline is at its very end (the first 5% of its length), against the widest it
+    gets within its first fifth (`w`: widths along the body from that end). A fifth: further on,
+    a short body's arms (a chibi, a game mini) outspan any hem. Gowns 0.98, heads 0.66 at most."""
+    n = len(w)
+    return float(np.median(w[:max(int(0.05 * n), 1)])) / max(float(w[:max(int(0.2 * n), 2)].max()), 1.0)
+
+
 def lying_turn(V, T):
     """The rotation (3x3) that stands up a character lying on its back or front, head up, or None
     when it stands. Files from Y-up programs often arrive this way.
@@ -531,7 +542,7 @@ def lying_turn(V, T):
     not say which way is up). Seen from above, the body mirrors across its spine: of the two
     floor axes, the one it mirrors across runs left to right, and the other runs from the feet to
     the head. The feet end is where the middle stays empty between the legs; with the legs
-    together, the end with more of the body (shoulders, arms and head against shins and feet)."""
+    together, where a long skirt's hem ends it, or else the end with less of the body."""
     V, T = np.asarray(V, np.float64), np.asarray(T, np.int64)
     if len(V) < 8 or len(T) < 4:
         return None
@@ -579,21 +590,19 @@ def lying_turn(V, T):
     if abs(gap_lo - gap_hi) > 0.05 * n:
         head_hi = gap_lo > gap_hi  # the empty middle between the legs (feet may touch) is at the feet
     else:
-        # Legs together or in a gown: the head is narrow and the shoulders (with the arms) much
-        # wider just past it; at the feet end, shins, knees or a hem are no wider than the feet.
+        # Legs together, in a gown, or a chibi. A long skirt's hem is the widest part of its end:
+        # the outline only narrows from it toward the waist, where a head is narrower at its very
+        # top than a little further down. With no hem at one end alone, the head end has more
+        # body: head, shoulders and arms against shins and feet; a chibi's head alone outweighs
+        # its short legs (the flare from a narrow head to the shoulders took a chibi's legs for
+        # its shoulders, and the bulk alone a gown's hem for the head).
         w = G[:, a:b + 1].sum(0).astype(float)
-        e, s = max(int(0.12 * n), 1), max(int(0.35 * n), 2)
-
-        def flare(w):
-            near = w[:e][w[:e] > 0]
-            return w[e:s].max() / max(float(np.median(near)) if len(near) else 1.0, 1.0)
-
-        lo_f, hi_f = flare(w), flare(w[::-1])
-        if max(lo_f, hi_f) > 1.5 and max(lo_f, hi_f) > 1.3 * min(lo_f, hi_f):
-            head_hi = hi_f > lo_f
+        third = max(n // 3, 1)
+        hem_lo, hem_hi = _hem(w), _hem(w[::-1])
+        if (hem_lo >= HEM) != (hem_hi >= HEM):
+            head_hi = hem_lo >= HEM
         else:
-            third = max(n // 3, 1)
-            head_hi = G[:, b - third + 1:b + 1].sum() > G[:, a:a + third].sum()
+            head_hi = w[n - third:].sum() > w[:third].sum()
     if DEBUG.get("on"):
         DEBUG["lying"] = {"iou": (ix, iy), "mid": mid, "gaps": (gap_lo, gap_hi), "n": n, "head_hi": head_hi,
                           "thirds": (int(G[:, a:a + n // 3].sum()), int(G[:, b - n // 3 + 1:b + 1].sum())),
