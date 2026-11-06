@@ -488,11 +488,15 @@ def detect(V, T, fingers=True):
     if eyes:
         J.update(eyes)
 
-    # Facing: toes should stick out further in front of the ankle than the heel does behind it. A
-    # foot that is no longer one way than the other (a blade, a peg) says nothing: keep it as it is.
-    fwd = (J["ankle.L"][1] - J["toe.L"][1]) + (J["ankle.R"][1] - J["toe.R"][1])
-    back = (J["heel.L"][1] - J["ankle.L"][1]) + (J["heel.R"][1] - J["ankle.R"][1])
-    facing_back = bool(fwd < back * 0.8 and back - fwd > 0.02 * H)
+    # Facing: toes should stick out further in front of the shin than the heel does behind it (from
+    # the shin, not the ankle: a shoe is about as long in front of its ankle slice's middle as
+    # behind). A foot that is no longer one way than the other (a blade, a peg), or shorter than
+    # the shin is deep (a trouser leg tapering to the floor), says nothing: keep it as it is.
+    shin = {s: side_joints[s]["_shin_y"] for s in ("L", "R")}
+    fwd = (shin["L"] - J["toe.L"][1]) + (shin["R"] - J["toe.R"][1])
+    back = (J["heel.L"][1] - shin["L"]) + (J["heel.R"][1] - shin["R"])
+    feet = any(side_joints[s]["_foot_long"] for s in ("L", "R"))
+    facing_back = bool(feet and fwd < back * 0.8 and back - fwd > 0.02 * H)
     if facing_back:
         b.warnings.append("Faces +Y, away from the front view")
 
@@ -580,6 +584,47 @@ def lying_turn(V, T):
     left = np.zeros(3)
     left[lr] = 1.0
     return np.array([left, np.cross(h, left), h])
+
+
+def _mirror_iou(G):
+    """How well a silhouette (rows across, columns up) matches its own mirror image, its middle
+    free to shift (props held out to one side)."""
+    n = len(G)
+    best = 0.0
+    for s in range(-n // 4, n // 4 + 1):
+        M = np.zeros_like(G)
+        src = G[::-1]
+        if s >= 0:
+            M[s:] = src[:n - s]
+        else:
+            M[:n + s] = src[-s:]
+        best = max(best, float((G & M).sum() / max((G | M).sum(), 1)))
+    return best
+
+
+def sideways(V, T):
+    """True when a standing character faces +-X, its left and right along Y. A body mirrors across
+    its spine: seen from the front its silhouette matches its mirror image, seen from the side it
+    does not (feet, face, chest and back differ). Every standing test body's front view mirrors
+    better by 0.11 or more; the margin keeps a boxy robot, near alike both ways, as it stands."""
+    V, T = np.asarray(V, np.float64), np.asarray(T, np.int64)
+    if len(V) < 8 or len(T) < 4:
+        return False
+    lo, hi = V.min(0), V.max(0)
+    vs = (hi[2] - lo[2]) / 150.0
+    if vs <= 0:
+        return False
+    P = sample_surface(V, T, 0.5 * vs)
+    k = np.floor((P[:, 2] - lo[2]) / vs).astype(int)
+    iou = []
+    for a in (0, 1):
+        i = np.floor((P[:, a] - lo[a]) / vs).astype(int)
+        F = np.zeros((i.max() + 1, k.max() + 1), bool)
+        F[i, k] = True
+        iou.append(_mirror_iou(_close(F)))
+    if DEBUG.get("on"):
+        DEBUG["sideways"] = iou
+    return iou[1] > iou[0] + 0.05
 
 
 # --- eyes --------------------------------------------------------------------------------------
@@ -735,11 +780,12 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
 
     # Foot: depth (front to back) of each slice near the floor shrinks to shin depth above the ankle.
     shin_lo, shin_hi = b.zmin + 0.25 * leg_len, b.zmin + 0.4 * leg_len
-    depths = []
+    depths, mids = [], []
     for z in np.arange(shin_lo, shin_hi, vs):
         q = leg_points(z - 0.5 * vs, z + 0.5 * vs)
         if len(q) > 3:
             depths.append(q[:, 1].max() - q[:, 1].min())
+            mids.append(0.5 * (q[:, 1].max() + q[:, 1].min()))
     shin_d = float(np.median(depths)) if depths else 0.06 * H
     ankle_z = None
     for z in np.arange(b.zmin + 0.015 * H, b.zmin + 0.3 * leg_len, 0.5 * vs):
@@ -768,7 +814,10 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
     if knee is None:
         knee = 0.5 * (hip + ankle)
     knee = _bend(hip, knee, ankle, np.array([0.0, -1.0, 0.0]), 0.015)
-    return {"hip": hip, "knee": knee, "ankle": ankle, "ball": ball, "toe": toe, "heel": heel}
+    # The shin's centre, front to back, for the facing test: a shoe is long at ankle height.
+    shin_y = float(np.median(mids)) if mids else float(ankle[1])
+    return {"hip": hip, "knee": knee, "ankle": ankle, "ball": ball, "toe": toe, "heel": heel, "_shin_y": shin_y,
+            "_foot_long": bool(h[1] - t[1] > 0.8 * shin_d)}
 
 
 # --- arms --------------------------------------------------------------------------------------

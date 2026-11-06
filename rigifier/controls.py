@@ -282,7 +282,9 @@ def build(context, rig, verts=None):
         flat(f"mch_toe_tip.{s}", toe.tail.copy(), step, f"mch_heel.{s}")
         flat(f"mch_ball.{s}", toe.head.copy(), step, f"mch_toe_tip.{s}")
         new(f"mch_foot_ik.{s}", foot, f"mch_ball.{s}")
-        new(f"mch_toe_roll.{s}", toe, f"foot.{s}")
+        # The toe turns back as the ball turns forward, about the ball pivot's own axis: about the
+        # toe's axis instead, a splayed or tilted toe slid its tip in the roll.
+        flat(f"mch_toe_roll.{s}", toe.head.copy(), step).parent = foot
         new(f"c_toe.{s}", toe, f"mch_toe_roll.{s}")
 
         # Poles: behind the elbow, in front of the knee, at the bend's own distance.
