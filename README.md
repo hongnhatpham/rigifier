@@ -26,7 +26,7 @@ Your own work survives a rebuild: re-rigging keeps the same rig, its animation, 
 - **Picker.** In Pose Mode a picker floats in the corner of the 3D view: your character's own silhouette with a dot for every control (circles are FK, squares IK, diamonds poles; left blue, right red, middle yellow). Click to select, Shift-click to add; hover to see a control's name. Controls a limb is not using right now (FK while it is in IK) are dimmed. Hand L and Hand R show the fingers big enough to click. Limb, Key, Reset and Mirror act on the selection: select the whole limb, key it, put it back to rest, or copy its pose to the other side. Fold the picker to a small pill when it is in the way, or switch it off under Rigifier > Picker, where the same map is laid out as buttons.
 - **Works without the add-on.** The rig uses only constraints and simple drivers, so a `.blend` keeps working in a Blender without Rigifier, even with Python auto-run off.
 
-The character should stand upright, in a T or A pose or with arms hanging at the sides. If it faces away from Blender's front view, Rigifier turns it around for you, since engines expect it facing front.
+The character can be in a T or A pose or have its arms hanging at the sides. If it faces away from Blender's front view, faces sideways, or lies on its back or front, Rigifier turns it to stand facing front for you, since engines expect that, and says so. When it cannot tell front from back (no feet to read, such as trousers down to the floor), it says so too: check the character faces front.
 
 ## What it does for you
 
