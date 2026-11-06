@@ -626,8 +626,10 @@ def _layers(V, T, piece, tri_piece, held, segs, bvh, height):
         fn /= np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-12)
         if np.median(np.einsum("ij,ij->i", N[test[ok]], fn)) < PARALLEL:
             continue
-        if len(test) < len(idx):
-            face, spot = _under(V, idx, pc, tri_piece, covers, segs, bvh, height)
+        # The skin under it toward the bones it wraps: toward the nearest bone of all, an armour
+        # shell's side by the armpit looked at the upper arm and took the arm's skin, and tore
+        # raising the arm.
+        face, spot = _under(V, idx, pc, tri_piece, covers, [segs[j] for j in sorted(held[pc])], bvh, height)
         out[pc] = (idx, face, spot)
     return out
 
@@ -900,7 +902,10 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     # the belly and thighs in squat and twist (renders), though no check fails on it.
     coarse = float(np.linalg.norm(Vb[Tb_local[:, 0]] - Vb[Tb_local[:, 1]], axis=1).mean()) > 1.5 * EDGE * height
     if coarse:
-        _limb_roots(W, Vw, rig, names)
+        # Not a layer around the trunk alone (an armour shell holding the spine, no arm bone): by
+        # the armpit it lies nearer the upper arm, and taken for arm skin its edge followed the arm.
+        armless = [pc for pc in layers if not any(names[j].partition(".")[0].split("_0")[0] in ARM_BONES for j in held[pc])]
+        _limb_roots(W, Vw, rig, names, np.isin(piece, armless))
         _hip_tops(W, Vw, rig, names)
     _crotch(W, Vw, Tw, names, height, piece)
     cores = _limb_cores(W, Vw, Tw, rig, names, stiff)
@@ -1343,7 +1348,7 @@ def _fill(W, T, holes, passes=4):
 LIMB_FADE = 0.35  # share of an upper arm past which its skin no longer follows the torso
 
 
-def _limb_roots(W, P, rig, names):
+def _limb_roots(W, P, rig, names, skip=None):
     """Skin that mostly follows an upper arm lets go of the torso's bones (clavicle, spine) by
     LIMB_FADE of the way down the arm. Bone heat and smoothing carry the shoulder's blend down a
     coarse arm's few rings, and raised, that skin lags its bone. (The same for thighs cost the hips
@@ -1366,7 +1371,7 @@ def _limb_roots(W, P, rig, names):
             h, t = np.array(mw @ b.head_local), np.array(mw @ b.tail_local)
             d = t - h
             u = ((P - h) @ d) / max(d @ d, 1e-12)
-            m = (W.argmax(1) == j) & (u > 0)
+            m = (W.argmax(1) == j) & (u > 0) & (True if skip is None else ~skip)
             if m.any():
                 rows = np.flatnonzero(m)
                 m[rows[~arm[nearest_bone(P[rows], segs)]]] = False
@@ -1929,15 +1934,25 @@ def _write(ob, W, names, keep_rows=None, max_influences=4):
         if vg.name in names:
             ob.vertex_groups.remove(vg)
     q = np.round(W * 1000).astype(np.int32)
+    made = set()
     for j, n in enumerate(names):
         idx = np.flatnonzero(q[:, j])
         if len(idx) == 0 and n not in locked:
             continue
         vg = ob.vertex_groups.new(name=n)
         vg.lock_weight = n in locked
+        made.add(n)
         vals = q[idx, j]
         for u in np.unique(vals):
             vg.add(idx[vals == u].tolist(), float(u) / 1000.0, "REPLACE")
+    if any(m.type == "MIRROR" and m.use_mirror_vertex_groups for m in ob.modifiers):
+        # A Mirror modifier hands its copy the other side's group only when that group exists: a
+        # knight's armour, modelled as its left half, had no upperarm.R, so its right half followed
+        # the left arm and tore 15x raising it. Give every side's twin a group, empty if need be.
+        for n in sorted(made):
+            twin = n[:-2] + {".L": ".R", ".R": ".L"}[n[-2:]] if n[-2:] in (".L", ".R") else n
+            if twin in names and twin not in made:
+                ob.vertex_groups.new(name=twin)
 
 
 def _hook(ob, rig):
