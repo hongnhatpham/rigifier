@@ -133,6 +133,7 @@ class Body:
         self.warnings: list[str] = []
         self._sliceable = None
         self._piece = None
+        self._boxes = None
         self.legs_join = False  # the legs' surfaces really meet where the slices found the crotch
         self.leg_seeds = {"L": [], "R": []}  # surface points of each leg's own curve, up the legs
         self.thighs = None  # each thigh's slice just under the crotch, when found by slicing
@@ -163,6 +164,17 @@ class Body:
             _, tri, _, Vh = self._sliceable
             self._piece = _components(len(Vh), tri)
         return int(self._piece[vid])
+
+    def piece_boxes(self):
+        """(lowest, highest) corners of each connected piece's box, one row a piece."""
+        if self._boxes is None:
+            self.piece(0)
+            Vh = self._sliceable[3]
+            o = np.argsort(self._piece, kind="stable")
+            lab = self._piece[o]
+            starts = np.flatnonzero(np.r_[True, lab[1:] != lab[:-1]])
+            self._boxes = (np.minimum.reduceat(Vh[o], starts), np.maximum.reduceat(Vh[o], starts))
+        return self._boxes
 
     def girth_at(self, p, d, reach):
         """Radius of the cross-section through p square to direction d (the curve nearest p)."""
@@ -1035,14 +1047,7 @@ def _arm_piece_end(b, sign, cx, S, t_up):
     least 0.1 of the height from its middle (a sleeve sewn to the collar reaches further in), no
     taller than the arm and longer along it than across (not a blockout's shoulder ball, around
     the joint, nor a block hanging down)."""
-    b.piece(0)
-    A, tri, _, _ = b._sliceable
-    lab = b._piece[tri[:, 0]]
-    ids, inv = np.unique(lab, return_inverse=True)
-    lo = np.full((len(ids), 3), np.inf)
-    hi = np.full((len(ids), 3), -np.inf)
-    np.minimum.at(lo, inv, A.min(1))
-    np.maximum.at(hi, inv, A.max(1))
+    lo, hi = b.piece_boxes()
     pad = 0.005 * b.H
     holds = ((lo[:, 0] - pad < S[0]) & (S[0] < hi[:, 0] + pad) & (lo[:, 2] - pad < S[1]) & (S[1] < hi[:, 2] + pad))
     inner = lo[:, 0] if sign > 0 else -hi[:, 0]  # how far in each piece reaches, toward the middle
