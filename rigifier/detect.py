@@ -500,6 +500,8 @@ def detect(V, T, fingers=True):
     # as long behind the shin as in front (a bare or stubby game foot, toes 0.02 ahead and heel 0.03
     # behind) is no evidence: two such feet flipped a front-facing character by a hair.
     facing_back = bool(feet and fwd < back * 0.8 and back - fwd > 0.06 * H)
+    # As clear the other way: the feet say it faces front. Neither: front and back look alike.
+    facing = "back" if facing_back else "front" if feet and back < fwd * 0.8 and fwd - back > 0.06 * H else None
     if DEBUG.get("on"):
         DEBUG["facing"] = {"toes": round(float(fwd / H), 3), "heels": round(float(back / H), 3), "feet": bool(feet)}
     if facing_back:
@@ -510,6 +512,7 @@ def detect(V, T, fingers=True):
         "warnings": b.warnings,
         "legs_apart": bool(legs_apart),
         "facing_back": bool(facing_back),
+        "facing": facing,
         "fingers": sorted({k.split("_")[0] for k in J if k.split("_")[0] in FINGERS}),
         "eyes": "eye.L" in J,
         "regions": {k: (np.concatenate(v) if isinstance(v, list) else v) for k, v in b.regions.items()
@@ -671,7 +674,35 @@ def sideways(V, T):
     vote = 0.5 * ((legs[1] - legs[0]) + (whole[1] - whole[0]))
     if DEBUG.get("on"):
         DEBUG["sideways"] = [legs, whole, vote]
+        facing_x(V, T)
     return vote > 0.03
+
+
+def facing_x(V, T):
+    """Which way a character standing sideways faces: +1 toward +X, -1 toward -X, 0 when its side
+    outline cannot tell. Seen from the side, its feet stick out further in front of its shins than
+    behind them. No feet to speak of (stilts, a hem to the floor: the outline at the floor hardly
+    longer than the shins are deep), or a foot about as long either way, says nothing. Only the
+    legs count: what stands at one side (a staff) is cut off as in `sideways`."""
+    if len(V) < 8 or len(T) < 4:
+        return 0
+    P, floor, H = _standing_points(V, T)
+    z = P[:, 2] - floor
+    low = z < 0.3 * H
+    P, z = P[low], z[low]
+    near = np.abs(P[:, 1] - np.median(P[:, 1])) < 0.15 * H
+    P, z = P[near], z[near]
+    foot, shin = P[z < 0.03 * H, 0], P[(z > 0.12 * H) & (z < 0.2 * H), 0]
+    if len(foot) < 10 or len(shin) < 10:
+        return 0
+    s0, s1 = np.percentile(shin, 2), np.percentile(shin, 98)
+    mid = 0.5 * (s0 + s1)
+    ahead, behind = np.percentile(foot, 99) - mid, mid - np.percentile(foot, 1)
+    if DEBUG.get("on"):
+        DEBUG["toes_x"] = [ahead / H, behind / H, (s1 - s0) / H]
+    if ahead + behind < s1 - s0 + 0.04 * H or abs(ahead - behind) < 0.02 * H:
+        return 0
+    return 1 if ahead > behind else -1
 
 
 # --- eyes --------------------------------------------------------------------------------------

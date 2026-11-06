@@ -133,12 +133,15 @@ def orient(context, objects, reuse=None, fingers=True):
         context.view_layer.update()
         got = None
     quarter = up is None and detect.sideways(got[1], got[2])
+    toes = 0
     if quarter:
-        # Standing but facing +-X: a quarter turn about its own centre puts its left and right along
-        # X; the facing test below then settles its front from its back.
+        # Standing but facing +-X: a quarter turn about its own centre faces it front the way its
+        # toes point; the facing test below still turns it around if its feet say it faces away.
         Vr = got[1]
+        toes = detect.facing_x(Vr, got[2])
         c = (Vr.min(0) + Vr.max(0)) / 2
-        turn = (Matrix.Translation((c[0], c[1], 0)) @ Matrix.Rotation(math.pi / 2, 4, "Z")
+        angle = -math.pi / 2 if toes > 0 else math.pi / 2  # +X to -Y, or -X (or unknown) to -Y
+        turn = (Matrix.Translation((c[0], c[1], 0)) @ Matrix.Rotation(angle, 4, "Z")
                 @ Matrix.Translation((-c[0], -c[1], 0)))
         if reuse is not None:  # found in the rig's own space
             turn = reuse.matrix_world @ turn @ reuse.matrix_world.inverted()
@@ -148,6 +151,7 @@ def orient(context, objects, reuse=None, fingers=True):
         context.view_layer.update()
         got = None
     Vw, V, T, joints, info = find(got)
+    feet_say = info["facing"]
     turned = False
     if info["facing_back"]:
         # Engines expect the character to face -Y; turn it around its own centre and look again.
@@ -165,6 +169,9 @@ def orient(context, objects, reuse=None, fingers=True):
         notes.append("! Stood up: it was lying down")
     if turned or quarter:
         notes.append("! Turned to face front (-Y)")
+    if (up is not None or (quarter and not toes)) and feet_say is None:
+        # Turned from how it was built, and nothing told its front from its back.
+        notes.append("! Could not tell front from back: check it faces -Y")
     if turned:
         info["warnings"] = [w for w in info["warnings"] if "+Y" not in w]
     return Vw, V, T, joints, info, notes
