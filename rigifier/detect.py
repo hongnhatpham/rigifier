@@ -496,7 +496,10 @@ def detect(V, T, fingers=True):
     fwd = (shin["L"] - J["toe.L"][1]) + (shin["R"] - J["toe.R"][1])
     back = (J["heel.L"][1] - shin["L"]) + (J["heel.R"][1] - shin["R"])
     feet = any(side_joints[s]["_foot_long"] for s in ("L", "R"))
-    facing_back = bool(feet and fwd < back * 0.8 and back - fwd > 0.02 * H)
+    # A foot facing away sticks out behind by about its length (0.1 of height a foot); a foot nearly
+    # as long behind the shin as in front (a bare or stubby game foot, toes 0.02 ahead and heel 0.03
+    # behind) is no evidence: two such feet flipped a front-facing character by a hair.
+    facing_back = bool(feet and fwd < back * 0.8 and back - fwd > 0.06 * H)
     if facing_back:
         b.warnings.append("Faces +Y, away from the front view")
 
