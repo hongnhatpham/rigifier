@@ -630,29 +630,48 @@ def _mirror_iou(G):
     return best
 
 
-def sideways(V, T):
-    """True when a standing character faces +-X, its left and right along Y. A body mirrors across
-    its spine: seen from the front its silhouette matches its mirror image, seen from the side it
-    does not (feet, face, chest and back differ). Every standing test body's front view mirrors
-    better by 0.11 or more; the margin keeps a boxy robot, near alike both ways, as it stands."""
+def _standing_points(V, T):
+    """(surface points about every 1/300 of the height, floor, height) of a standing body."""
     V, T = np.asarray(V, np.float64), np.asarray(T, np.int64)
-    if len(V) < 8 or len(T) < 4:
-        return False
     lo, hi = V.min(0), V.max(0)
-    vs = (hi[2] - lo[2]) / 150.0
-    if vs <= 0:
-        return False
-    P = sample_surface(V, T, 0.5 * vs)
-    k = np.floor((P[:, 2] - lo[2]) / vs).astype(int)
+    H = float(hi[2] - lo[2])
+    return (sample_surface(V, T, H / 300.0) if H > 0 else V), float(lo[2]), H
+
+
+def _core_mirrors(P, vs, half):
+    """[seen along Y, seen along X]: how well each outline (rows across, columns up, cells vs),
+    cut to within `half` of its middle, matches its mirror image."""
     iou = []
     for a in (0, 1):
-        i = np.floor((P[:, a] - lo[a]) / vs).astype(int)
+        Q = P[np.abs(P[:, a] - np.median(P[:, a])) < half]
+        lo = Q.min(0)
+        k = np.floor((Q[:, 2] - lo[2]) / vs).astype(int)
+        i = np.floor((Q[:, a] - lo[a]) / vs).astype(int)
         F = np.zeros((i.max() + 1, k.max() + 1), bool)
         F[i, k] = True
         iou.append(_mirror_iou(_close(F)))
+    return iou
+
+
+def sideways(V, T):
+    """True when a standing character faces +-X, its left and right along Y. A body mirrors across
+    its spine: seen from the front its legs and trunk match their mirror image, seen from the side
+    they do not (feet stick out in front; the seat, chest and face differ). Each outline is cut to
+    0.15 of the height either side of its middle, so an arm held out or raised, or a shield or a
+    staff held at one side, falls mostly outside it; the legs (below 0.3 of the height) and the
+    whole height vote together. Every test body, turned four ways, raising an arm or holding a
+    shield or staff, wins its side by 0.08 or more; the line leans to leaving one as it stands."""
+    if len(V) < 8 or len(T) < 4:
+        return False
+    P, floor, H = _standing_points(V, T)
+    if H <= 0:
+        return False
+    legs = _core_mirrors(P[P[:, 2] < floor + 0.3 * H], H / 150.0, 0.15 * H)
+    whole = _core_mirrors(P, H / 150.0, 0.15 * H)
+    vote = 0.5 * ((legs[1] - legs[0]) + (whole[1] - whole[0]))
     if DEBUG.get("on"):
-        DEBUG["sideways"] = iou
-    return iou[1] > iou[0] + 0.05
+        DEBUG["sideways"] = [legs, whole, vote]
+    return vote > 0.03
 
 
 # --- eyes --------------------------------------------------------------------------------------
