@@ -922,14 +922,15 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     trimmed = _near_bones(W, piece, rig, names, stiff, set(layers))
     if trimmed:
         rep.add(f"{trimmed} points of pieces let go of bones far along the chain from the one they follow")
-    plated = _plates(W, piece, {pc: js for pc, js in held.items() if pc not in layers}, stiff)
+    plated = _plates(W, piece, {pc: js for pc, js in held.items() if pc not in layers}, stiff,
+                     set(np.unique(piece[bending & coarse]).tolist()), Vw, np.array([h for h, _ in _bone_segments(rig, names)]))
     jointed = _joint_pieces(W, Vw, piece, rig, names, stiff, set(layers))
     if jointed.any():
         rep.add(f"{len(np.unique(piece[jointed]))} piece(s) at a joint ride the bone below it")
     plated = plated | jointed
     if plated.any():
         rides = [names[int(W[plated & (piece == pc)][0].argmax())] for pc in np.unique(piece[plated])]
-        rep.add(f"{len(rides)} plate(s) ride the one bone inside each: "
+        rep.add(f"{len(rides)} plate(s) ride one bone each: "
                 + ", ".join(f"{n} ({rides.count(n)})" if rides.count(n) > 1 else n for n in sorted(set(rides))))
     bound = _bind_contacts(W, Vw, Tw, piece, holders, height, plated)
     if bound:
@@ -1113,16 +1114,23 @@ def _body_heat(context, rig, V, T, names, height, rep, full, systems):
         Vp += first[:, j:j + 1] * (hom @ S[j, :3, :].T)
     heads = {n: S[j, :3, :] @ np.r_[sk.head[c], 1.0] for j, (n, c) in enumerate(zip(names, cols))}
     tails = {n: S[j, :3, :] @ np.r_[sk.tail[c], 1.0] for j, (n, c) in enumerate(zip(names, cols))}
+    # Posed on blended first weights, a few triangles where limbs press together can be squashed
+    # flat, and one degenerate triangle stops bone heat for every bone (a stout body's thighs set
+    # apart flattened 8 of 20000 and nothing got weights): solve without them.
+    area = lambda P: np.linalg.norm(np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]]), axis=1)  # noqa: E731
+    flat = area(Vp) <= 1e-3 * area(V)
     tmp = _armature(context, heads, tails)
     try:
-        Wp = heat(context, tmp, Vp, T, names, height)
+        Wp = heat(context, tmp, Vp, T[~flat], names, height)
     finally:
         arm = tmp.data
         bpy.data.objects.remove(tmp, do_unlink=True)
         bpy.data.armatures.remove(arm)
-    if (Wp.sum(1) > 0).mean() < 0.97:
+    got = Wp.sum(1) > 0
+    if got.mean() < 0.97:
         rep.add("bone heat failed in an A pose; solved as modelled")
         return W
+    Wp[~got] = W[~got]  # points only on squashed triangles
     rep.add(f"solved in an A pose ({', '.join(sorted(sk.names[i] for i in pose))} turned)")
     return Wp
 
@@ -1467,21 +1475,32 @@ TOUCH = 0.001  # points of two pieces closer than this share of height touch
 FEW = 6  # touching pairs between two pieces that still count as meeting at a point, not lying along
 
 
-def _plates(W, piece, hard, stiff):
+def _plates(W, piece, hard, stiff, loose=(), P=None, joints=None):
     """A piece around a single bone that is not a garment on the body (a robot's armour plate, a
     blockout's forearm), `hard` {piece: bones inside it}, and follows that bone for at least PLATE
     of its weight rides it alone: blended, a mech's thigh plate sheared across the hip and its
-    shoulder shell swelled. A piece around a joint (a hip block over the thighs' tops, a knee ball)
-    keeps its blend. Returns a mask of the points made rigid."""
+    shoulder shell swelled. So does a loose piece around no bone (`loose`, points P) beside a joint
+    rather than around one (no joint, `joints` heads, inside its box): a thin plate on a mech's
+    foot (foot 0.69, shin 0.31) tore squatting, where a shoe's collar round the ankle must bend; a
+    skirt or a cape, spread over several bones, bends. Coarse meshes only: on a dense body a shoe's
+    parts made rigid tore squatting. A piece around a joint (a hip block over
+    the thighs' tops, a knee ball) keeps its blend. Returns a mask of the points made rigid."""
     out = np.zeros(len(W), bool)
-    if not hard:
+    if not hard and not loose:
         return out
     ids, inv = np.unique(piece, return_inverse=True)
     S = np.zeros((len(ids), W.shape[1]))
     np.add.at(S, inv, W)
     top = S.argmax(1)
     share = S[np.arange(len(ids)), top] / np.maximum(S.sum(1), 1e-12)
-    ride = np.array([share[k] >= PLATE and hard.get(pc) == {int(top[k])} for k, pc in enumerate(ids)])
+
+    def beside(k):  # no joint inside the loose piece's box
+        m = inv == k
+        lo, hi = P[m].min(0), P[m].max(0)
+        return not ((joints >= lo) & (joints <= hi)).all(1).any()
+
+    ride = np.array([share[k] >= PLATE and (hard.get(pc) == {int(top[k])} or (pc in loose and beside(k)))
+                     for k, pc in enumerate(ids)])
     rows = ride[inv] & ~stiff
     r = np.flatnonzero(rows)
     W[r] = 0.0
