@@ -91,16 +91,12 @@ def armatures_off(objects):
             m.show_viewport = True
 
 
-def rig_character(context, objects, fingers=True, max_influences=4):
-    """Rig and skin `objects` as one humanoid. Returns (rig, summary lines)."""
-    t0 = time.time()
-    if context.mode != "OBJECT":
-        bpy.ops.object.mode_set(mode="OBJECT")
-    old = {rig_of(o) for o in objects} - {None}
-    if len(old) > 1:
-        raise RuntimeError("The selection mixes meshes of different characters; select one character")
-    # Re-rigging rebuilds the same rig object, so its animation and anything users added stay.
-    reuse = next(iter(old)) if old else None
+def orient(context, objects, reuse=None, fingers=True):
+    """Stand a character up facing front (-Y, its left on +X) before rigging it: one lying down is
+    stood up, one facing +-X gets a quarter turn, one facing away is turned around. Moves the
+    objects. Returns (Vw, V, T, joints, info, notes): points in world and in the rig's own space
+    (`reuse`, a rig being rebuilt), triangles, what detect found as it now stands, and report
+    lines for each turn."""
     # Joints are found in the rig's own space: a rig the user has moved still lines up.
     to_rig = np.array(reuse.matrix_world.inverted()) if reuse is not None else np.eye(4)
 
@@ -147,8 +143,6 @@ def rig_character(context, objects, fingers=True, max_influences=4):
         context.view_layer.update()
         got = None
     Vw, V, T, joints, info = find(got)
-    for r in old - {reuse}:
-        _remove_rig(r, objects)
     turned = False
     if info["facing_back"]:
         # Engines expect the character to face -Y; turn it around its own centre and look again.
@@ -161,6 +155,29 @@ def rig_character(context, objects, fingers=True, max_influences=4):
         context.view_layer.update()
         Vw, V, T, joints, info = find()
         turned = True
+    notes = []
+    if up is not None:
+        notes.append("! Stood up: it was lying down")
+    if turned or quarter:
+        notes.append("! Turned to face front (-Y)")
+    if turned:
+        info["warnings"] = [w for w in info["warnings"] if "+Y" not in w]
+    return Vw, V, T, joints, info, notes
+
+
+def rig_character(context, objects, fingers=True, max_influences=4):
+    """Rig and skin `objects` as one humanoid. Returns (rig, summary lines)."""
+    t0 = time.time()
+    if context.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    old = {rig_of(o) for o in objects} - {None}
+    if len(old) > 1:
+        raise RuntimeError("The selection mixes meshes of different characters; select one character")
+    # Re-rigging rebuilds the same rig object, so its animation and anything users added stay.
+    reuse = next(iter(old)) if old else None
+    Vw, V, T, joints, info, notes = orient(context, objects, reuse, fingers)
+    for r in old - {reuse}:
+        _remove_rig(r, objects)
 
     if reuse is not None:
         rig, arm = reuse, reuse.data
@@ -216,11 +233,7 @@ def rig_character(context, objects, fingers=True, max_influences=4):
     summary = [f"Rigged in {time.time() - t0:.1f} s, {sum(1 for b in arm.bones if b.use_deform)} bones",
                (f"Fingers: {len(found)}" if found else "Hands without fingers")
                + (", eyes" if info.get("eyes") else "")]
-    if up is not None:
-        summary.append("! Stood up: it was lying down")
-    if turned or quarter:
-        summary.append("! Turned to face front (-Y)")
-    summary += ["! " + w for w in info["warnings"] if not (turned and "+Y" in w)]
+    summary += notes + ["! " + w for w in info["warnings"]]
     c = (Vw.min(0) + Vw.max(0)) / 2
     if abs(c[0]) > 0.05 * info["height"] or abs(c[1]) > 0.05 * info["height"]:
         summary.append("! Off the world origin")

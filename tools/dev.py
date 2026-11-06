@@ -8,6 +8,10 @@
     python tools/dev.py workflow [NAME]     floor, re-rig, moved rig, user bones, locked weights, two characters
     python tools/dev.py parts               add a tail to a human and ears to the goblin by 3D cursor; render
     python tools/dev.py export [NAME ...]   export rigged fixtures for every engine and re-import them
+    python tools/dev.py orient [NAME ...] [--jobs N] [--shots]  suite characters turned, laid down and
+                                            edited: Rig Character must stand each up facing -Y (no
+                                            skinning). What detect saw per copy: out/orient/NAME.json;
+                                            --shots: pictures of the edited bodies there too
     python tools/dev.py ui [NAME]           real Blender UI with a throwaway profile: install, rig, screenshot
     python tools/dev.py picker [NAME]       real UI: click the floating picker with simulated mouse events
     python tools/dev.py build               package the extension zip into dist/
@@ -49,6 +53,50 @@ def blender(cmd, args, quiet=False):
     return p.returncode
 
 
+# The orientation test's edited bodies (each also turned or laid down): one arm raised, a shield or a
+# staff held at one side, a Build modifier on the body, a floor-length gown; and a chibi.
+ORIENT_VARIANTS = {n: ["arm_up", "shield", "staff", "build", "gown"]
+                   for n in ("male_realistic", "male_stylized", "q_lis", "kenney_female_a")}
+ORIENT_VARIANTS["male_stylized_legs_together"] = ["big_head"]
+
+
+def orient(given, jobs, shots=False):
+    """Every visible suite character (or those named) as copies turned 0/90/180/270 degrees and laid
+    down 8 ways, plus the edited bodies; pipeline.orient must stand each up head first, facing -Y,
+    its left on +X. One Blender per character, `jobs` at a time. Returns the exit code."""
+    from concurrent.futures import ThreadPoolExecutor
+    rows = [json.loads(ln) for ln in open(os.path.join(REPO, "evals", "rig", "cases.jsonl"), encoding="utf-8")
+            if ln.strip()]
+    chars = {c["character"]: c for c in rows if c["check"] == "rigs"}
+    if set(given) - set(chars):
+        sys.exit(f"not in the suite: {sorted(set(given) - set(chars))}")
+
+    def one(n):
+        c = chars[n]
+        args = {"name": n, "source": os.path.join(DATA, c["source"]), "artist": c.get("artist", False),
+                "variants": ORIENT_VARIANTS.get(n, []),
+                **{k: c[k] for k in ("props", "upright_x") if k in c},
+                "out": os.path.join(OUT, "orient"), **({"shots": os.path.join(OUT, "orient")} if shots else {})}
+        p = subprocess.run([BLENDER, "-b", "--factory-startup", "--disable-autoexec", "--python",
+                            os.path.join(REPO, "tools", "bl.py"), "--", "orient", json.dumps(args)],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+        return n, [ln[len("[bl] orient "):] for ln in p.stdout.splitlines() if ln.startswith("[bl] orient ")], p
+
+    passed = failed = broken = 0
+    with ThreadPoolExecutor(jobs) as ex:
+        for n, lines, p in ex.map(one, given or list(chars)):
+            for ln in lines:
+                if ln.startswith(("PASS", "FAIL")):
+                    print(ln, flush=True)
+                    passed += ln.startswith("PASS")
+                    failed += ln.startswith("FAIL")
+            if not any(ln.startswith("TOTAL") for ln in lines):
+                broken += 1
+                print(f"ERROR {n}: the test stopped (exit {p.returncode})\n" + (p.stdout + p.stderr)[-1500:], flush=True)
+    print(f"orient: {passed} of {passed + failed} copies pass" + (f", {broken} character(s) stopped" if broken else ""))
+    return 1 if failed or broken else 0
+
+
 def names(given):
     have = sorted(os.path.splitext(os.path.basename(f))[0] for f in glob.glob(os.path.join(FIXTURES, "*.blend")))
     if not given:
@@ -62,7 +110,9 @@ def names(given):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["fixtures", "variants", "rig", "parts", "workflow", "yardstick", "joints", "export", "build", "ui",
-                                            "picker", "list"])
+                                            "picker", "orient", "list"])
+    ap.add_argument("--jobs", type=int, default=4, help="orient: Blender processes at a time")
+    ap.add_argument("--shots", action="store_true", help="orient: pictures of the edited bodies in out/orient/")
     ap.add_argument("names", nargs="*")
     ap.add_argument("--no-render", action="store_true")
     ap.add_argument("--kinds", default="", help="variants to make, comma separated (default: all)")
@@ -73,6 +123,8 @@ def main():
 
     if a.command == "list":
         print("\n".join(names([])))
+    elif a.command == "orient":
+        sys.exit(orient(a.names, a.jobs, shots=a.shots))
     elif a.command == "fixtures":
         glbs = {k: v for k, v in GLBS.items() if os.path.exists(v)}
         sys.exit(blender("fixtures", {"bundle": BUNDLE, "out": FIXTURES, "glbs": glbs}))

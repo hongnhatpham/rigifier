@@ -1138,7 +1138,344 @@ def joints_check(a):
     return out
 
 
-COMMANDS = {"joints": joints_check, "yardstick": yardstick, "workflow": workflow_check, "fixtures": fixtures, "rig": rig, "export": do_export, "variants": variants, "parts": parts_check}
+# --- orientation -------------------------------------------------------------------------------
+# Copies of a suite character turned, laid down and edited; Rig Character's turning steps
+# (pipeline.orient, no skinning) must stand each one up head first, facing -Y, its left on +X.
+
+def _axis(v):
+    """'+X', '-Z', ...: the world axis a direction runs along most."""
+    k = int(np.argmax(np.abs(v)))
+    return ("+" if v[k] > 0 else "-") + "XYZ"[k]
+
+
+def _snap(v):
+    out = np.zeros(3)
+    k = int(np.argmax(np.abs(v)))
+    out[k] = np.sign(v[k])
+    return out
+
+
+def _body_frame(answer):
+    """The character's own axes from its true joints, snapped to world axes: columns its left, its
+    back and its up. Without joints to say otherwise it stands as built, facing -Y."""
+    P = {k: np.array(v, float) for k, v in (answer or {}).items()}
+
+    def mean(kinds):
+        pts = [p for k, p in P.items() if k.split(".")[0] in kinds]
+        return np.mean(pts, 0) if pts else None
+
+    top = mean(("shoulder",))
+    top = top if top is not None else mean(("elbow", "wrist"))
+    bottom = mean(("hip", "knee", "ankle"))
+    pairs = [P[f"{j}.L"] - P[f"{j}.R"] for j in ("shoulder", "hip", "elbow", "knee", "wrist", "ankle")
+             if f"{j}.L" in P and f"{j}.R" in P]
+    if top is None or bottom is None or not pairs:
+        return np.eye(3)
+    up = _snap(top - bottom)
+    left = np.mean(pairs, 0)
+    left = _snap(left - (left @ up) * up)
+    return np.column_stack([left, np.cross(up, left), up])
+
+
+def _lying(head, front):
+    """A standing body (facing -Y) laid down: its head toward `head`, its front toward `front`."""
+    up, front = np.array(head, float), np.array(front, float)
+    return np.column_stack([np.cross(up, front), -front, up])
+
+
+TURNS = [(f"turn{d}", np.array(Matrix.Rotation(math.radians(d), 3, "Z"))) for d in (0, 90, 180, 270)]
+LYING = [(f"{fn}_head{hn}", _lying(h, f)) for f, fn in (((0, 0, 1), "on_back"), ((0, 0, -1), "on_front"))
+         for h, hn in (((1, 0, 0), "+X"), ((-1, 0, 0), "-X"), ((0, 1, 0), "+Y"), ((0, -1, 0), "-Y"))]
+
+
+def _suite_character(a):
+    """A suite character as evals/rig/measure.py hands it to Rig Character: an artist's rig stripped
+    (its joints kept as the answer), drivers that read the rig gone, deformers engines skip off.
+    Returns (meshes, answer)."""
+    sys.path.insert(0, os.path.join(REPO, "evals", "rig"))
+    import measure
+    if a.get("artist"):
+        _, answer, _ = measure.load_artist(a["source"], a.get("props"), a.get("upright_x", 0.0))
+    else:
+        bpy.ops.wm.open_mainfile(filepath=a["source"], load_ui=False)
+        answer = measure.answer_from_variant()
+    bpy.context.scene.pop("rf_answer", None)
+    for o in bpy.data.objects:
+        ad = o.animation_data
+        for fc in list(ad.drivers) if ad else ():
+            if fc.data_path in ("hide_viewport", "hide_render") or fc.data_path.endswith(
+                    (".show_viewport", ".show_render")):
+                ad.drivers.remove(fc)
+    for coll in (bpy.data.armatures, bpy.data.actions):
+        for item in list(coll):
+            coll.remove(item)
+    for o in bpy.data.objects:
+        if o.type == "MESH":
+            for md in o.modifiers:
+                if md.type in measure.DEFORMERS:
+                    md.show_viewport = False
+    return _candidates(), answer
+
+
+def _candidates():
+    """What Rig Character takes with nothing selected."""
+    for o in bpy.context.view_layer.objects:
+        if o is not None:
+            o.select_set(False)
+    bpy.context.view_layer.objects.active = None
+    return pipeline.character_meshes(bpy.context)
+
+
+def _round(x):
+    if isinstance(x, dict):
+        return {k: _round(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [_round(v) for v in x]
+    if isinstance(x, (float, np.floating)):
+        return round(float(x), 3)
+    return x.item() if isinstance(x, np.generic) else x
+
+
+def _rest_points(meshes):
+    """World points of the meshes with every face showing (no Armature, no Build)."""
+    from rigifier import detect
+    off = [m for o in meshes for m in o.modifiers if m.type in ("ARMATURE", "BUILD") and m.show_viewport]
+    for m in off:
+        m.show_viewport = False
+    try:
+        dg = bpy.context.evaluated_depsgraph_get()
+        dg.update()
+        return detect.gather(meshes, dg)
+    finally:
+        for m in off:
+            m.show_viewport = True
+
+
+ORIENT_LOG = []  # every copy's result and what detect saw, for out/orient/NAME.json
+
+
+def _run_copies(name, meshes, copies, B, head_only=False):
+    """Place each copy (R turns the character as it is now), run pipeline.orient, check where it
+    ended up against B (its own axes as it is now: columns left, back, up), put it back."""
+    from rigifier import detect
+    P, _ = _rest_points(meshes)
+    c, floor = (P.min(0) + P.max(0)) / 2, float(P[:, 2].min())
+    roots = [o for o in meshes if o.parent not in meshes]
+    base = {o: o.matrix_world.copy() for o in roots}
+    bad = 0
+    for label, R in copies:
+        lift = floor - float(((P - c) @ R.T + c)[:, 2].min())
+        M = (Matrix.Translation(Vector(c) + Vector((0, 0, lift))) @ Matrix(R.tolist()).to_4x4()
+             @ Matrix.Translation(-Vector(c)))
+        for o in roots:
+            o.matrix_world = M @ base[o]
+        bpy.context.view_layer.update()
+        objs = _candidates()
+        detect.DEBUG.clear()
+        detect.DEBUG["on"] = True
+        t0 = time.time()
+        err, notes = None, []
+        try:
+            *_, info, notes = pipeline.orient(bpy.context, objs)
+        except Exception as e:  # noqa: BLE001
+            err = f"{type(e).__name__}: {e}"
+        root = roots[0]
+        O = np.array((root.matrix_world @ (M @ base[root]).inverted()).to_3x3())
+        F = O @ R @ B
+        stands = _axis(F[:, 2]) == "+Z"
+        faces = _axis(-F[:, 1])
+        ok = err is None and stands and (head_only or faces == "-Y")
+        what = ("" if ok else err or (f"stood on its head toward {_axis(F[:, 2])}" if _axis(F[:, 2]) == "-Z" else
+                                      f"lies with its head toward {_axis(F[:, 2])}" if not stands else
+                                      f"faces {faces}, not -Y"))
+        said = "; ".join(n.lstrip("! ") for n in notes)
+        diag = _round({k: v for k, v in detect.DEBUG.items() if k in ("lying", "sideways", "facing", "toes_x")})
+        log("orient", "PASS" if ok else "FAIL", name, label + (" (head only)" if head_only else ""),
+            f"{time.time() - t0:.1f}s", what, f"[{said}]" if said else "", "" if ok else json.dumps(diag))
+        ORIENT_LOG.append({"body": name, "copy": label, "ok": ok, "what": what, "notes": notes, **diag})
+        bad += not ok
+        for o in roots:
+            o.matrix_world = base[o]
+        bpy.context.view_layer.update()
+    return bad
+
+
+def _bake(meshes):
+    """Every mesh as its evaluated shape in world space, no modifiers or parents: ready to edit."""
+    dg = bpy.context.evaluated_depsgraph_get()
+    got = {o: (bpy.data.meshes.new_from_object(o.evaluated_get(dg)), o.matrix_world.copy()) for o in meshes}
+    for o, (me, mw) in got.items():
+        o.parent = None
+        o.modifiers.clear()
+        me.transform(mw)
+        o.data = me
+        o.matrix_world = Matrix.Identity(4)
+    bpy.context.view_layer.update()
+
+
+def _coords(o):
+    co = np.empty(len(o.data.vertices) * 3)
+    o.data.vertices.foreach_get("co", co)
+    return co.reshape(-1, 3)
+
+
+def _set_coords(o, co):
+    o.data.vertices.foreach_set("co", np.ascontiguousarray(co, np.float64).ravel())
+    o.data.update()
+
+
+def _chain_dist(P, pts):
+    out = np.full(len(P), np.inf)
+    for a, b in zip(pts[:-1], pts[1:]):
+        ab = b - a
+        t = np.clip((P - a) @ ab / max(float(ab @ ab), 1e-12), 0, 1)
+        out = np.minimum(out, np.linalg.norm(P - (a + t[:, None] * ab), axis=1))
+    return out
+
+
+def _new_object(name, verts, faces):
+    me = bpy.data.meshes.new(name)
+    me.from_pydata([tuple(map(float, v)) for v in verts], [], faces)
+    o = bpy.data.objects.new(name, me)
+    bpy.context.scene.collection.objects.link(o)
+    return o
+
+
+def _box(name, lo, hi):
+    v = [(x, y, z) for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]
+    f = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+    return _new_object(name, v, f)
+
+
+def _tube(name, centre, r0, r1, z0, z1, n=24, caps=True):
+    """A cylinder or cone along Z: radii (x, y) r0 at z0 and r1 at z1."""
+    a = np.linspace(0, 2 * math.pi, n, endpoint=False)
+    ring = lambda r, z: [(centre[0] + r[0] * math.cos(t), centre[1] + r[1] * math.sin(t), z) for t in a]  # noqa: E731
+    v = ring(r0, z0) + ring(r1, z1)
+    f = [(i, (i + 1) % n, n + (i + 1) % n, n + i) for i in range(n)]
+    if caps:
+        f += [tuple(range(n))[::-1], tuple(range(n, 2 * n))]
+    return _new_object(name, v, f)
+
+
+def _variant(kind, meshes, J, H, floor):
+    """Edit the standing character (facing -Y): returns an undo function."""
+    if kind == "arm_up":  # its left arm raised straight up, turned about the shoulder
+        arm = [J[f"{k}.L"] for k in ("shoulder", "elbow", "wrist", "hand_end")]
+        others = [[J[k] for k in ("hips", "spine1", "spine2", "spine3", "neck", "head", "head_top")],
+                  [J["neck"], J["clavicle.L"], J["shoulder.L"]], [J["neck"], J["clavicle.R"], J["shoulder.R"]]]
+        others += [[J[f"{k}.{s}"] for k in ("hip", "knee", "ankle", "toe")] for s in "LR"]
+        others += [[J[f"{k}.R"] for k in ("shoulder", "elbow", "wrist", "hand_end")]]
+        s = arm[0]
+        d = (arm[-1] - s) / np.linalg.norm(arm[-1] - s)
+        axis = np.cross(d, (0, 0, 1))
+        R = np.array(Matrix.Rotation(math.acos(float(np.clip(d[2], -1, 1))), 3, Vector(axis).normalized()))
+        kept = {}
+        for o in meshes:
+            co = _coords(o)
+            near = _chain_dist(co, arm)
+            m = (near < np.min([_chain_dist(co, ch) for ch in others], axis=0)) & ((co - s) @ d > 0)
+            if m.any():
+                kept[o] = co.copy()
+                co[m] = (co[m] - s) @ R.T + s
+                _set_coords(o, co)
+        return lambda: [_set_coords(o, co) for o, co in kept.items()]
+    if kind == "big_head":  # a chibi: the head 0.38 of the height
+        top = max(float(_coords(o)[:, 2].max()) for o in meshes)
+        anchor = J["head"]
+        h0 = top - anchor[2]
+        k = 0.38 * (top - floor - h0) / (0.62 * h0)
+        kept = {}
+        for o in meshes:
+            co = _coords(o)
+            kept[o] = co.copy()
+            m = co[:, 2] > anchor[2]
+            co[m] = anchor + k * (co[m] - anchor)
+            _set_coords(o, co)
+        return lambda: [_set_coords(o, co) for o, co in kept.items()]
+    if kind in ("shield", "staff", "gown"):
+        if kind == "shield":  # a big flat shield beside the right hand, face on
+            h = 0.5 * (J["wrist.R"] + J["hand_end.R"])
+            o = _box("shield", (h[0] - 0.2 * H, h[1] - 0.05 * H, h[2] - 0.17 * H),
+                     (h[0] - 0.02 * H, h[1] - 0.03 * H, h[2] + 0.17 * H))
+        elif kind == "staff":  # a staff through the left hand, standing on the floor
+            h = 0.5 * (J["wrist.L"] + J["hand_end.L"])
+            o = _tube("staff", h, (0.012 * H,) * 2, (0.012 * H,) * 2, floor, floor + 1.1 * H, n=12)
+        else:  # a floor-length gown flaring from the hips
+            hips = J["hips"]
+            r0 = (abs(J["hip.L"][0] - hips[0]) + 0.07 * H, 0.09 * H)
+            o = _tube("gown", hips, r0, (0.2 * H, 0.2 * H), hips[2], floor + 0.003 * H, caps=False)
+        return lambda: bpy.data.objects.remove(o, do_unlink=True)
+    if kind == "build":  # a Build modifier on the body: at frame 1 it shows no faces
+        body = max(meshes, key=lambda o: len(o.data.vertices))
+        md = body.modifiers.new("build", "BUILD")
+        md.frame_start, md.frame_duration = 1, 100
+        bpy.context.scene.frame_set(1)
+        return lambda: body.modifiers.remove(md)
+    raise ValueError(kind)
+
+
+VARIANT_COPIES = {"arm_up": TURNS, "shield": TURNS, "staff": TURNS, "build": TURNS[:2], "gown": LYING,
+                  "big_head": TURNS + LYING}
+
+
+def orient_check(a):
+    """The orientation test for one suite character (see tools/dev.py orient)."""
+    from rigifier import detect
+    name = a["name"]
+    meshes, answer = _suite_character(a)
+    B = _body_frame(answer)
+    N = B.T  # turns the character as loaded to stand facing -Y
+    copies = ([("as_is", np.eye(3))] if not np.allclose(B, np.eye(3)) else []) + [
+        (label, C @ N) for label, C in TURNS + LYING]
+    bad = _run_copies(name, meshes, copies, B)
+    total = len(copies)
+    if a.get("variants"):
+        # Stand it as it should, bake it, find its joints, then edit it.
+        P, _ = _rest_points(meshes)
+        c, floor = (P.min(0) + P.max(0)) / 2, float(P[:, 2].min())
+        lift = floor - float(((P - c) @ N.T + c)[:, 2].min())
+        M = (Matrix.Translation(Vector(c) + Vector((0, 0, lift))) @ Matrix(N.tolist()).to_4x4()
+             @ Matrix.Translation(-Vector(c)))
+        for o in meshes:
+            if o.parent not in meshes:
+                o.matrix_world = M @ o.matrix_world
+        bpy.context.view_layer.update()
+        _bake(meshes)
+        V, T = _rest_points(meshes)
+        J, info = detect.detect(V, T)
+        H, floor = info["height"], float(V[:, 2].min())
+        for kind in a["variants"]:
+            undo = _variant(kind, meshes, J, H, floor)
+            bpy.context.view_layer.update()
+            group = _candidates()
+            if a.get("shots"):  # the edited body, front and side, to see the edit is what it says
+                lo, hi = (np.array(v) for v in pipeline._box(group[0]))
+                for o in group[1:]:
+                    l2, h2 = pipeline._box(o)
+                    lo, hi = np.minimum(lo, l2), np.maximum(hi, h2)
+                os.makedirs(a["shots"], exist_ok=True)
+                views = []
+                for view in ("front", "side"):
+                    _camera(view, lo, hi, 500)
+                    p = os.path.join(a["shots"], f"_{name}+{kind}_{view}.png")
+                    _render(p)
+                    views.append(_load(p))
+                    os.remove(p)
+                _save(_row(views), os.path.join(a["shots"], f"{name}+{kind}.png"))
+            n = _run_copies(f"{name}+{kind}", group, VARIANT_COPIES[kind], np.eye(3), head_only=kind == "gown")
+            bad += n
+            total += len(VARIANT_COPIES[kind])
+            undo()
+            bpy.context.view_layer.update()
+    if a.get("out"):
+        os.makedirs(a["out"], exist_ok=True)
+        json.dump(ORIENT_LOG, open(os.path.join(a["out"], f"{name}.json"), "w"), indent=0)
+    log("orient", "TOTAL", name, total - bad, total)
+
+
+COMMANDS = {"joints": joints_check, "yardstick": yardstick, "workflow": workflow_check, "fixtures": fixtures, "rig": rig, "export": do_export, "variants": variants, "parts": parts_check,
+            "orient": orient_check}
 
 if __name__ == "__main__":
     argv = sys.argv[sys.argv.index("--") + 1:]

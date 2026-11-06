@@ -500,6 +500,8 @@ def detect(V, T, fingers=True):
     # as long behind the shin as in front (a bare or stubby game foot, toes 0.02 ahead and heel 0.03
     # behind) is no evidence: two such feet flipped a front-facing character by a hair.
     facing_back = bool(feet and fwd < back * 0.8 and back - fwd > 0.06 * H)
+    if DEBUG.get("on"):
+        DEBUG["facing"] = {"toes": round(float(fwd / H), 3), "heels": round(float(back / H), 3), "feet": bool(feet)}
     if facing_back:
         b.warnings.append("Faces +Y, away from the front view")
 
