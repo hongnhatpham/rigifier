@@ -596,7 +596,8 @@ def lying_turn(V, T):
             head_hi = G[:, b - third + 1:b + 1].sum() > G[:, a:a + third].sum()
     if DEBUG.get("on"):
         DEBUG["lying"] = {"iou": (ix, iy), "mid": mid, "gaps": (gap_lo, gap_hi), "n": n, "head_hi": head_hi,
-                          "thirds": (int(G[:, a:a + n // 3].sum()), int(G[:, b - n // 3 + 1:b + 1].sum()))}
+                          "thirds": (int(G[:, a:a + n // 3].sum()), int(G[:, b - n // 3 + 1:b + 1].sum())),
+                          "w": G[:, a:b + 1].sum(0).tolist(), "centre": "".join("1" if c else "0" for c in centre[a:b + 1])}
     h = np.zeros(3)
     h[1 - lr] = 1.0 if head_hi else -1.0
     left = np.zeros(3)

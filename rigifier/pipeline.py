@@ -75,13 +75,18 @@ def character_meshes(context):
     return out
 
 
+# Off while detecting, as while skinning: the rest shape, every face showing (Build shows none at
+# its first frame). Subdivision stays: detection sees the smooth body.
+REST_OFF = skin.HIDE_WHILE_SOLVING - {"SUBSURF", "MULTIRES"}
+
+
 @contextmanager
-def armatures_off(objects):
-    """Detect on the rest shape: switch off Armature modifiers for a moment."""
+def rest_shape(objects):
+    """Detect on the rest shape: switch off Armature and Build modifiers for a moment."""
     off = []
     for ob in objects:
         for m in ob.modifiers:
-            if m.type == "ARMATURE" and m.show_viewport:
+            if m.type in REST_OFF and m.show_viewport:
                 m.show_viewport = False
                 off.append(m)
     try:
@@ -101,7 +106,7 @@ def orient(context, objects, reuse=None, fingers=True):
     to_rig = np.array(reuse.matrix_world.inverted()) if reuse is not None else np.eye(4)
 
     def points():
-        with armatures_off(objects):
+        with rest_shape(objects):
             dg = context.evaluated_depsgraph_get()
             dg.update()
             Vw, T = detect.gather(objects, dg)
@@ -305,7 +310,7 @@ def apply_joints(context, rig, max_influences=4):
     bpy.ops.object.mode_set(mode="OBJECT")
     parts.save(rig, parts.sync_from_bones(rig, parts.load(rig)))
     meshes = skinned_meshes(rig)
-    with armatures_off(meshes):
+    with rest_shape(meshes):
         dg = context.evaluated_depsgraph_get()
         dg.update()
         V, _ = detect.gather(meshes, dg) if meshes else (None, None)
@@ -327,7 +332,7 @@ def reskin(context, rig, max_influences=4):
 
 
 def _mesh_points(context, meshes):
-    with armatures_off(meshes):
+    with rest_shape(meshes):
         dg = context.evaluated_depsgraph_get()
         dg.update()
         return detect.gather(meshes, dg)

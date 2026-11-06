@@ -1290,8 +1290,10 @@ def _run_copies(name, meshes, copies, B, head_only=False):
                                       f"faces {faces}, not -Y"))
         said = "; ".join(n.lstrip("! ") for n in notes)
         diag = _round({k: v for k, v in detect.DEBUG.items() if k in ("lying", "sideways", "facing", "toes_x")})
+        brief = {k: ({kk: vv for kk, vv in v.items() if kk not in ("w", "centre")} if isinstance(v, dict) else v)
+                 for k, v in diag.items()}  # the width profiles stay in the json
         log("orient", "PASS" if ok else "FAIL", name, label + (" (head only)" if head_only else ""),
-            f"{time.time() - t0:.1f}s", what, f"[{said}]" if said else "", "" if ok else json.dumps(diag))
+            f"{time.time() - t0:.1f}s", what, f"[{said}]" if said else "", "" if ok else json.dumps(brief))
         ORIENT_LOG.append({"body": name, "copy": label, "ok": ok, "what": what, "notes": notes, **diag})
         bad += not ok
         for o in roots:
