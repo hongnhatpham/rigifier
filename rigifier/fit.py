@@ -28,7 +28,7 @@ import time
 
 import numpy as np
 
-from .skeleton import ROLE
+from .skeleton import ROLE, SWING
 
 # A point is in a blend zone when no bone group holds more than this (then two rings around).
 # Wider zones (0.97) let the solve pull blends away from where bone heat put them: realistic bodies
@@ -74,6 +74,9 @@ class Skeleton:
         for i in range(len(bones)):
             visit(i)
         self.order = order
+        # Shoulder helpers (controls.py): a Damped Track toward the upper arm's tail at SWING.
+        self.swing = {i: self.role[f"upperarm.{r[-1]}"] for r, i in self.role.items()
+                      if r.startswith("upperarm_swing.") and f"upperarm.{r[-1]}" in self.role}
 
     def axis(self, i, k):
         a = self.rest[i, :3, k]
@@ -89,11 +92,28 @@ class Skeleton:
             p = self.parent[i]
             base = self.rest[i] if p < 0 else out[p] @ self.inv_rest[p] @ self.rest[i]
             out[i] = base @ R
+        for i, u in self.swing.items():
+            y = out[i, :3, 1] / max(np.linalg.norm(out[i, :3, 1]), 1e-12)
+            want = out[u] @ self.inv_rest[u] @ np.r_[self.tail[u], 1.0]
+            out[i, :3, :3] = _toward(y, want[:3] - out[i, :3, 3], SWING) @ out[i, :3, :3]
         return out
 
     def skinning(self, local):
         """Skinning matrices (bones x 4 x 4, world): rest to posed."""
         return self.posed(local) @ self.inv_rest
+
+
+def _toward(a, b, share):
+    """The rotation turning unit direction a `share` of the shortest way toward direction b."""
+    b = b / max(np.linalg.norm(b), 1e-12)
+    axis = np.cross(a, b)
+    s, c = np.linalg.norm(axis), float(np.clip(a @ b, -1.0, 1.0))
+    if s < 1e-9:
+        return np.eye(3)
+    k = axis / s
+    ang = share * np.arctan2(s, c)
+    K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+    return np.eye(3) + np.sin(ang) * K + (1 - np.cos(ang)) * K @ K
 
 
 def _rotation(k, angle):

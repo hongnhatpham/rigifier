@@ -15,7 +15,7 @@ import numpy as np
 from mathutils import Vector
 
 from . import parts
-from .skeleton import FINGER_BONES, ROLE
+from .skeleton import FINGER_BONES, ROLE, SWING
 
 WIDGETS = "RF_Widgets"
 GEN = "rf_gen"  # tag on every bone the builder makes; untagged bones are the user's and survive
@@ -457,6 +457,11 @@ def _setup_pose(rig, shapes, radii, height):
             c.owner_space = c.target_space = "LOCAL"
             d = pb[twist].constraints.new("DAMPED_TRACK")
             d.target, d.subtarget, d.track_axis = rig, f"hand.{s}", "TRACK_Y"
+        swing = f"upperarm_swing.{s}"
+        if swing in pb:  # part of the way toward where the upper arm points: swing only, no twist
+            d = pb[swing].constraints.new("DAMPED_TRACK")
+            d.target, d.subtarget, d.track_axis, d.head_tail = rig, f"upperarm.{s}", "TRACK_Y", 1.0
+            d.influence = SWING
         if f"c_eye.{s}" in pb:
             copy(f"eye.{s}", f"c_eye.{s}")
             look(f"c_eye.{s}", "ring", bones[f"eye.{s}"].length * 1.1)

@@ -297,7 +297,8 @@ def exp(args, script=RESKIN):
         sys.exit(f"Name visible characters (not: {sorted(set(names) - visible)})")
     ps(f"Remove-Item -Recurse -Force '{EXP}\\exp' -ErrorAction SilentlyContinue; "
        f"New-Item -ItemType Directory -Force '{EXP}\\exp','{EXP}\\out' | Out-Null")
-    subprocess.run(["scp", "-q", "-r", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", os.path.join(LOCAL, "rigifier"),
+    # RF_SRC: another rigifier/ folder to try (a baseline copy, so tries compare like with like)
+    subprocess.run(["scp", "-q", "-r", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", os.environ.get("RF_SRC") or os.path.join(LOCAL, "rigifier"),
                     f"{HOST}:{EXP.replace(chr(92), '/')}/exp/rigifier"], check=True)
     kind = "rerig" if script is RERIG else "reskin"
     tmp = os.path.join(LOCAL, "out", f"{kind}.py")

@@ -16,7 +16,7 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 from . import detect
-from .skeleton import ROLE
+from .skeleton import ROLE, helper
 
 PLAN = "rf_parts"
 PREFIX = "part:"
@@ -95,7 +95,7 @@ def make_part(V, T, tip, height, rig, centre_x, name=""):
     mw = rig.matrix_world
     segs, owners = [], []
     for b in rig.data.bones:
-        if b.use_deform and b.get(ROLE) != "root":
+        if b.use_deform and b.get(ROLE) != "root" and not helper(b.get(ROLE, "")):
             segs.append((np.array(mw @ b.head_local), np.array(mw @ b.tail_local)))
             owners.append(b.name)
     pts, radii = trace(V, T, tip, height, segs)
