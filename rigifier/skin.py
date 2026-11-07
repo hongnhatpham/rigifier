@@ -1431,7 +1431,9 @@ def _shoulders(W, V, T, names, height, passes=None, rings=None):
 
     Raised overhead from an A pose an arm turns about 115 degrees, and bone heat's blend in the
     armpit is narrow: its back fold tore. The smoothing reaches the same share of the body at any
-    density, unless passes and rings are given. (Coarse meshes need the opposite: see _limb_roots.)"""
+    density, unless passes and rings are given. (Coarse meshes need the opposite: see _limb_roots.)
+    The shoulder helper counts as arm: a hanging arm's blend runs through it far down the back, and
+    left out of the smoothing there it tore on the dense realistic body (47 small tears, 12 with)."""
     k = EDGE * height / max(float(np.linalg.norm(V[T[:, 0]] - V[T[:, 1]], axis=1).mean()), 1e-12)
     if k < 1 / 1.5:
         return
@@ -1444,7 +1446,8 @@ def _shoulders(W, V, T, names, height, passes=None, rings=None):
         j = col.get(f"upperarm.{s}")
         if j is None:
             continue
-        zone = (W[:, j] > 0.02) & (W[:, torso].sum(1) > 0.02)
+        arm = W[:, j] + (W[:, col[f"upperarm_swing.{s}"]] if f"upperarm_swing.{s}" in col else 0.0)
+        zone = (arm > 0.02) & (W[:, torso].sum(1) > 0.02)
         _relax(W, T, _rings(T, zone, rings, e), passes, e=e)
 
 
@@ -1627,9 +1630,9 @@ def _joint_pieces(W, P, piece, rig, names, stiff, skip):
     alone: turning about the joint, near its own middle, moves it little, where blended it stretched
     between the two and tore. It rides the child bone, unless its middle lies well up the parent's
     side (over a quarter of the child bone above the joint: a pouch on a belt over the hip, half a
-    thigh up, rides the pelvis; a mech's struts sit a tenth of a bone up at most). Only pieces under
-    half the child bone's length across (not a whole leg piece bending at the knee), and not
-    clothes (`skip`) or the biggest piece. Returns a mask of the points made rigid."""
+    thigh up, rides the pelvis; a mech's struts sit a tenth of a bone up at most). Pieces under
+    half the child bone's length across, or bigger ones that stay around the joint (below), and
+    not clothes (`skip`) or the biggest piece. Returns a mask of the points made rigid."""
     out = np.zeros(len(W), bool)
     col = {n: j for j, n in enumerate(names)}
     role = {j: str(rig.data.bones[n].get(ROLE, "")).partition(".")[0] for j, n in enumerate(names)}
