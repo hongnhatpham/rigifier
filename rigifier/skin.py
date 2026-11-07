@@ -1616,6 +1616,10 @@ LIMB_JOINTS = {("pelvis", "thigh"), ("thigh", "shin"), ("shin", "foot"), ("clavi
                ("upperarm", "forearm"), ("forearm", "hand")}
 
 
+JOINT_REACH = 0.6  # how far down the child bone (in its lengths) a big piece at a joint may reach
+JOINT_UP = 0.5  # and how far up the parent's side
+
+
 def _joint_pieces(W, P, piece, rig, names, stiff, skip):
     """A piece split between a limb bone and its parent (each a quarter or more: a mech's hip block,
     a strut from the pelvis to the hip, a piston at the knee) whose middle lies near the joint
@@ -1659,7 +1663,16 @@ def _joint_pieces(W, P, piece, rig, names, stiff, skip):
         lo, hi = P[m].min(0), P[m].max(0)
         mid = 0.5 * (lo + hi)
         reach = 0.5 * float(np.linalg.norm(hi - lo))
-        if reach > 0.5 * length[child] or np.linalg.norm(head[child] - mid) > 1.5 * reach:
+        if np.linalg.norm(head[child] - mid) > 1.5 * reach:
+            continue
+        # A bigger piece rides one bone too when it stays short of the child's middle (not a whole
+        # leg piece bending at its knee) and either stays as near the joint up the parent's side (a
+        # robot's shoulder pauldron, a quarter of its height across) or mostly follows one bone (a
+        # mech's shin plate down onto its foot, 0.69 on the foot); not an elbow sleeve over half
+        # the arm, split between its two bones.
+        down = (P[m] - head[child]) @ (tail[child] - head[child]) / max(length[child], 1e-12) ** 2
+        near = down.min() >= -JOINT_UP or S[a] >= PLATE * tot
+        if reach > 0.5 * length[child] and (down.max() > JOINT_REACH or not near):
             continue
         along = float((mid - head[child]) @ (tail[child] - head[child])) / max(length[child], 1e-12) ** 2
         r = np.flatnonzero(m)
