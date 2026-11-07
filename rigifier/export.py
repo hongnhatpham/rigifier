@@ -145,7 +145,7 @@ def export(context, rig, engine, filepath, animations=True):
                     embed_textures=True,
                 )
             else:
-                bpy.ops.export_scene.gltf(
+                _gltf_in_metres(context, [rig, *meshes], lambda: bpy.ops.export_scene.gltf(
                     filepath=filepath,
                     export_format="GLB",
                     use_selection=True,
@@ -158,7 +158,7 @@ def export(context, rig, engine, filepath, animations=True):
                     export_animation_mode="NLA_TRACKS",
                     export_force_sampling=True,
                     export_rest_position_armature=True,
-                )
+                ))
     finally:
         for m, vp, rd in built:
             m.show_viewport, m.show_render = vp, rd
@@ -176,6 +176,25 @@ def export(context, rig, engine, filepath, animations=True):
     lines = [f"Exported to {filepath}", f"{os.path.basename(filepath)}: {n_bones} bones, {clips} clip(s)"]
     lines += TIPS[engine]
     return lines
+
+
+def _gltf_in_metres(context, objects, write):
+    """glTF is in metres, and Blender's exporter ignores the scene's unit scale: a character modelled
+    in centimetres reached Godot 100 times too big (FBX converts it). The exported objects' tops are
+    scaled by it while `write` runs, then put back."""
+    from mathutils import Matrix
+    k = context.scene.unit_settings.scale_length
+    tops = [o for o in objects if o.parent not in objects] if abs(k - 1.0) > 1e-9 else []
+    saved = {o: o.matrix_world.copy() for o in tops}
+    try:
+        for o in tops:
+            o.matrix_world = Matrix.Scale(k, 4) @ o.matrix_world
+        context.view_layer.update()
+        write()
+    finally:
+        for o, mw in saved.items():
+            o.matrix_world = mw
+        context.view_layer.update()
 
 
 def _group(ob, name):
