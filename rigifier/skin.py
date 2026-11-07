@@ -854,7 +854,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
             m = others[piece[others] == pc]
             ext = Vw[m].max(0) - Vw[m].min(0)
             if np.linalg.norm(ext) < 0.1 * height:
-                j = _rider(W[m].sum(0), rig, names)
+                j = int(np.argmax(W[m].sum(0)))
                 W[m] = 0.0
                 W[m, j] = 1.0
                 stiff[m] = True
@@ -1500,32 +1500,6 @@ TOUCH = 0.001  # points of two pieces closer than this share of height touch
 FEW = 6  # touching pairs between two pieces that still count as meeting at a point, not lying along
 
 
-LEAD = 0.5  # share of a small piece's weight its leading bone needs to carry it alone
-
-
-def _rider(S, rig, names):
-    """The bone a small rigid piece rides, from its summed weights S: the leading bone when it
-    carries LEAD of them; else the nearest bone up the chain that every bone carrying a fifth
-    hangs from. A knot on a belt just above the hip (thigh 0.38, spine 0.28, pelvis 0.27) rode the
-    thigh and tore the belt it sits on in a squat; the pelvis carries all three."""
-    top = int(np.argmax(S))
-    if S[top] >= LEAD * S.sum():
-        return top
-    col = {n: j for j, n in enumerate(names)}
-
-    def chain(j):
-        out, b = [], rig.data.bones[names[j]]
-        while b is not None:
-            if b.name in col:
-                out.append(col[b.name])
-            b = b.parent
-        return out
-
-    chains = [chain(int(j)) for j in np.flatnonzero(S >= 0.2 * S.sum())]
-    common = [j for j in chains[0] if all(j in c for c in chains[1:])]
-    return common[0] if common else top
-
-
 def _plates(W, piece, hard, stiff, loose=(), P=None, joints=None):
     """A piece around a single bone that is not a garment on the body (a robot's armour plate, a
     blockout's forearm), `hard` {piece: bones inside it}, and follows that bone for at least PLATE
@@ -1621,6 +1595,7 @@ LIMB_JOINTS = {("pelvis", "thigh"), ("thigh", "shin"), ("shin", "foot"), ("clavi
 
 JOINT_REACH = 0.6  # how far down the child bone (in its lengths) a big piece at a joint may reach
 JOINT_UP = 0.5  # and how far up the parent's side
+JOINT_STRADDLE = 0.3  # how far past the joint (child lengths) its lesser side may reach
 
 
 def _joint_pieces(W, P, piece, rig, names, stiff, skip):
@@ -1675,7 +1650,11 @@ def _joint_pieces(W, P, piece, rig, names, stiff, skip):
         # the arm, split between its two bones.
         down = (P[m] - head[child]) @ (tail[child] - head[child]) / max(length[child], 1e-12) ** 2
         near = down.min() >= -JOINT_UP or S[a] >= PLATE * tot
-        if reach > 0.5 * length[child] and (down.max() > JOINT_REACH or not near):
+        # Not one lying well across the joint on both sides (a skeleton's knee, 0.41 up the thigh
+        # and 0.56 down the shin, rode the shin and the thigh's end lagged squatting): a pauldron
+        # reaches 0.13 past the shoulder, a mech's shin plate 0.2 onto its foot.
+        straddle = min(-float(down.min()), float(down.max())) > JOINT_STRADDLE
+        if reach > 0.5 * length[child] and (down.max() > JOINT_REACH or not near or straddle):
             continue
         along = float((mid - head[child]) @ (tail[child] - head[child])) / max(length[child], 1e-12) ** 2
         r = np.flatnonzero(m)
