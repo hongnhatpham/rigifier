@@ -13,10 +13,10 @@ python evals/rig/sheets.py goblin               # contact sheet of the test pose
 
 ## Characters
 
-`make_cases.py` lists them and writes `cases.jsonl` and `hidden.jsonl`; test data lives in `RIGIFIER_TESTDATA`.
+`make_cases.py` lists them (48 visible) and writes `cases.jsonl` and `hidden.jsonl`; test data lives in `RIGIFIER_TESTDATA`.
 
 - The dev fixtures: Blender Studio's human base meshes (realistic, stylized, blockout), a goblin, and posed variants (T pose, arms down, legs together, tiny, facing away), which store their true joints.
-- Artist-rigged characters, free right answers: Blender Studio's Rain, Phil and Victoria (CC-BY, Blender Foundation, studio.blender.org), Quaternius characters and mechs, Polygonal Mind, Kenney and KayKit characters, and OpenGameArt characters by nublet, Quandtum, crownjoshua and Clint Bellanger (all CC0), Khronos samples. Their rig is kept as the answer (joints, weights), then stripped; the bare meshes are rigged like any other character. Props parented to their bones stay as loose pieces.
+- Artist-rigged characters, free right answers: Blender Studio's Rain, Phil and Victoria (CC-BY, Blender Foundation, studio.blender.org), Quaternius characters and mechs, Polygonal Mind, Kenney Mini Characters and KayKit Adventurers (chibi game characters with hats, capes, weapons and shields), and OpenGameArt characters by nublet, Quandtum, crownjoshua and Clint Bellanger (all CC0), Khronos samples. Their rig is kept as the answer (joints, weights), then stripped; the bare meshes are rigged like any other character. Props parented to their bones stay as loose pieces.
 - Held out: about a fifth of the characters, including whole families the climb never sees, listed only in the lead's folder on the HP (`RIG_LEAD`), where the lead keeps their suite, cases and cache; `tools/hp.py` refuses held-out runs and names. The climber never looks for them; the lead scores them at the end.
 
 ## Cases
