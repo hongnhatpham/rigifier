@@ -644,6 +644,10 @@ def _reimport(path, want=None):
     # The engine plays the clip at the character's own rate: glTF stores seconds, and importing at
     # the new scene's default 24 fps put every pose of a 30 fps character on the wrong frame.
     scene.render.fps, scene.render.fps_base = src.render.fps, src.render.fps_base
+    # And in the character's own units: FBX carries the scene's unit scale (a file in centimetres
+    # exports at its real size), so read back into a metre scene it came back 100x too big.
+    scene.unit_settings.system = src.unit_settings.system
+    scene.unit_settings.scale_length = src.unit_settings.scale_length
     if bpy.context.window:
         bpy.context.window.scene = scene
     before = set(bpy.data.objects)
@@ -683,7 +687,7 @@ def _reimport(path, want=None):
                 pb = a.pose.bones.get(name)
                 if pb is not None:
                     worst = max(worst, float(np.linalg.norm(np.array(a.matrix_world @ pb.head) - p)))
-        info["pose_error_mm"] = round(worst * 1000, 2)
+        info["pose_error_mm"] = round(worst * scene.unit_settings.scale_length * 1000, 2)  # real millimetres
     meshes = [o for o in new if o.type == "MESH"]
     info["mesh_groups"] = sum(len(m.vertex_groups) for m in meshes)
     info["skinned_meshes"] = sum(1 for m in meshes if any(md.type == "ARMATURE" and md.object for md in m.modifiers)
