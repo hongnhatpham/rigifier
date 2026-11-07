@@ -129,6 +129,30 @@ def swing_tail(shoulder, elbow):
     return shoulder + SWING_LENGTH * (elbow - shoulder)
 
 
+def swing_pole(side, shoulder=None, neck=None):
+    """The rig-space direction the shoulder helper's swing is measured from: from the top of the
+    neck (the head bone's head) out to the shoulder. Half of a turn is ambiguous only for the
+    direction opposite where it is measured from: measured from a hanging arm, that lay 13 degrees
+    past straight up (an overhead reach) and the helper flipped front to back. Opposite this pole
+    lies the neck and head, where no upper arm points; and the nearer the pole to the hanging arm,
+    the closer the helper keeps to half of the arm's turn (level out to the side, it lay 30 degrees
+    off in an arm raised forward). Without a neck: level, out to the side (opposite: the chest)."""
+    out = Vector((1.0 if side == "L" else -1.0, 0.0, 0.0))
+    if shoulder is not None and neck is not None:
+        v = Vector(shoulder) - Vector(neck)
+        if v.length > 1e-9 and v.normalized().dot(out) > 0.2:
+            return v.normalized()
+    return out
+
+
+def swing_mid(pole, rest):
+    """Unit direction halfway between the pole and the helper's rest direction (the mechanism's tip:
+    turned half of the way from the pole to the hanging arm, it lies along the helper at rest)."""
+    pole, rest = Vector(pole).normalized(), Vector(rest).normalized()
+    m = pole + rest
+    return m.normalized() if m.length > 1e-6 else pole
+
+
 def build_deform(arm, joints, height):
     """Create the deform bones in edit mode on armature data `arm` from detected joints."""
     joints = dict(joints)

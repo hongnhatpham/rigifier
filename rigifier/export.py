@@ -185,46 +185,61 @@ def _group(ob, name):
     return {v.index: g.weight for v in ob.data.vertices for g in v.groups if g.group == vg.index}
 
 
+# Helper bones folded away for engines that retarget onto a humanoid profile: each one's skin goes
+# to these bones in these shares. The shoulder helper turns half of the arm's swing, so half to the
+# clavicle and half to the upper arm gives back the same blend (chest 1-f, arm f).
+FOLDS = (("forearm_twist", (("forearm", 1.0),)),
+         ("upperarm_swing", (("clavicle", 0.5), ("upperarm", 0.5))))
+
+
 def _fold_twist(rig, meshes):
-    """Engines that retarget onto a humanoid profile leave extra bones still, so a twist bone would
-    pinch retargeted clips: hand its skin back to the forearm and leave it out of the file."""
-    saved = {}
+    """Engines that retarget onto a humanoid profile leave extra bones still, so a twist or swing
+    helper would pinch retargeted clips: hand its skin to the bones it follows and leave it out of
+    the file. Returns what _unfold_twist needs to put every weight back as it was."""
+    saved = []
     for s in ("L", "R"):
-        tw, fa = f"forearm_twist.{s}", f"forearm.{s}"
-        if tw not in rig.data.bones:
-            continue
-        rig.data.bones[tw].use_deform = False
-        for m in meshes:
-            t, f = _group(m, tw), _group(m, fa)
-            if not t:
+        for kind, into in FOLDS:
+            hb = f"{kind}.{s}"
+            into = [(f"{n}.{s}", k) for n, k in into if f"{n}.{s}" in rig.data.bones]
+            if hb not in rig.data.bones or not into:
                 continue
-            saved[(m.name, s)] = (t, f, m.vertex_groups[tw].lock_weight)
-            vg = m.vertex_groups.get(fa) or m.vertex_groups.new(name=fa)
-            for i, w in t.items():
-                vg.add([i], f.get(i, 0.0) + w, "REPLACE")
-            m.vertex_groups.remove(m.vertex_groups[tw])
+            rig.data.bones[hb].use_deform = False
+            total = sum(k for _, k in into)
+            for m in meshes:
+                h = _group(m, hb)
+                if not h:
+                    continue
+                before = {n: _group(m, n) for n, _ in into}
+                saved.append((m.name, hb, h, before, m.vertex_groups[hb].lock_weight))
+                for n, k in into:
+                    vg = m.vertex_groups.get(n) or m.vertex_groups.new(name=n)
+                    for i, w in h.items():
+                        vg.add([i], before[n].get(i, 0.0) + w * k / total, "REPLACE")
+                m.vertex_groups.remove(m.vertex_groups[hb])
     return saved
 
 
 def _unfold_twist(rig, meshes, saved):
     if saved is None:
         return
-    for s in ("L", "R"):
-        if f"forearm_twist.{s}" in rig.data.bones:
-            rig.data.bones[f"forearm_twist.{s}"].use_deform = True
     by_name = {m.name: m for m in meshes}
-    for (mname, s), (t, f, locked) in saved.items():
+    for s in ("L", "R"):
+        for kind, _ in FOLDS:
+            if f"{kind}.{s}" in rig.data.bones:
+                rig.data.bones[f"{kind}.{s}"].use_deform = True
+    for mname, hb, h, before, locked in saved:
         m = by_name[mname]
-        fa = m.vertex_groups[f"forearm.{s}"]
-        for i in t:
-            if i in f:
-                fa.add([i], f[i], "REPLACE")
-            else:
-                fa.remove([i])
-        tw = m.vertex_groups.new(name=f"forearm_twist.{s}")
-        tw.lock_weight = locked
-        for i, w in t.items():
-            tw.add([i], w, "REPLACE")
+        for n, old in before.items():
+            vg = m.vertex_groups[n]
+            for i in h:
+                if i in old:
+                    vg.add([i], old[i], "REPLACE")
+                else:
+                    vg.remove([i])
+        vg = m.vertex_groups.new(name=hb)
+        vg.lock_weight = locked
+        for i, w in h.items():
+            vg.add([i], w, "REPLACE")
 
 
 def _paths(act):
@@ -319,8 +334,8 @@ def _remove_tracks(rig, tracks):
 
 TIPS = {
     "UNITY": ["Unity: Rig > Animation Type: Humanoid", "Model > tick Bake Axis Conversion"],
-    # Twist bones are folded into the forearms for Unity and Godot (their retargeting leaves extra
-    # bones still) and kept for Unreal, whose mannequin has the same twist bones.
+    # Twist and shoulder helpers are folded into the bones they follow for Unity and Godot (their
+    # retargeting leaves extra bones still, FOLDS) and kept for Unreal, which plays them as keyed.
     "UNREAL": ["Unreal: import as Skeletal Mesh", "UE mannequin clips retarget by name"],
     "GODOT": ["Godot: Advanced Import > Skeleton3D", "Bone Map: SkeletonProfileHumanoid"],
 }

@@ -770,6 +770,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         Wb = smooth(voxel_skin.bone_weights(Vb, Tb_local, Vb, segs, height), Tb_local,
                     passes(Vb, Tb_local, height))
         rep.add("weights from distance through the body")
+        _swung(Wb, Vb, Tb_local, rig, names, rep)
     elif len(Vb) > LIGHT:
         Vd, Td = decimated(context, Vb, Tb_local, LIGHT / len(Vb))
         Wd = smooth(_body_heat(context, rig, Vd, Td, names, height, rep, Vb, body_systems), Td,
@@ -1622,6 +1623,10 @@ def _joint_pieces(W, P, piece, rig, names, stiff, skip):
     head = {j: np.array(mw @ rig.data.bones[names[j]].head_local) for j in parent}
     tail = {j: np.array(mw @ rig.data.bones[names[j]].tail_local) for j in parent}
     length = {j: float(np.linalg.norm(tail[j] - head[j])) for j in parent}
+    # The shoulder helper counts as the upper arm: a hanging arm's pauldron copies the body's
+    # chest/helper/arm blend, and split three ways it never had two bones carrying 80%.
+    as_arm = [(j, col[f"upperarm.{names[j][-1]}"]) for j in range(len(names))
+              if role[j] == "upperarm_swing" and f"upperarm.{names[j][-1]}" in col]
     ids, inv, cnt = np.unique(piece, return_inverse=True, return_counts=True)
     big = int(np.argmax(cnt))
     for k, pc in enumerate(ids):
@@ -1631,6 +1636,9 @@ def _joint_pieces(W, P, piece, rig, names, stiff, skip):
         if m.sum() < 3:
             continue
         S = W[m].sum(0)
+        for h, u in as_arm:
+            S[u] += S[h]
+            S[h] = 0.0
         a, b = np.argsort(-S)[:2]
         tot = S.sum()
         if S[b] < 0.25 * tot or S[a] + S[b] < 0.8 * tot:
@@ -1911,9 +1919,11 @@ def _twist_ramp(W, P, rig, names):
 
 SWING_REACH = 1.3  # how far around its shoulder the helper's blend reaches, in upper arm lengths
 SWING_ARM = 0.3  # share of the way down the upper arm from which its skin follows it alone
-# Degrees below horizontal past which an arm hangs at the body's side (arms-down bodies 77; A poses
-# 55 to 66, which the blend made tear raised: their shoulders are open already).
-SWING_HANG = 70
+# Degrees below horizontal over which an arm comes to hang at the body's side (arms-down bodies 77;
+# A poses 55 to 66, which the blend made tear raised: their shoulders are open already). The blend
+# fades in across them, per arm, so two bodies a degree apart get nearly the same shoulders.
+SWING_HANG = (66.0, 76.0)
+SWING_TORSO = ("pelvis", "spine")  # with the arm's own clavicle, the bones the blend counts as chest
 ARMED = 0.95  # past there, skin bone heat gives at least this much of the arm stays as it is
 SWING_DEEP = 0.5  # and past here, all the arm's own skin (most of it on the arm): its middle must not lag
 
@@ -1939,7 +1949,9 @@ def _swing(W, P, T, rig, names, mask):
     SWING_ARM that bone heat already gives the arm (ARMED), and all of it past SWING_DEEP, stays
     put; anchored at bone heat's in-between values in the armpit's crease, the field stepped there
     and tore. Runs before the practice-pose fit, which then shapes the three-way blend to every
-    pose (run after it, the fold tore again). Returns a mask of the points changed."""
+    pose (run after it, the fold tore again). Chest means the spine chain and the arm's clavicle
+    only. The blend fades in as the arm hangs lower (SWING_HANG). Returns a mask of the points
+    changed."""
     col = {n: j for j, n in enumerate(names)}
     mw = rig.matrix_world
     kinds = [n.partition(".")[0].split("_0")[0] for n in names]
@@ -1953,10 +1965,17 @@ def _swing(W, P, T, rig, names, mask):
         J, E = np.array(mw @ b.head_local), np.array(mw @ b.tail_local)
         d = E - J
         Lb = float(np.linalg.norm(d))
-        if Lb < 1e-9 or np.degrees(np.arcsin(np.clip(-d[2] / Lb, -1, 1))) <= SWING_HANG:
+        if Lb < 1e-9:
+            continue
+        hang = np.degrees(np.arcsin(np.clip(-d[2] / Lb, -1, 1)))
+        fade = float(np.clip((hang - SWING_HANG[0]) / (SWING_HANG[1] - SWING_HANG[0]), 0.0, 1.0))
+        fade = fade * fade * (3 - 2 * fade)
+        if fade <= 0.0:
             continue
         arm = np.array([k in ARM_BONES and n.endswith(f".{s}") for k, n in zip(kinds, names)])
-        torso = np.array([k not in ARM_BONES + LEG_BONES for k in kinds])
+        # Only the spine chain and this arm's clavicle: neck, head (a hunched creature's jaw by the
+        # shoulder), parts, props and the other arm keep their weights, as the legs do.
+        torso = np.array([k in SWING_TORSO or n == f"clavicle.{s}" for k, n in zip(kinds, names)])
         a, t = W[:, arm].sum(1), W[:, torso].sum(1)
         x = ((P - J) @ d) / (Lb * Lb)
         r = np.linalg.norm(P - J, axis=1)
@@ -2002,13 +2021,13 @@ def _swing(W, P, T, rig, names, mask):
         cl = col.get(f"clavicle.{s}")
         if cl is not None:
             share[ts[:, 0] <= 1e-9, list(np.flatnonzero(torso)).index(cl)] = 1.0
-        mass = a[fi] + t[fi]  # bones of neither (a leg's) keep theirs
+        mass = a[fi] + t[fi]  # bones of neither (a leg's, the neck's, a part's) keep theirs
         new = rows.copy()
         new[:, arm] = 0.0
         new[:, torso] = share * (mass * (1 - f) ** 2)[:, None]
         new[:, h] += mass * 2 * f * (1 - f)
         new[:, u] += mass * f * f
-        W[fi] = new
+        W[fi] = fade * new + (1 - fade) * rows
         total |= free
     return total
 
