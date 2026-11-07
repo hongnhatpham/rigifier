@@ -924,24 +924,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         if eased:
             rep.add(f"{eased} points eased where a check pose would tear an edge ({time.time() - t0:.1f} s)")
 
-    def touches(idx, j, pc):
-        """Whether any of points idx (of piece pc) lies on another piece's skin that bone j leads.
-        Only pieces with no bone inside (hair, a braid): a plate split between a bone inside it and
-        a far one (a robot's shoulder shell, half on the waist) touches skin of both, and tore."""
-        if pc in holders:
-            return False
-        for i in idx:
-            for loc, _, f, _ in bvh.find_nearest_range(Vector(Vw[i]), TOUCH * height):
-                if tri_piece[f] == pc:
-                    continue
-                a, b, c = Tw[f]
-                bc = _barycentric(np.array([loc]), Vw[a][None], Vw[b][None], Vw[c][None])[0]
-                w = bc[0] * W[a] + bc[1] * W[b] + bc[2] * W[c]
-                if w[j] >= 0.5 * w.sum() > 0:
-                    return True
-        return False
-
-    trimmed = _near_bones(W, piece, rig, names, stiff, set(layers), touches=touches)
+    trimmed = _near_bones(W, piece, rig, names, stiff, set(layers))
     if trimmed:
         rep.add(f"{trimmed} points of pieces let go of bones far along the chain from the one they follow")
     plated = _plates(W, piece, {pc: js for pc, js in held.items() if pc not in layers}, stiff,
@@ -1532,17 +1515,15 @@ def _plates(W, piece, hard, stiff, loose=(), P=None, joints=None):
     return rows
 
 
-def _near_bones(W, piece, rig, names, stiff, skip, share=0.5, touches=None):
+def _near_bones(W, piece, rig, names, stiff, skip, share=0.5):
     """A piece other than the body (a backpack, an armour plate, a mech's foot) that mostly follows
     one bone (`share` of its weight or more) keeps weight only on bones reached from it through
     neighbours (parent, children, siblings) that carry a tenth of the piece or more, and on those
     neighbours. Bone heat also hands a piece bones further along the chain, which move apart from
     it: a backpack on the chest took some neck and head and tore when the head turned; a mech's
     foot plate a third of the thigh (through a shin with 7%) and tore squatting. A boot from shin
-    to toes keeps them all. A far bone that carries under a quarter of the piece stays where the
-    piece is fixed to skin that bone leads (`touches(points, bone, piece)`): a braid led by the
-    chest is sewn to the scalp at its root, and without the head there it tore off the scalp when
-    the head turned. Not clothes (`skip`) or the biggest piece. Returns how many points changed."""
+    to toes keeps them all. Not clothes (`skip`) or the biggest piece. Returns how many points
+    changed."""
     col = {n: j for j, n in enumerate(names)}
     near = {}
     for j, n in enumerate(names):
@@ -1575,10 +1556,6 @@ def _near_bones(W, piece, rig, names, stiff, skip, share=0.5, touches=None):
                     grow.append(i)
         far = np.ones(W.shape[1], bool)
         far[list(keep)] = False
-        if touches is not None:  # a root, a quarter of the piece at most: a shell half on the waist tore
-            for j in np.flatnonzero(far & (W[m] > 0).any(0) & (S < 0.25 * S.sum())):
-                if touches(m[W[m, j] > 0], j, pc):
-                    far[j] = False
         if not (W[m][:, far] > 0).any():
             continue
         sub = W[m]
