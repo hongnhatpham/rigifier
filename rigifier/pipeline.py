@@ -332,11 +332,13 @@ def apply_joints(context, rig, max_influences=4):
     context.view_layer.objects.active = rig
     rig.data.use_mirror_x = False
     bpy.ops.object.mode_set(mode="EDIT")
-    tol = 1e-4 * float(rig.get("rf_height", 1.8))
+    # A real move of an arm bone, not a nudge: a clavicle moved, or a parent dragging the upper
+    # arm's head a little, must not skin stub arms over a walker's hips.
+    tol = 0.01 * float(rig.get("rf_height", 1.8))
     for b in rig.data.edit_bones:
         if b.use_deform and "rf_z" in b:
             b.align_roll(Vector(b["rf_z"]))
-        stub = b.get("rf_stub")
+        stub = b.get("rf_stub") if str(b.get(skeleton.ROLE, "")).partition(".")[0] in ("upperarm", "forearm") else None
         if stub is not None and ((b.head - Vector(stub[:3])).length > tol or (b.tail - Vector(stub[3:])).length > tol):
             rig["rf_no_arms"] = 0  # the user moved the stub arms onto real ones: trust them and skin them
     bpy.ops.object.mode_set(mode="OBJECT")

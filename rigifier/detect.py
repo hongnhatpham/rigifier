@@ -1057,7 +1057,13 @@ def _arm_piece_end(b, sign, cx, S, t_up):
     if not ok.any():
         return None
     k = int(np.flatnonzero(ok)[np.argmin(inner[ok])])
-    return (lo[k, 0] if sign > 0 else hi[k, 0]), 0.5 * (lo[k, 2] + hi[k, 2])
+    x = lo[k, 0] if sign > 0 else hi[k, 0]
+    # Its inner end hidden inside the torso: body in front of it and behind it there (a strap or a
+    # prop behind the shoulder, seen only from the front, is not the arm).
+    q = b.pts(x - 2 * pad, x + 2 * pad, lo[k, 2], hi[k, 2])
+    if len(q) == 0 or q[:, 1].min() > lo[k, 1] - pad or q[:, 1].max() < hi[k, 1] + pad:
+        return None
+    return x, 0.5 * (lo[k, 2] + hi[k, 2])
 
 
 def _arm(b, side, sign, cx, c, tip2, k_ap, neck_base_z, want_fingers):
@@ -1283,7 +1289,9 @@ def _arm_hanging(b, side, sign, cx, c, neck_base_z, want_fingers, crotch_z):
                     torso_pts.append(torso[2])
                 if z < crotch_z:  # a hand by the thigh has the thigh beside it; a leg has nothing
                     beside.append(any(
-                        lp is not near and (lp[0][0] - cx) * sign > 0 and lp[1] > 0.5 * near[1]
+                        # clearly on its side, not across the middle (a robe's one curve is beside
+                        # neither arm)
+                        lp is not near and (lp[0][0] - cx) * sign > max(0.6 * lp[1], 0.02 * H) and lp[1] > 0.5 * near[1]
                         and np.linalg.norm(lp[0][[0, 1]] - near[0][[0, 1]]) > max(lp[1], near[1])
                         for lp in loops))
             else:
