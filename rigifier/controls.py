@@ -15,7 +15,7 @@ import numpy as np
 from mathutils import Vector
 
 from . import parts
-from .skeleton import FINGER_BONES, ROLE
+from .skeleton import FINGER_BONES, ROLE, SWING, swing_mid, swing_pole
 
 WIDGETS = "RF_Widgets"
 GEN = "rf_gen"  # tag on every bone the builder makes; untagged bones are the user's and survive
@@ -303,6 +303,17 @@ def build(context, rig, verts=None):
             b.parent = made["c_root"]
             made[b.name] = b
 
+        # Shoulder helper's mechanism (see _setup_pose): an aim bone on the clavicle pointing from
+        # the neck out to the shoulder (swing_pole), and a tip on it halfway between that and the
+        # helper's rest direction.
+        sw = roles.get(f"upperarm_swing.{s}")
+        if sw is not None and f"clavicle.{s}" in roles:
+            pole = swing_pole(s, sw.head, roles["head"].head if "head" in roles else None)
+            ln = max(sw.length, 1e-3 * height)
+            aim = flat(f"mch_swing_aim.{s}", sw.head.copy(), pole * ln)
+            aim.parent = roles[f"clavicle.{s}"]
+            mid = swing_mid(pole, sw.tail - sw.head)
+            flat(f"mch_swing_tip.{s}", sw.head + mid * ln, mid * 0.25 * ln, f"mch_swing_aim.{s}")
         if f"eye.{s}" in roles:
             new(f"c_eye.{s}", roles[f"eye.{s}"], "c_head")
         for f in FINGER_BONES:
@@ -457,6 +468,20 @@ def _setup_pose(rig, shapes, radii, height):
             c.owner_space = c.target_space = "LOCAL"
             d = pb[twist].constraints.new("DAMPED_TRACK")
             d.target, d.subtarget, d.track_axis = rig, f"hand.{s}", "TRACK_Y"
+        swing, aim, tip = f"upperarm_swing.{s}", f"mch_swing_aim.{s}", f"mch_swing_tip.{s}"
+        if swing in pb and aim in pb:
+            # Half of the upper arm's swing, never its twist. The aim turns half of the way from
+            # its pole toward the upper arm's tail, carrying the tip, which lies along the helper
+            # at rest; the helper points at the tip. Only an arm pointing into the neck and head
+            # (opposite the aim) is ambiguous, so the helper turns smoothly wherever an arm goes
+            # (a Damped Track straight from the hanging arm flipped just past straight up).
+            d = pb[aim].constraints.new("DAMPED_TRACK")
+            d.target, d.subtarget, d.track_axis, d.head_tail = rig, f"upperarm.{s}", "TRACK_Y", 1.0
+            d.influence = SWING
+            d = pb[swing].constraints.new("DAMPED_TRACK")
+            d.target, d.subtarget, d.track_axis = rig, tip, "TRACK_Y"
+            put(aim, "Mechanism")
+            put(tip, "Mechanism")
         if f"c_eye.{s}" in pb:
             copy(f"eye.{s}", f"c_eye.{s}")
             look(f"c_eye.{s}", "ring", bones[f"eye.{s}"].length * 1.1)

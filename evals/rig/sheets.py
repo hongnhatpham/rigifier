@@ -38,6 +38,10 @@ def render(folder):
     tmp = os.path.join(folder, "tmp")
     os.makedirs(tmp, exist_ok=True)
     scene = bpy.context.scene
+    for o in bpy.data.objects:  # render what was measured: deformers the key switched off stay off
+        for md in getattr(o, "modifiers", ()):
+            if not md.show_viewport:
+                md.show_render = False
     if hasattr(scene.render.image_settings, "media_type"):  # a scene set to save video offers no PNG
         scene.render.image_settings.media_type = "IMAGE"
     for m in meshes:

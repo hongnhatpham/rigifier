@@ -10,6 +10,16 @@ from mathutils import Vector
 
 ROLE = "rf_role"
 
+# Helper bones the rig drives from other bones (constraints, controls.py): they carry skin but get it
+# from a rule in skin.py, never from bone heat, and have no controls of their own.
+HELPERS = ("forearm_twist", "upperarm_swing")
+SWING = 0.5  # share of the upper arm's swing (not its twist) the shoulder helper takes
+SWING_LENGTH = 0.3  # the helper reaches this share of the way down the upper arm
+
+
+def helper(role) -> bool:
+    return str(role).partition(".")[0] in HELPERS
+
 FINGER_BONES = ("thumb", "index", "middle", "ring", "pinky")
 
 # role: (Unreal, Unity, Godot). Unity and Godot follow their humanoid profiles, so the avatar or
@@ -28,6 +38,7 @@ _SIDED = {
     "upperarm": ("upperarm_{s}", "{S}UpperArm", "{S}UpperArm"),
     "forearm": ("lowerarm_{s}", "{S}LowerArm", "{S}LowerArm"),
     "forearm_twist": ("lowerarm_twist_01_{s}", "{S}LowerArmTwist", "{S}LowerArmTwist"),
+    "upperarm_swing": ("upperarm_swing_{s}", "{S}UpperArmSwing", "{S}UpperArmSwing"),
     "hand": ("hand_{s}", "{S}Hand", "{S}Hand"),
     "thigh": ("thigh_{s}", "{S}UpperLeg", "{S}UpperLeg"),
     "shin": ("calf_{s}", "{S}LowerLeg", "{S}LowerLeg"),
@@ -80,6 +91,11 @@ def bone_table(joints):
             # Twist helper over the wrist half of the forearm: it turns with the hand, and the
             # forearm's skin ramps onto it, so a turned wrist twists the forearm instead of pinching.
             (f"forearm_twist.{s}", f"forearm.{s}", f"forearm_mid.{s}", f"wrist.{s}", False, "back"),
+            # Shoulder helper: on the clavicle, it turns part of the way (SWING) toward where the
+            # upper arm points, never twisting. Skin between chest and arm blends through it, so an
+            # arm raised overhead from hanging (about 150 degrees) never blends two bones that far
+            # apart, which pinched the armpit flat.
+            (f"upperarm_swing.{s}", f"clavicle.{s}", f"shoulder.{s}", f"swing_end.{s}", False, "back"),
             (f"thigh.{s}", "pelvis", f"hip.{s}", f"knee.{s}", False, "front"),
             (f"shin.{s}", f"thigh.{s}", f"knee.{s}", f"ankle.{s}", True, "front"),
             (f"foot.{s}", f"shin.{s}", f"ankle.{s}", f"ball.{s}", True, "up"),
@@ -108,12 +124,42 @@ def _roll_target(kind, role, joints):
     return Vector(n) if n is not None else Vector((0, 0, 1))
 
 
+def swing_tail(shoulder, elbow):
+    """Where the shoulder helper ends: toward the elbow, so its Damped Track starts at rest."""
+    return shoulder + SWING_LENGTH * (elbow - shoulder)
+
+
+def swing_pole(side, shoulder=None, neck=None):
+    """The rig-space direction the shoulder helper's swing is measured from: from the top of the
+    neck (the head bone's head) out to the shoulder. Half of a turn is ambiguous only for the
+    direction opposite where it is measured from: measured from a hanging arm, that lay 13 degrees
+    past straight up (an overhead reach) and the helper flipped front to back. Opposite this pole
+    lies the neck and head, where no upper arm points; and the nearer the pole to the hanging arm,
+    the closer the helper keeps to half of the arm's turn (level out to the side, it lay 30 degrees
+    off in an arm raised forward). Without a neck: level, out to the side (opposite: the chest)."""
+    out = Vector((1.0 if side == "L" else -1.0, 0.0, 0.0))
+    if shoulder is not None and neck is not None:
+        v = Vector(shoulder) - Vector(neck)
+        if v.length > 1e-9 and v.normalized().dot(out) > 0.2:
+            return v.normalized()
+    return out
+
+
+def swing_mid(pole, rest):
+    """Unit direction halfway between the pole and the helper's rest direction (the mechanism's tip:
+    turned half of the way from the pole to the hanging arm, it lies along the helper at rest)."""
+    pole, rest = Vector(pole).normalized(), Vector(rest).normalized()
+    m = pole + rest
+    return m.normalized() if m.length > 1e-6 else pole
+
+
 def build_deform(arm, joints, height):
     """Create the deform bones in edit mode on armature data `arm` from detected joints."""
     joints = dict(joints)
     for s in ("L", "R"):
         if f"elbow.{s}" in joints:
             joints[f"forearm_mid.{s}"] = 0.5 * (Vector(joints[f"elbow.{s}"]) + Vector(joints[f"wrist.{s}"]))
+            joints[f"swing_end.{s}"] = swing_tail(Vector(joints[f"shoulder.{s}"]), Vector(joints[f"elbow.{s}"]))
     eb = arm.edit_bones
     made = {}
     for role, parent, head, tail, connect, roll in bone_table(joints):
