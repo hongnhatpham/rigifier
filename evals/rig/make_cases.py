@@ -75,6 +75,19 @@ CHARACTERS = {
     "oga_grapple_girl": ("new/oga_grapple_girl.blend", True, "ARTIST", None),
     "oga_knight_mid": ("new/oga_knight_mid.blend", True, "ARTIST", None),
     "oga_very_low_poly": ("new/oga_very_low_poly.blend", True, "ARTIST", None),
+    # Added 2026-11-08, chibi game characters with props. KayKit Character Pack: Adventurers 1.0 (Kay
+    # Lousberg, CC0), which attaches every weapon at once: one loadout each. Barbarian: one-handed axe,
+    # round shield, hat, cape. Mage: two-handed staff, hat, cape. Rogue: knife and cape; hooded: one-handed
+    # crossbow and cape (the hood is part of its head).
+    "kk_barbarian": ("artists/kk_barbarian/model.glb", True, "ARTIST",
+                     ["1H_Axe", "Barbarian_Round_Shield", "Barbarian_Hat", "Barbarian_Cape"]),
+    "kk_mage": ("artists/kk_mage/model.glb", True, "ARTIST", ["2H_Staff", "Mage_Hat", "Mage_Cape"]),
+    "kk_rogue": ("artists/kk_rogue/model.glb", True, "ARTIST", ["Knife", "Rogue_Cape"]),
+    "kk_rogue_hooded": ("artists/kk_rogue_hooded/model.glb", True, "ARTIST", ["1H_Crossbow", "Rogue_Cape"]),
+    # Kenney Mini Characters 2.0 (kenney.nl, CC0): no props; the answer has shoulders and hips only.
+    "kenney_male_a": ("artists/kenney_male_a/model.glb", True, "ARTIST", None),
+    "kenney_female_b": ("artists/kenney_female_b/model.glb", True, "ARTIST", None),
+    "kenney_male_e": ("artists/kenney_male_e/model.glb", True, "ARTIST", None),
 }
 # Artist files whose rest pose lies the character down are no longer stood up here: Rig Character
 # stands a lying character up itself (Hong, 2026-11-05), so brain_stem tests that. A case may still
