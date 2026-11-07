@@ -626,8 +626,10 @@ def _layers(V, T, piece, tri_piece, held, segs, bvh, height):
         fn /= np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-12)
         if np.median(np.einsum("ij,ij->i", N[test[ok]], fn)) < PARALLEL:
             continue
-        if len(test) < len(idx):
-            face, spot = _under(V, idx, pc, tri_piece, covers, segs, bvh, height)
+        # The skin under it toward the bones it wraps: toward the nearest bone of all, an armour
+        # shell's side by the armpit looked at the upper arm and took the arm's skin, and tore
+        # raising the arm.
+        face, spot = _under(V, idx, pc, tri_piece, covers, [segs[j] for j in sorted(held[pc])], bvh, height)
         out[pc] = (idx, face, spot)
     return out
 
@@ -900,7 +902,10 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     # the belly and thighs in squat and twist (renders), though no check fails on it.
     coarse = float(np.linalg.norm(Vb[Tb_local[:, 0]] - Vb[Tb_local[:, 1]], axis=1).mean()) > 1.5 * EDGE * height
     if coarse:
-        _limb_roots(W, Vw, rig, names)
+        # Not a layer around the trunk alone (an armour shell holding the spine, no arm bone): by
+        # the armpit it lies nearer the upper arm, and taken for arm skin its edge followed the arm.
+        armless = [pc for pc in layers if not any(names[j].partition(".")[0].split("_0")[0] in ARM_BONES for j in held[pc])]
+        _limb_roots(W, Vw, rig, names, np.isin(piece, armless))
         _hip_tops(W, Vw, rig, names)
     _crotch(W, Vw, Tw, names, height, piece)
     cores = _limb_cores(W, Vw, Tw, rig, names, stiff)
@@ -926,7 +931,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
                      set(np.unique(piece[bending & coarse]).tolist()), Vw, np.array([h for h, _ in _bone_segments(rig, names)]))
     jointed = _joint_pieces(W, Vw, piece, rig, names, stiff, set(layers))
     if jointed.any():
-        rep.add(f"{len(np.unique(piece[jointed]))} piece(s) at a joint ride the bone below it")
+        rep.add(f"{len(np.unique(piece[jointed]))} piece(s) at a joint ride one of its bones")
     plated = plated | jointed
     if plated.any():
         rides = [names[int(W[plated & (piece == pc)][0].argmax())] for pc in np.unique(piece[plated])]
@@ -1326,7 +1331,7 @@ def _fill(W, T, holes, passes=4):
 LIMB_FADE = 0.35  # share of an upper arm past which its skin no longer follows the torso
 
 
-def _limb_roots(W, P, rig, names):
+def _limb_roots(W, P, rig, names, skip=None):
     """Skin that mostly follows an upper arm lets go of the torso's bones (clavicle, spine) by
     LIMB_FADE of the way down the arm. Bone heat and smoothing carry the shoulder's blend down a
     coarse arm's few rings, and raised, that skin lags its bone. (The same for thighs cost the hips
@@ -1349,7 +1354,7 @@ def _limb_roots(W, P, rig, names):
             h, t = np.array(mw @ b.head_local), np.array(mw @ b.tail_local)
             d = t - h
             u = ((P - h) @ d) / max(d @ d, 1e-12)
-            m = (W.argmax(1) == j) & (u > 0)
+            m = (W.argmax(1) == j) & (u > 0) & (True if skip is None else ~skip)
             if m.any():
                 rows = np.flatnonzero(m)
                 m[rows[~arm[nearest_bone(P[rows], segs)]]] = False
@@ -1483,8 +1488,9 @@ def _plates(W, piece, hard, stiff, loose=(), P=None, joints=None):
     rather than around one (no joint, `joints` heads, inside its box): a thin plate on a mech's
     foot (foot 0.69, shin 0.31) tore squatting, where a shoe's collar round the ankle must bend; a
     skirt or a cape, spread over several bones, bends. Coarse meshes only: on a dense body a shoe's
-    parts made rigid tore squatting. A piece around a joint (a hip block over
-    the thighs' tops, a knee ball) keeps its blend. Returns a mask of the points made rigid."""
+    parts made rigid tore squatting. A piece around a joint (a hip block over the thighs' tops, a
+    knee ball) is not a plate: `_joint_pieces` picks the bone it rides. Returns a mask of the points
+    made rigid."""
     out = np.zeros(len(W), bool)
     if not hard and not loose:
         return out
@@ -1570,11 +1576,13 @@ LIMB_JOINTS = {("pelvis", "thigh"), ("thigh", "shin"), ("shin", "foot"), ("clavi
 def _joint_pieces(W, P, piece, rig, names, stiff, skip):
     """A piece split between a limb bone and its parent (each a quarter or more: a mech's hip block,
     a strut from the pelvis to the hip, a piston at the knee) whose middle lies near the joint
-    (within 1.5 times its own reach: a mech's hip struts sit 1.3 times out) rides the child bone
+    (within 1.5 times its own reach: a mech's hip struts sit 1.3 times out) rides one of them
     alone: turning about the joint, near its own middle, moves it little, where blended it stretched
-    between the two and tore. Only pieces under half the child bone's length across (not a whole
-    leg piece bending at the knee), and not clothes (`skip`) or the biggest piece. Returns a mask
-    of the points made rigid."""
+    between the two and tore. It rides the child bone, unless its middle lies well up the parent's
+    side (over a quarter of the child bone above the joint: a pouch on a belt over the hip, half a
+    thigh up, rides the pelvis; a mech's struts sit a tenth of a bone up at most). Only pieces under
+    half the child bone's length across (not a whole leg piece bending at the knee), and not
+    clothes (`skip`) or the biggest piece. Returns a mask of the points made rigid."""
     out = np.zeros(len(W), bool)
     col = {n: j for j, n in enumerate(names)}
     role = {j: str(rig.data.bones[n].get(ROLE, "")).partition(".")[0] for j, n in enumerate(names)}
@@ -1587,7 +1595,8 @@ def _joint_pieces(W, P, piece, rig, names, stiff, skip):
         return out
     mw = rig.matrix_world
     head = {j: np.array(mw @ rig.data.bones[names[j]].head_local) for j in parent}
-    length = {j: rig.data.bones[names[j]].length * mw.to_scale()[0] for j in parent}
+    tail = {j: np.array(mw @ rig.data.bones[names[j]].tail_local) for j in parent}
+    length = {j: float(np.linalg.norm(tail[j] - head[j])) for j in parent}
     ids, inv, cnt = np.unique(piece, return_inverse=True, return_counts=True)
     big = int(np.argmax(cnt))
     for k, pc in enumerate(ids):
@@ -1605,12 +1614,14 @@ def _joint_pieces(W, P, piece, rig, names, stiff, skip):
         if child is None:
             continue
         lo, hi = P[m].min(0), P[m].max(0)
+        mid = 0.5 * (lo + hi)
         reach = 0.5 * float(np.linalg.norm(hi - lo))
-        if reach > 0.5 * length[child] or np.linalg.norm(head[child] - 0.5 * (lo + hi)) > 1.5 * reach:
+        if reach > 0.5 * length[child] or np.linalg.norm(head[child] - mid) > 1.5 * reach:
             continue
+        along = float((mid - head[child]) @ (tail[child] - head[child])) / max(length[child], 1e-12) ** 2
         r = np.flatnonzero(m)
         W[r] = 0.0
-        W[r, child] = 1.0
+        W[r, parent[child] if along < -0.25 else child] = 1.0
         stiff[r] = True
         out[r] = True
     return out
@@ -1798,8 +1809,9 @@ def _limb_cores(W, P, T, rig, names, stiff=None):
         u = ((P - h) @ d) / max(d @ d, 1e-12)
         mid = np.minimum(u, 1 - u)
         rows = np.flatnonzero((mid > CORE_FADE[0]) & (True if stiff is None else ~stiff))
-        # A thigh of a few long edges (a box leg) has no rings to carry the blends at its ends.
-        if len(rows) < 8 or np.median(span[rows]) > 0.3 * np.linalg.norm(d):
+        # A thigh of a few long edges (a box leg, its points' longest edges 0.86 to 1.4 of the bone)
+        # has no rings to carry the blends at its ends; a game character's (0.3 to 0.45) has.
+        if len(rows) < 8 or np.median(span[rows]) > 0.5 * np.linalg.norm(d):
             continue
         own = np.linalg.norm(P[rows] - (h + np.clip(u[rows], 0, 1)[:, None] * d), axis=1)
         other = np.full(len(rows), np.inf)
@@ -1899,15 +1911,25 @@ def _write(ob, W, names, keep_rows=None, max_influences=4):
         if vg.name in names:
             ob.vertex_groups.remove(vg)
     q = np.round(W * 1000).astype(np.int32)
+    made = set()
     for j, n in enumerate(names):
         idx = np.flatnonzero(q[:, j])
         if len(idx) == 0 and n not in locked:
             continue
         vg = ob.vertex_groups.new(name=n)
         vg.lock_weight = n in locked
+        made.add(n)
         vals = q[idx, j]
         for u in np.unique(vals):
             vg.add(idx[vals == u].tolist(), float(u) / 1000.0, "REPLACE")
+    if any(m.type == "MIRROR" and m.use_mirror_vertex_groups for m in ob.modifiers):
+        # A Mirror modifier hands its copy the other side's group only when that group exists: a
+        # knight's armour, modelled as its left half, had no upperarm.R, so its right half followed
+        # the left arm and tore 15x raising it. Give every side's twin a group, empty if need be.
+        for n in sorted(made):
+            twin = n[:-2] + {".L": ".R", ".R": ".L"}[n[-2:]] if n[-2:] in (".L", ".R") else n
+            if twin in names and twin not in made:
+                ob.vertex_groups.new(name=twin)
 
 
 def _hook(ob, rig):

@@ -38,6 +38,8 @@ def render(folder):
     tmp = os.path.join(folder, "tmp")
     os.makedirs(tmp, exist_ok=True)
     scene = bpy.context.scene
+    if hasattr(scene.render.image_settings, "media_type"):  # a scene set to save video offers no PNG
+        scene.render.image_settings.media_type = "IMAGE"
     for m in meshes:
         m.color = (0.75, 0.72, 0.68, 1)
 

@@ -133,6 +133,7 @@ class Body:
         self.warnings: list[str] = []
         self._sliceable = None
         self._piece = None
+        self._boxes = None
         self.legs_join = False  # the legs' surfaces really meet where the slices found the crotch
         self.leg_seeds = {"L": [], "R": []}  # surface points of each leg's own curve, up the legs
         self.thighs = None  # each thigh's slice just under the crotch, when found by slicing
@@ -163,6 +164,17 @@ class Body:
             _, tri, _, Vh = self._sliceable
             self._piece = _components(len(Vh), tri)
         return int(self._piece[vid])
+
+    def piece_boxes(self):
+        """(lowest, highest) corners of each connected piece's box, one row a piece."""
+        if self._boxes is None:
+            self.piece(0)
+            Vh = self._sliceable[3]
+            o = np.argsort(self._piece, kind="stable")
+            lab = self._piece[o]
+            starts = np.flatnonzero(np.r_[True, lab[1:] != lab[:-1]])
+            self._boxes = (np.minimum.reduceat(Vh[o], starts), np.maximum.reduceat(Vh[o], starts))
+        return self._boxes
 
     def girth_at(self, p, d, reach):
         """Radius of the cross-section through p square to direction d (the curve nearest p)."""
@@ -961,6 +973,9 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
             "_foot_long": bool(h[1] - t[1] > 0.8 * shin_d)}
 
 
+PIECE_IN = 0.05  # how far (share of height) an arm piece's inner end may pull the shoulder in
+
+
 # --- arms --------------------------------------------------------------------------------------
 
 
@@ -1023,6 +1038,34 @@ def _armpit(b, sign, c, tip2):
     return None
 
 
+def _arm_piece_end(b, sign, cx, S, t_up):
+    """(x, z) of the inner end of an upper arm modelled as its own piece (a game mini's block arm
+    pushed into the side of its torso), or None. Seen from the front such an arm's root hides
+    behind whatever overlaps it (a block head above, a pelvis block below), but the piece ends
+    where its shoulder is. S: the shoulder (x, z) found from the silhouette, which must lie in the
+    piece; t_up: the arm's half thickness. Only pieces wholly on this side of the body, ending at
+    least 0.1 of the height from its middle (a sleeve sewn to the collar reaches further in), no
+    taller than the arm and longer along it than across (not a blockout's shoulder ball, around
+    the joint, nor a block hanging down)."""
+    lo, hi = b.piece_boxes()
+    pad = 0.005 * b.H
+    holds = ((lo[:, 0] - pad < S[0]) & (S[0] < hi[:, 0] + pad) & (lo[:, 2] - pad < S[1]) & (S[1] < hi[:, 2] + pad))
+    inner = lo[:, 0] if sign > 0 else -hi[:, 0]  # how far in each piece reaches, toward the middle
+    ext = hi - lo
+    ok = (holds & (inner - sign * cx > 0.1 * b.H) & (ext[:, 2] < 3.0 * t_up)
+          & (ext[:, 0] > 1.1 * np.maximum(ext[:, 1], ext[:, 2])))
+    if not ok.any():
+        return None
+    k = int(np.flatnonzero(ok)[np.argmin(inner[ok])])
+    x = lo[k, 0] if sign > 0 else hi[k, 0]
+    # Its inner end hidden inside the torso: body in front of it and behind it there (a strap or a
+    # prop behind the shoulder, seen only from the front, is not the arm).
+    q = b.pts(x - 2 * pad, x + 2 * pad, lo[k, 2], hi[k, 2])
+    if len(q) == 0 or q[:, 1].min() > lo[k, 1] - pad or q[:, 1].max() < hi[k, 1] + pad:
+        return None
+    return x, 0.5 * (lo[k, 2] + hi[k, 2])
+
+
 def _arm(b, side, sign, cx, c, tip2, k_ap, neck_base_z, want_fingers):
     H, vs, F = b.H, b.vs, b.F
     tx, tz = tip2
@@ -1072,6 +1115,14 @@ def _arm(b, side, sign, cx, c, tip2, k_ap, neck_base_z, want_fingers):
     else:
         sz = ap_z + 0.5 * t_up
     sz = float(np.clip(sz, ap_z + 0.2 * t_up, neck_base_z - 0.02 * H))
+    end = _arm_piece_end(b, sign, cx, (sx, sz), t_up)
+    if end is not None and (sx - end[0]) * sign > 0.02 * H:
+        # Toward the arm piece's inner end, at most PIECE_IN of the height: a game mini's arm pushed
+        # 0.1 of its height into a block torso pivots there, but a shoulder that deep inside the
+        # torso's outline folded the shoulder's skin raising the arm.
+        mv = np.array([end[0] - sx, end[1] - sz])
+        mv *= min(1.0, PIECE_IN * H / max(float(np.linalg.norm(mv)), 1e-12))
+        sx, sz = sx + mv[0], sz + mv[1]
 
     def ymid_near(px, pz, rad):
         q = b.pts(px - rad, px + rad, pz - rad, pz + rad)
@@ -1214,6 +1265,7 @@ def _arm_hanging(b, side, sign, cx, c, neck_base_z, want_fingers, crotch_z):
     z = neck_base_z - 0.04 * H
     step = 0.5 * vs
     arm_pts, levels, torso_pts = [], [], []
+    beside = []  # under the crotch: another curve of about its size lies apart from it, on its side
     while z > b.zmin + 0.2 * H:
         loops = b.loops_at(z, points=True)
         if loops:
@@ -1235,6 +1287,13 @@ def _arm_hanging(b, side, sign, cx, c, neck_base_z, want_fingers, crotch_z):
                 # for sure (a hand clasped at the middle is neither).
                 if torso is not near and z > crotch_z + 0.02 * H and torso[1] > 1.8 * near[1]:
                     torso_pts.append(torso[2])
+                if z < crotch_z:  # a hand by the thigh has the thigh beside it; a leg has nothing
+                    beside.append(any(
+                        # clearly on its side, not across the middle (a robe's one curve is beside
+                        # neither arm)
+                        lp is not near and (lp[0][0] - cx) * sign > max(0.6 * lp[1], 0.02 * H) and lp[1] > 0.5 * near[1]
+                        and np.linalg.norm(lp[0][[0, 1]] - near[0][[0, 1]]) > max(lp[1], near[1])
+                        for lp in loops))
             else:
                 out_loops = [lp for lp in loops if lp is not torso and (lp[0][0] - cx) * sign > 0.6 * half
                              and lp[1] < 0.8 * half]
@@ -1245,9 +1304,10 @@ def _arm_hanging(b, side, sign, cx, c, neck_base_z, want_fingers, crotch_z):
         z -= step
     if armpit is None or len(track) < 8:
         return None
-    if track[-1][0] < crotch_z - 0.1 * H:
-        # Followed down past the crotch nearly to the floor: a leg beside a body with no arms (a
-        # walker mech), not an arm. Hands hang at most a little under the crotch.
+    if track[-1][0] < crotch_z - 0.1 * H and sum(beside) < 0.5 * len(beside):
+        # Followed down well past the crotch as the only curve of its size on its side: a leg
+        # beside a body with no arms (a walker mech), not an arm. A long arm, a sleeve to the knees
+        # or a sword held point down hangs beside the thigh, a separate curve as big or bigger.
         b.no_arms.add(side)
         return None
     if arm_pts:
