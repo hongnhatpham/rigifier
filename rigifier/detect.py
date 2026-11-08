@@ -1563,14 +1563,24 @@ def _arm_chain(b, sign, cx, S, T, t_up):
     along = rel @ a
     perp = np.linalg.norm(rel - np.outer(along, a), axis=1)
     L = float((T - S) @ a)
-    reach = 2.5 * t_up  # a pad of armour round the upper arm lies further out than the bone
-    near = (perp < reach) & (along > -L) & (along < 1.05 * L)
+    reach = 1.5 * t_up
+    near = (perp < 2.5 * reach / 1.5) & (along > -L) & (along < 1.05 * L)
     ids = np.unique(lab[near])
     span = {}
+    e1 = _unit(np.cross(a, [0.0, 0.0, 1.0]) if abs(a[2]) < 0.9 else np.cross(a, [1.0, 0.0, 0.0]))
+    e2 = np.cross(a, e1)
     for p in ids:
         m = lab == p
-        if not (perp[m] < reach).all() or ((Vh[m, 0] - cx) * sign < 0.02 * b.H).any():
+        if ((Vh[m, 0] - cx) * sign < 0.02 * b.H).any():
             continue
+        if not (perp[m] < reach).all():
+            # Further out only a pad of armour wrapping the arm (its points round the arm's line, in six of
+            # eight directions, out to 2.5 arm thicknesses); a strap or a bow limb lies to one side.
+            q2 = rel[m] - np.outer(along[m], a)
+            ang = np.arctan2(q2 @ e2, q2 @ e1)
+            wraps = len(np.unique(np.floor((ang + np.pi) / (np.pi / 4)).astype(int) % 8)) >= 6
+            if not (wraps and (perp[m] < 2.5 * t_up).all()):
+                continue
         q = rel[m] - np.outer(along[m], a)
         e = np.ptp(q, axis=0)
         # Along the arm's line: its longest spread runs within 25 degrees of it.
