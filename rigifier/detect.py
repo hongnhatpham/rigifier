@@ -340,7 +340,9 @@ def _hat(V, T, lab=None):
     np.minimum.at(blo, tp, A.min(1))
     np.maximum.at(bhi, tp, A.max(1))
     w = bhi[:, 0] - blo[:, 0]
-    top = np.flatnonzero((bhi[:, 2] > hi[2] - 0.01 * H) & (blo[:, 2] > lo[2] + 0.3 * H))
+    # A hat sits on the head, starting in the top half: a body in one piece with its arms held out
+    # and its legs separate (from 0.3 of the height up) was taken for a brim, and lost its arms.
+    top = np.flatnonzero((bhi[:, 2] > hi[2] - 0.01 * H) & (blo[:, 2] > lo[2] + 0.45 * H))
     for k in top:
         # The head: a piece at least a tenth of the height wide whose top lies inside the hat's box;
         # the hat is far wider than it and than anything else beside it.
