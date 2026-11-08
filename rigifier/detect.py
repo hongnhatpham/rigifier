@@ -510,9 +510,13 @@ def detect(V, T, fingers=True):
     below = np.array([ws[:i].max() if i > 0 else 0 for i in range(n)])
     lo_i = int(0.45 * n)
     # The neck is above the hands in any rest pose; on long legs the waist under T-pose arms would
-    # pass for it.
+    # pass for it. Arms held out level bound it from below on their own, down to 0.3 of the way up:
+    # a chibi's head is half its height, and its neck (a skeleton mini's, 0.36 up) lay under 0.45,
+    # where the skull's lower half passed for it and the shoulders sank under the arms. (Not an A
+    # pose: its hands hang low, and the waist above them would pass for the neck.)
     if tip_top - crotch_k < 0.85 * n:
-        lo_i = max(lo_i, tip_top - crotch_k + 1)
+        level = not hanging and all(_level(w) for w, _ in walks.values())
+        lo_i = max(int(0.3 * n) if level else lo_i, tip_top - crotch_k + 1)
 
     def narrowest(lo):
         best, at = 9.0, None
@@ -1178,6 +1182,20 @@ def _walk(b, sign, c, tip2):
     return walk, float(np.median([t - bt + 1 for _, bt, t in walk[int(0.15 * n):max(int(0.5 * n), int(0.15 * n) + 1)]]))
 
 
+LEVEL = 15  # degrees from horizontal within which an arm walked in from its hand is held out level
+
+
+def _level(walk):
+    """Whether the outer half of an arm's walk (`_walk`) runs within LEVEL of horizontal (T poses
+    walk under 10 degrees, A poses over 23)."""
+    w = walk[:max(len(walk) // 2, 2)]
+    if len(w) < 3:
+        return False
+    x = np.array([i for i, _, _ in w], float)
+    y = np.array([0.5 * (p + q) for _, p, q in w])
+    return abs(float(np.polyfit(x, y, 1)[0])) < np.tan(np.radians(LEVEL))
+
+
 def _shoulder_line(b, walk, thick):
     """The row where the arm's upper outline, walked in from the hand, jumps up onto the head (a
     neck or a mech's cockpit), or None when it rises smoothly into the neck."""
@@ -1260,6 +1278,61 @@ def _arm_piece_end(b, sign, cx, S, t_up):
     return x, z, PIECE_IN
 
 
+def _arm_chain(b, sign, cx, S, T, t_up):
+    """(shoulder, elbow) of an arm built from rigid pieces end to end (a skeleton mini's bones: an
+    upper arm piece, a forearm piece starting where it ends, a hand), or None. Such an arm bends
+    only where its pieces meet: the elbow goes there, and the shoulder at the centre of the upper
+    piece's inner end, half its thickness in (a skeleton's humerus pushed into its ribcage pivots
+    0.03 of the height in from its end; the silhouette put the shoulder at the ribcage's side,
+    0.06 out, and the elbow 0.05 out, inside the forearm piece, which bent in its middle).
+    S: the shoulder found so far, which must lie in the upper piece; T: the hand's tip; t_up: the
+    arm's half thickness. Only thin pieces (not a block arm), wholly on this side, along the arm."""
+    if 2.0 * t_up >= BLOCK_ARM * b.H:
+        return None
+    b.piece(0)
+    Vh, lab = b._sliceable[3], b._piece
+    a = _unit(T - S)
+    rel = Vh - S
+    along = rel @ a
+    perp = np.linalg.norm(rel - np.outer(along, a), axis=1)
+    L = float((T - S) @ a)
+    reach = 1.5 * t_up
+    near = (perp < reach) & (along > -L) & (along < 1.05 * L)
+    ids = np.unique(lab[near])
+    span = {}
+    for p in ids:
+        m = lab == p
+        if not (perp[m] < reach).all() or ((Vh[m, 0] - cx) * sign < 0.02 * b.H).any():
+            continue
+        q = rel[m] - np.outer(along[m], a)
+        e = np.ptp(q, axis=0)
+        span[int(p)] = (float(along[m].min()), float(along[m].max()), float(np.sort(e)[1]))  # thickness: the box's lesser side square to the arm
+    up = [p for p, (lo, hi, th) in span.items() if lo <= 0.0 <= hi and th < BLOCK_ARM * b.H and hi - lo > 1.5 * th]
+    if len(up) != 1:
+        return None
+    lo, hi, th = span[up[0]]
+    if not 0.25 < (hi - lo) / max(L - lo, 1e-12) < 0.65:  # an upper arm alone, not the whole arm
+        return None
+    fore = [p for p, (l2, h2, _) in span.items()
+            if p != up[0] and lo + 0.5 * (hi - lo) < l2 < hi + 0.01 * b.H and h2 > hi + 0.3 * (hi - lo)]
+    if not fore:
+        return None
+    f = min(fore, key=lambda p: span[p][0])
+    l2, h2, _ = span[f]
+    # A hand piece starting where the forearm piece ends: the wrist bends there.
+    hand = [p for p, (l3, h3, _) in span.items()
+            if p not in (up[0], f) and l2 + 0.5 * (h2 - l2) < l3 < h2 + 0.01 * b.H and h3 > h2 + 0.3 * (h2 - l2)]
+    l3 = min((span[p][0] for p in hand), default=None)
+    m = np.isin(lab, up + [f] + hand)
+
+    def centre(s):  # middle of the arm's cross-section s along it
+        q = Vh[m & (np.abs(along - s) < 0.25 * th)]
+        return 0.5 * (q.min(0) + q.max(0)) if len(q) >= 3 else S + s * a
+
+    return (centre(lo + 0.5 * th), centre(0.5 * (hi + l2)),
+            centre(0.5 * (h2 + l3)) if l3 is not None else None)
+
+
 def _arm(b, side, sign, cx, c, tip2, k_ap, neck_base_z, want_fingers):
     H, vs, F = b.H, b.vs, b.F
     tx, tz = tip2
@@ -1328,6 +1401,9 @@ def _arm(b, side, sign, cx, c, tip2, k_ap, neck_base_z, want_fingers):
     S = np.array([sx, sy, sz])
     ty = ymid_near(tx - sign * 0.02 * H, tz, 0.03 * H)
     T = np.array([tx, ty if ty is not None else sy, tz])
+    chain = _arm_chain(b, sign, cx, S, T, t_up)
+    if chain is not None:
+        S = chain[0]
 
     # Girth along the arm: the wrist is the narrowest point before the hand widens.
     a = _unit(T - S)
@@ -1373,6 +1449,10 @@ def _arm(b, side, sign, cx, c, tip2, k_ap, neck_base_z, want_fingers):
     s_e = 0.56 * s_w
     elbow = centres[int(np.argmin(np.abs(steps - s_e)))] if s_e >= steps[0] else slab(s_e)[1]
     elbow = elbow if elbow is not None else S + s_e * a
+    if chain is not None:
+        elbow = chain[1]
+        if chain[2] is not None:
+            wrist = chain[2]
     elbow = _bend(S, np.array(elbow, float), np.array(wrist, float), np.array([0.0, 1.0, 0.0]), 0.015)
 
     out = {"shoulder": S, "elbow": elbow, "wrist": np.array(wrist, float)}
