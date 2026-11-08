@@ -512,6 +512,38 @@
     48.81
    ]
   },
+  "kk_skeleton_warrior": {
+   "arms_up": [
+    26.11,
+    0.68,
+    42.72
+   ],
+   "kick_side": [
+    6.33,
+    1.75,
+    21.1
+   ],
+   "reach": [
+    24.0,
+    0.77,
+    38.77
+   ],
+   "sit": [
+    8.7,
+    2.15,
+    31.38
+   ],
+   "squat": [
+    20.04,
+    1.86,
+    52.22
+   ],
+   "twist": [
+    28.22,
+    3.14,
+    72.78
+   ]
+  },
   "male_blockout": {
    "arms_up": [
     2.41,
@@ -1555,6 +1587,7 @@
   "kk_mage": 4240,
   "kk_rogue": 3889,
   "kk_rogue_hooded": 3770,
+  "kk_skeleton_warrior": 3792,
   "male_blockout": 4977,
   "male_realistic": 19475,
   "male_realistic_arms_down": 1229494,
@@ -1600,6 +1633,7 @@
   "kk_mage": 0.0517,
   "kk_rogue": 0.0567,
   "kk_rogue_hooded": 0.0546,
+  "kk_skeleton_warrior": 0.1172,
   "male_realistic_arms_down": 0.0158,
   "male_realistic_backwards": 0.0086,
   "male_realistic_legs_together": 0.0296,
