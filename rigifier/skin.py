@@ -919,6 +919,9 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         armless = [pc for pc in layers if not any(names[j].partition(".")[0].split("_0")[0] in ARM_BONES for j in held[pc])]
         _limb_roots(W, Vw, rig, names, np.isin(piece, armless))
         _hip_tops(W, Vw, rig, names)
+        hips = _trunk_hips(W, Vw, piece, set(layers), bvh, tri_piece, rig, names)
+        if hips:
+            rep.add(f"{hips} points of a trunk the legs are pushed into ride the pelvis")
     _crotch(W, Vw, Tw, names, height, piece)
     cores = _limb_cores(W, Vw, Tw, rig, names, stiff)
     if cores:
@@ -1826,6 +1829,53 @@ def _hip_tops(W, P, rig, names):
         rows += moved[:, None] * rows / rows.sum(1, keepdims=True)  # to the torso bones it already has
         W[np.ix_(np.flatnonzero(m), np.flatnonzero(torso))] = rows
         W[m, j] *= keep
+
+
+REACH_DOWN = 0.75  # how far down its thighs (in their lengths) a trunk piece must reach for its legs to turn inside it
+
+
+def _trunk_hips(W, P, piece, skip, bvh, tri_piece, rig, names):
+    """A trunk piece that the legs are separate pieces pushed up into (a game mini's shorts block
+    over its leg blocks, a skeleton's pelvis over its thigh bones) gives its thighs' weight to the
+    pelvis: the legs turn inside it about the hips, as a ball in its socket. Bone heat gave a
+    KayKit mini's whole shorts front 0.8 of the thighs up to its belt, and sitting, the thighs
+    swung that front down and tore the belt; spread up the front instead, the blend between two
+    bones turned that far apart collapsed the skin. The trunk piece holds the pelvis bone's middle
+    and not the thighs' ends by the knees (a body in one piece holds both), and reaches REACH_DOWN
+    of the way down the thighs. Not clothes (`skip`). Returns how many points changed."""
+    col = {n: j for j, n in enumerate(names)}
+    pelvis = next((j for j, n in enumerate(names) if rig.data.bones[n].get(ROLE) == "pelvis"), None)
+    thighs = [col[f"thigh.{s}"] for s in ("L", "R") if f"thigh.{s}" in col]
+    if pelvis is None or not thighs:
+        return 0
+    segs = _bone_segments(rig, names)
+    dirs = [Vector(d).normalized() for d in ((1, 0.013, 0.021), (-0.017, 1, 0.011), (0.019, -0.012, 1))]
+    h0, t0 = segs[pelvis]
+    up = (t0 - h0) / max(float(np.linalg.norm(t0 - h0)), 1e-12)
+    knees = set()
+    for j in thighs:
+        knees |= set(_inside(bvh, tri_piece, segs[j][0] + 0.9 * (segs[j][1] - segs[j][0]), dirs))
+    hip = np.mean([segs[j][0] for j in thighs], axis=0)
+    L = float(np.mean([np.linalg.norm(segs[j][1] - segs[j][0]) for j in thighs]))
+    around = set(_inside(bvh, tri_piece, 0.5 * (h0 + t0), dirs))
+    if around & knees:  # legs and trunk in one piece
+        return 0
+    changed = 0
+    for pc in around:
+        if pc in skip:
+            continue
+        m = piece == pc
+        bottom = float(((P[m] - hip) @ up).min())
+        # Most of the way down to the knees (a mini's shorts block 0.84 to 0.96 of a thigh, a
+        # skeleton's pelvis 0.83), so the legs turn inside it: shorts ending 0.58 of the way down
+        # over a realistic body's thighs (Phil's) must follow them, or the thighs' skin lags.
+        if bottom > -REACH_DOWN * L:
+            continue
+        rows = np.flatnonzero(m & (W[:, thighs].sum(1) > 0))
+        W[rows, pelvis] += W[np.ix_(rows, thighs)].sum(1)
+        W[np.ix_(rows, thighs)] = 0.0
+        changed += len(rows)
+    return changed
 
 
 CORE = 0.9  # least share of a thigh's middle skin the thigh carries
