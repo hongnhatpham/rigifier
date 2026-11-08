@@ -312,28 +312,47 @@ def _props(V, T, lab=None):
     # The centre line from the legs, which nothing is held against: halfway between the tenth and
     # ninetieth area percentiles of the surface low down (two legs: the median falls in the gap).
     cen = A.mean(1)
-    low = (cen[:, 2] > lo[2] + 0.03 * H) & (cen[:, 2] < lo[2] + 0.3 * H)
-    if low.sum() < 8:
+
+    def centre_of(z0, z1):
+        m = (cen[:, 2] > lo[2] + z0 * H) & (cen[:, 2] < lo[2] + z1 * H)
+        if m.sum() < 8:
+            return None
+        o = np.argsort(cen[m, 0])
+        cw = np.cumsum(area[m][o])
+        xs = cen[m, 0][o]
+        return 0.5 * float(xs[np.searchsorted(cw, 0.1 * cw[-1])] + xs[np.searchsorted(cw, 0.9 * cw[-1])])
+    cx = centre_of(0.03, 0.3)
+    if cx is None:
         return None
-    o = np.argsort(cen[low, 0])
-    cw = np.cumsum(area[low][o])
-    xs = cen[low, 0][o]
-    cx = 0.5 * float(xs[np.searchsorted(cw, 0.1 * cw[-1])] + xs[np.searchsorted(cw, 0.9 * cw[-1])])
-    mlo = blo.copy()
-    mhi = bhi.copy()
-    mlo[:, 0], mhi[:, 0] = 2 * cx - bhi[:, 0], 2 * cx - blo[:, 0]
     pad = 0.005 * H  # flat pieces still have some volume to overlap
     vol = lambda a, b: np.prod(np.maximum(b - a + 2 * pad, 0.0), axis=-1)  # noqa: E731
-    inter = vol(np.maximum(mlo[:, None], blo[None]), np.minimum(mhi[:, None], bhi[None]))
-    iou = inter / np.maximum(vol(mlo, mhi)[:, None] + vol(blo, bhi)[None] - inter, 1e-30)
-    # Or, for small pieces modelled a little off (a blockout's fingers): a piece of about the same
-    # size where the mirror image lands. A piece near the middle (a crest on the head) may sit as
-    # far off its own mirror image as half its size.
     size = np.linalg.norm(bhi - blo, axis=1)
-    near = np.linalg.norm(0.5 * (mlo + mhi)[:, None] - 0.5 * (blo + bhi)[None], axis=2)
     alike = np.linalg.norm((bhi - blo)[:, None] - (bhi - blo)[None], axis=2)
     loose = (0.5 * size + 0.02 * H)[:, None]
-    twin = ((iou > 0.3) | ((near < loose) & (alike < loose))).any(1)
+
+    def mirrored(cx):
+        """(twin per piece, iou, near) about the centre line cx."""
+        mlo = blo.copy()
+        mhi = bhi.copy()
+        mlo[:, 0], mhi[:, 0] = 2 * cx - bhi[:, 0], 2 * cx - blo[:, 0]
+        inter = vol(np.maximum(mlo[:, None], blo[None]), np.minimum(mhi[:, None], bhi[None]))
+        iou = inter / np.maximum(vol(mlo, mhi)[:, None] + vol(blo, bhi)[None] - inter, 1e-30)
+        # Or, for small pieces modelled a little off (a blockout's fingers): a piece of about the
+        # same size where the mirror image lands. A piece near the middle (a crest on the head) may
+        # sit as far off its own mirror image as half its size.
+        near = np.linalg.norm(0.5 * (mlo + mhi)[:, None] - 0.5 * (blo + bhi)[None], axis=2)
+        return ((iou > 0.3) | ((near < loose) & (alike < loose))).any(1), iou, near
+    twin, iou, near = mirrored(cx)
+    if len(ids) > 2:
+        # A staff or spear held low lies across the legs' band and shifts it: then the centre line
+        # from the body higher up gives more pieces a mirror twin (counted, not by area: a robe's
+        # big box overlaps its mirror image either way; boots and buttons tell).
+        for z0, z1 in ((0.3, 0.6), (0.6, 1.0)):
+            c2 = centre_of(z0, z1)
+            if c2 is not None and abs(c2 - cx) > 0.01 * H:
+                t2 = mirrored(c2)
+                if t2[0].sum() > twin.sum() + max(2, 0.1 * len(ids)):
+                    cx, (twin, iou, near) = c2, t2
     # A piece a third of the height across (a modular limb, a shield, a guitar) needs more. Its
     # twin's box lies within a few hundredths of the height of its mirror image (a shield's mirror
     # image half overlaps the other forearm), or the twin has its shape, which turning it does not
@@ -527,7 +546,8 @@ def detect(V, T, fingers=True):
         return best, at
 
     best, neck_i = narrowest(lo_i)
-    if neck_i is None or best > 0.92:
+    clear_neck = neck_i is not None and best <= 0.92
+    if not clear_neck:
         b.warnings.append("No clear neck: neck estimated")
         # Arms hanging (or none: a walker mech) and no neck narrower than the head: a head (a
         # helmet) on shoulders as wide as the body, or no head at all, the shoulders at the top.
@@ -542,11 +562,12 @@ def detect(V, T, fingers=True):
             neck_i = min(int(max(lines) - crotch_k), n - 3)
     neck_k = int(ks[neck_i])
     neck_z = b.z(neck_k)
-    # The shoulders: down from the neck to where the body is twice as wide, or to the widest row before
-    # the width falls away (A-pose arms leaving the central run under a neck that is not half the
-    # shoulders' width: a big head or hair as wide as them; down to the waist, the shoulders sank).
+    # The shoulders: down from the neck to where the body is twice as wide, or, under a clear neck, to
+    # the widest row before the width falls away (A-pose arms leaving the central run under a neck
+    # that is not half the shoulders' width, a big head or hair as wide as them: down to the waist,
+    # the shoulders sank under the neck's base).
     sh_i, peak = neck_i, ws[neck_i]
-    while sh_i > 0 and ws[sh_i] < 2.0 * ws[neck_i] and ws[sh_i - 1] >= 0.6 * peak:
+    while sh_i > 0 and ws[sh_i] < 2.0 * ws[neck_i] and (not clear_neck or ws[sh_i - 1] >= 0.6 * peak):
         sh_i -= 1
         peak = max(peak, ws[sh_i])
     neck_base_z = 0.5 * (neck_z + b.z(int(ks[sh_i])))
@@ -1163,7 +1184,6 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
             "_foot_long": bool(h[1] - t[1] > 0.8 * shin_d)}
 
 
-ELBOW = 0.56  # how far from shoulder to wrist a held-out arm bends
 PIECE_IN = 0.05  # how far (share of height) an arm piece's inner end may pull the shoulder in
 BLOCK_ARM = 0.11  # how thick (share of height) an arm piece's box is for a game mini's block arm
 
@@ -1218,27 +1238,6 @@ def _shoulder_line(b, walk, thick):
     return None
 
 
-def _shoulder_cap(b, sign, c, tip2, edge_x, thick):
-    """How much of a shoulder cap overhangs the armpit, 0 to 1: walked in from the hand, where the
-    arm's upper outline rises half its thickness (`thick`, across the arm) above the line of its outer
-    half, against the armpit's edge_x. A human shoulder slopes up to the neck well inside the armpit
-    (the deltoid caps the joint, which sits outside the armpit's fold: 1); an arm stuck into the
-    side of a box trunk meets it at or outside the armpit (a game mini, a chibi: 0)."""
-    walk, _ = _walk(b, sign, c, tip2)
-    n = len(walk)
-    if n < 8:
-        return 1.0
-    xs = np.array([b.x(i) for i, _, _ in walk])
-    top = np.array([b.z(t) for _, _, t in walk])
-    seg = slice(int(0.2 * n), max(int(0.5 * n), int(0.2 * n) + 2))
-    p = np.polyfit(xs[seg], top[seg], 1)
-    rise = top - np.polyval(p, xs)
-    k = next((i for i in range(int(0.3 * n), n) if rise[i] > 0.5 * thick), None)
-    if k is None:
-        return 1.0
-    return float(np.clip((edge_x - xs[k]) * sign / (0.5 * thick), 0.0, 1.0))
-
-
 def _armpit(b, sign, c, tip2):
     """The armpit: walking in from the hand along the arm (`_walk`), the corner where the skin under
     the arm drops away down the torso's flank.
@@ -1251,6 +1250,11 @@ def _armpit(b, sign, c, tip2):
     n = len(walk)
     if n < 8:
         return None
+    # The walk's runs are columns: an arm sloping down (an A pose) reads thicker by 1/cos of its
+    # slope, and its armpit's drop fell short of 1.5 such thicknesses (a 35-degree arm's by 10%).
+    w = walk[:max(n // 2, 3)]
+    slope = np.polyfit([i for i, _, _ in w], [0.5 * (p + q) for _, p, q in w], 1)[0]
+    thick *= math.cos(math.atan(abs(float(slope))))
     drop = max(1.5 * thick, 0.04 * b.H / vs)
     look = int(drop) + 2  # a flank at 45 degrees still drops this far within this many columns
     B = np.array([bt for _, bt, _ in walk])
@@ -1291,6 +1295,18 @@ def _arm_piece_end(b, sign, cx, S, t_up):
     if len(q) == 0 or q[:, 1].min() > lo[k, 1] - pad or q[:, 1].max() < hi[k, 1] + pad:
         return None
     z = 0.5 * (lo[k, 2] + hi[k, 2])
+    Vh = b._sliceable[3]
+    pv = Vh[b._piece == np.unique(b._piece)[k]]  # the boxes' rows follow the sorted piece labels
+    _, _, vt = np.linalg.svd(pv - pv.mean(0), full_matrices=False)
+    ax = vt[0] if abs(vt[0][0]) > 1e-9 else np.array([1.0, 0.0, 0.0])
+    slope = float(ax[2] / ax[0])
+
+    def z_at(px):
+        """Height of the piece's own axis at px: a block turned down (an A pose) pivots at its upper
+        end, not at its box's middle height; a level one (under 5 degrees) at the middle."""
+        if abs(slope) < math.tan(math.radians(5)):
+            return z
+        return float(pv[:, 2].mean() + slope * (px - pv[:, 0].mean()))
     # A block arm (its box BLOCK_ARM of the height thick or more: KayKit's are 0.12, Kenney's 0.14)
     # pushed over halfway in from the torso's side (the side of the pieces that span the middle, at
     # the arm's height) toward the middle, as a KayKit or Kenney mini's arm is, pivots halfway along
@@ -1304,12 +1320,12 @@ def _arm_piece_end(b, sign, cx, S, t_up):
         if (x - cx) * sign < 0.5 * (edge_x - cx) * sign:
             if min(ext[k, 1], ext[k, 2]) < BLOCK_ARM * b.H:
                 return None
-            return x + 0.5 * (edge_x - x), z, (edge_x - cx) * sign / b.H
+            return x + 0.5 * (edge_x - x), z_at(x + 0.5 * (edge_x - x)), (edge_x - cx) * sign / b.H
     # An end just under the torso's skin, at least 0.1 of the height from the middle, is the pivot,
     # at most PIECE_IN in: deeper inside the outline folded the shoulder raising it.
     if inner[k] - sign * cx < 0.1 * b.H:
         return None
-    return x, z, PIECE_IN
+    return x, z_at(x), PIECE_IN
 
 
 FORE_HAND = 1.3  # a forearm piece this many times the upper arm's length or more holds the hand too
@@ -1434,28 +1450,18 @@ def _arm(b, side, sign, cx, c, tip2, k_ap, neck_base_z, want_fingers, chained=Tr
         ax = vt[0] if vt[0] @ d > 0 else -vt[0]
     else:
         mean, ax = S0, d
-    # The shoulder a quarter of the arm's thickness outside the armpit under a human's shoulder cap; at
-    # the armpit for an arm stuck into a box trunk (a thick-armed mini's quarter is 5% of its height).
-    def shoulder_xz(cap):
-        sx = edge_x + sign * 0.25 * cap * t_up
-        if abs(ax[0]) > 0.2:
-            sz = mean[1] + ax[1] * (sx - mean[0]) / ax[0]
-        else:
-            sz = ap_z + 0.5 * t_up
-        sz = float(np.clip(sz, ap_z + 0.2 * t_up, neck_base_z - 0.02 * H))
-        end = _arm_piece_end(b, sign, cx, (sx, sz), t_up)
-        if end is not None and (sx - end[0]) * sign > 0.02 * H:
-            # Toward the arm piece's pivot, at most as far as _arm_piece_end allows.
-            mv = np.array([end[0] - sx, end[1] - sz])
-            mv *= min(1.0, end[2] * H / max(float(np.linalg.norm(mv)), 1e-12))
-            sx, sz = sx + mv[0], sz + mv[1]
-        return sx, sz
-
-    cap = _shoulder_cap(b, sign, c, tip2, edge_x, t_up) if ap is not None else 1.0
-    sx, sz = shoulder_xz(cap)
-    # The wrist and elbow are measured along the arm from where a capped shoulder would be, so the
-    # cap moves the shoulder (and the elbow with it) but not the wrist.
-    ox, oz = shoulder_xz(1.0) if cap < 1.0 else (sx, sz)
+    sx = edge_x + sign * 0.25 * t_up
+    if abs(ax[0]) > 0.2:
+        sz = mean[1] + ax[1] * (sx - mean[0]) / ax[0]
+    else:
+        sz = ap_z + 0.5 * t_up
+    sz = float(np.clip(sz, ap_z + 0.2 * t_up, neck_base_z - 0.02 * H))
+    end = _arm_piece_end(b, sign, cx, (sx, sz), t_up)
+    if end is not None and (sx - end[0]) * sign > 0.02 * H:
+        # Toward the arm piece's pivot, at most as far as _arm_piece_end allows.
+        mv = np.array([end[0] - sx, end[1] - sz])
+        mv *= min(1.0, end[2] * H / max(float(np.linalg.norm(mv)), 1e-12))
+        sx, sz = sx + mv[0], sz + mv[1]
 
     def ymid_near(px, pz, rad):
         q = b.pts(px - rad, px + rad, pz - rad, pz + rad)
@@ -1467,21 +1473,20 @@ def _arm(b, side, sign, cx, c, tip2, k_ap, neck_base_z, want_fingers, chained=Tr
     sy = ymid_near(up_pt[0], up_pt[1], 0.6 * t_up)
     sy = sy if sy is not None else 0.0
     S = np.array([sx, sy, sz])
-    O = np.array([ox, sy, oz])
     ty = ymid_near(tx - sign * 0.02 * H, tz, 0.03 * H)
     T = np.array([tx, ty if ty is not None else sy, tz])
-    chain = _arm_chain(b, sign, cx, O, T, t_up) if chained else None
+    chain = _arm_chain(b, sign, cx, S, T, t_up) if chained else None
     if chain is not None:
-        S = O = chain[0]
+        S = chain[0]
 
     # Girth along the arm: the wrist is the narrowest point before the hand widens.
-    a = _unit(T - O)
-    L = float(np.linalg.norm(T - O))
+    a = _unit(T - S)
+    L = float(np.linalg.norm(T - S))
     e1 = _unit(np.cross(a, [0.0, 1.0, 0.0]))
     if np.linalg.norm(e1) < 0.5:
         e1 = np.array([0.0, 0.0, 1.0])
     e2 = _unit(np.cross(e1, a))
-    rel = b.P - O
+    rel = b.P - S
     along = rel @ a
     radial = np.linalg.norm(rel - np.outer(along, a), axis=1)
     beyond = (b.P[:, 0] - edge_x) * sign > -0.02 * H
@@ -1495,7 +1500,7 @@ def _arm(b, side, sign, cx, c, tip2, k_ap, neck_base_z, want_fingers, chained=Tr
             return np.nan, None
         p1, p2 = q[m] @ e1, q[m] @ e2
         return ((p1.max() - p1.min()) + (p2.max() - p2.min()),
-                O + s * a + 0.5 * (p1.max() + p1.min()) * e1 + 0.5 * (p2.max() + p2.min()) * e2)
+                S + s * a + 0.5 * (p1.max() + p1.min()) * e1 + 0.5 * (p2.max() + p2.min()) * e2)
 
     steps = np.arange(0.35, 1.0, 0.01) * L
     girth, centres = zip(*(slab(s) for s in steps))
@@ -1511,13 +1516,13 @@ def _arm(b, side, sign, cx, c, tip2, k_ap, neck_base_z, want_fingers, chained=Tr
         s_w = steps[wi]
     else:
         s_w, wi = 0.76 * L, None
-    wrist = centres[wi] if wi is not None and centres[wi] is not None else O + s_w * a
+    wrist = centres[wi] if wi is not None and centres[wi] is not None else S + s_w * a
     # The elbow at 0.56 of the way to the wrist: the nearest girth sample, or on an upper arm too short
     # to reach them (they start at 0.35 of the arm) its own cross-section, where snapping to the first
     # sample pushed a cartoon's elbow out.
-    s_e = float((S + ELBOW * (O + s_w * a - S) - O) @ a)
+    s_e = 0.56 * s_w
     elbow = centres[int(np.argmin(np.abs(steps - s_e)))] if s_e >= steps[0] else slab(s_e)[1]
-    elbow = elbow if elbow is not None else O + s_e * a
+    elbow = elbow if elbow is not None else S + s_e * a
     if chain is not None:
         elbow = chain[1]
         if chain[2] is not None:
