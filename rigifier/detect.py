@@ -27,8 +27,9 @@ class DetectError(Exception):
 # --- geometry helpers --------------------------------------------------------------------------
 
 
-def sample_surface(V, T, spacing, seed=0):
-    """Vertices plus random points on every triangle, about four per spacing-sized square."""
+def sample_surface(V, T, spacing, seed=0, tri=False):
+    """Vertices plus random points on every triangle, about four per spacing-sized square (tri: also
+    a triangle each point lies on, -1 for a vertex on none)."""
     a, b, c = V[T[:, 0]], V[T[:, 1]], V[T[:, 2]]
     area = 0.5 * np.linalg.norm(np.cross(b - a, c - a), axis=1)
     n = np.minimum(np.ceil(area / (spacing * spacing) * 4.0), 5000).astype(np.int64)
@@ -38,7 +39,12 @@ def sample_surface(V, T, spacing, seed=0):
     r2 = rng.random(len(idx))
     w0, w1, w2 = 1.0 - r1, r1 * (1.0 - r2), r1 * r2
     P = a[idx] * w0[:, None] + b[idx] * w1[:, None] + c[idx] * w2[:, None]
-    return np.concatenate([V, P]).astype(np.float64)
+    P = np.concatenate([V, P]).astype(np.float64)
+    if not tri:
+        return P
+    vt = np.full(len(V), -1, np.int64)
+    vt[T.ravel()] = np.repeat(np.arange(len(T)), 3)
+    return P, np.concatenate([vt, idx])
 
 
 def _weld(P, tol):
@@ -120,7 +126,8 @@ class Body:
             raise DetectError("The selection is flat, so there is no height to rig.")
         self.zmin = float(lo[2])
         self.vs = self.H / 160.0
-        self.P = sample_surface(V, T, self.vs * 0.5)
+        self.P, self._ptri = sample_surface(V, T, self.vs * 0.5, tri=True)
+        self.skirt = None  # points of a skirt or gown around the legs (see _crotch_from_slices)
         self.V, self.T = V, T
         self.lo, self.hi = self.P.min(0), self.P.max(0)
         P, vs = self.P, self.vs
@@ -218,9 +225,18 @@ class Body:
                 return s, e
         return min(runs, key=lambda r: min(abs(r[0] - c), abs(r[1] - c)))
 
-    def pts(self, x0=-np.inf, x1=np.inf, z0=-np.inf, z1=np.inf, y0=-np.inf, y1=np.inf):
+    def point_pieces(self):
+        """The connected piece (as piece() names it) of each surface point P."""
+        self.piece(0)
+        tri = self._sliceable[1]
+        t = np.maximum(self._ptri, 0)
+        return np.where(self._ptri >= 0, self._piece[tri[t, 0]], -1)
+
+    def pts(self, x0=-np.inf, x1=np.inf, z0=-np.inf, z1=np.inf, y0=-np.inf, y1=np.inf, no_skirt=False):
         P = self.P
         m = (P[:, 0] >= x0) & (P[:, 0] <= x1) & (P[:, 2] >= z0) & (P[:, 2] <= z1)
+        if no_skirt and self.skirt is not None:
+            m &= ~self.skirt
         if y0 > -np.inf or y1 < np.inf:
             m &= (P[:, 1] >= y0) & (P[:, 1] <= y1)
         return P[m]
@@ -501,17 +517,19 @@ def detect(V, T, fingers=True):
     ws = _smooth(w, 3)
 
     # Arms: the outermost silhouette above the knees is each hand's tip.
-    tips, tip_top = {}, 0
-    k_min = b.fz(0.25)
-    for side, sign in (("L", 1), ("R", -1)):
-        sl = F[c + 1:, k_min:] if sign > 0 else F[:c, k_min:]
-        cols = np.flatnonzero(sl.any(1))
-        if len(cols) == 0:
-            raise DetectError("Could not find the arms.")
-        i_tip = (c + 1 + cols.max()) if sign > 0 else int(cols.min())
-        rows_at = np.flatnonzero(F[i_tip, k_min:]) + k_min
-        tips[side] = (b.x(i_tip) + sign * 0.5 * vs, b.z(int(np.median(rows_at))))
-        tip_top = max(tip_top, int(rows_at.max()))
+    def find_tips(k_min):
+        tips, tip_top = {}, 0
+        for side, sign in (("L", 1), ("R", -1)):
+            sl = F[c + 1:, k_min:] if sign > 0 else F[:c, k_min:]
+            cols = np.flatnonzero(sl.any(1))
+            if len(cols) == 0:
+                raise DetectError("Could not find the arms.")
+            i_tip = (c + 1 + cols.max()) if sign > 0 else int(cols.min())
+            rows_at = np.flatnonzero(F[i_tip, k_min:]) + k_min
+            tips[side] = (b.x(i_tip) + sign * 0.5 * vs, b.z(int(np.median(rows_at))))
+            tip_top = max(tip_top, int(rows_at.max()))
+        return tips, tip_top
+    tips, tip_top = find_tips(b.fz(0.25))
     arm_reach = min(abs(tips["L"][0] - cx), abs(tips["R"][0] - cx))
     # Arms held out (T or A pose) or hanging: hanging arms reach out less than 0.2 of the height.
     # Walked in from the outermost point, an arm held out is a run 0.21 of the height thick at most
@@ -614,6 +632,17 @@ def detect(V, T, fingers=True):
         if arm is None:
             arm = _arm(b, side, sign, cx, c, tips[side], armpits[side], neck_base_z, fingers)
         side_joints[side] = arm
+    if not hanging and not no_arms and crotch_k > b.fz(0.25) and not all(
+            _enclosed(b, side_joints[s][k]) for s in side_joints for k in ("shoulder", "elbow", "wrist")):
+        # An arm joint outside the body: the outermost silhouette above the knees was not a hand but
+        # a skirt flaring wider than the hands (a ball gown), and the arm was traced from its hem.
+        # Hands held out are above the crotch: look for them there.
+        tips2, _ = find_tips(crotch_k + 1)
+        redo = {s: _arm(b, s, 1 if s == "L" else -1, cx, c, tips2[s], armpits[s], neck_base_z, fingers)
+                for s in side_joints}
+        inside = lambda sj: sum(_enclosed(b, sj[s][k]) for s in sj for k in ("shoulder", "elbow", "wrist"))  # noqa: E731
+        if inside(redo) > inside(side_joints):
+            side_joints, tips = redo, tips2
     # Arms of rigid pieces bend where the pieces meet only when both arms are built so: armour over
     # one upper arm moved that shoulder out, and averaged with the other side, both elbows moved.
     chained = [s for s in side_joints if side_joints[s].pop("_chain", False)]
@@ -1007,10 +1036,29 @@ def _crotch_from_slices(b, cx):
     if not left or not right:
         return None
     legs = [min(left, key=lambda lp: lp[0][0] - cx), min(right, key=lambda lp: cx - lp[0][0])]
+    # A skirt or gown of its own: a piece whose curve here wraps the middle, wider than both legs
+    # together, and ends below the shoulders (not a robe that is the body itself). Where a leg's curve
+    # has a gap, both legs' nearest curve was the skirt, and the crotch went to the gap.
+    own = {b.piece(lp[2][0]) for lp in legs}
+    span = max(lp[0][0] for lp in legs) - min(lp[0][0] for lp in legs)
+    lo_box, hi_box = b.piece_boxes()
+    labels = np.unique(b._piece)
+    mid = 0.5 * (legs[0][0][:2] + legs[1][0][:2])
+
+    def wraps(lp):  # its curve goes all the way round the legs (a cape only lies behind them)
+        q = lp[2][1][:, :2] - mid
+        sectors = np.floor((np.arctan2(q[:, 1], q[:, 0]) + np.pi) / (np.pi / 4)).astype(int) % 8
+        return len(np.unique(sectors)) == 8
+    skirt = {b.piece(lp[2][0]) for lp in loops if abs(lp[0][0] - cx) < 0.5 * lp[1] and lp[1] > span and wraps(lp)}
+    skirt = {p for p in skirt - own if hi_box[np.searchsorted(labels, p), 2] < b.zmin + 0.7 * H}
+    if skirt:
+        b.skirt = np.isin(b.point_pieces(), list(skirt))
     step = 0.5 * b.vs
     while z < b.zmin + 0.7 * H:
         z += step
         loops = b.loops_at(z, points="id")
+        if skirt:
+            loops = [lp for lp in loops if b.piece(lp[2][0]) not in skirt]
         if not loops:
             return None
         near = [min(range(len(loops)), key=lambda i: np.linalg.norm(loops[i][0][[0, 1]] - lp[0][[0, 1]]))
@@ -1127,7 +1175,7 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
             x0, x1 = -np.inf, cx - 0.25 * vs
         if xc is not None:
             x0, x1 = max(x0, xc - half), min(x1, xc + half)
-        return b.pts(x0, x1, z0, z1)
+        return b.pts(x0, x1, z0, z1, no_skirt=True)
 
     def centre(z, xc, half):
         q = leg_points(z - vs, z + vs, xc, half)
@@ -1189,6 +1237,20 @@ BLOCK_ARM = 0.11  # how thick (share of height) an arm piece's box is for a game
 
 
 # --- arms --------------------------------------------------------------------------------------
+
+
+def _enclosed(b, p):
+    """Whether point p lies inside the body: surface in every one of the six axis directions from it
+    (within a sample spacing or two of the ray). A point under a skirt open at its hem, or out in the
+    air beside the body, sees open space some way."""
+    P = b.P
+    r = 2.0 * b.vs
+    d = P - p
+    for ax in range(3):
+        off = np.linalg.norm(np.delete(d, ax, axis=1), axis=1) < r
+        if not (off & (d[:, ax] > 0)).any() or not (off & (d[:, ax] < 0)).any():
+            return False
+    return True
 
 
 def _walk(b, sign, c, tip2):
