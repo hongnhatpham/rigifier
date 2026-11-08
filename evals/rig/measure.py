@@ -637,9 +637,9 @@ class Ideal:
         self.normals /= np.maximum(np.linalg.norm(self.normals, axis=1), 1e-30)[:, None]
         # Bones, and which of their ends are joints (another deform bone starts or ends there).
         rmw = rig.matrix_world
-        # Not a shoulder helper: the ideal bend is the body's own, not shaped by the rig under test.
+        # Not a shoulder or hip helper: the ideal bend is the body's own, not shaped by the rig under test.
         self.bones = [b.name for b in rig.data.bones if b.use_deform and b.get("rf_role") != "root"
-                      and not str(b.get("rf_role", "")).startswith("upperarm_swing")]
+                      and not str(b.get("rf_role", "")).startswith(("upperarm_swing", "thigh_swing"))]
         H = np.array([rmw @ rig.data.bones[n].head_local for n in self.bones])
         Tl = np.array([rmw @ rig.data.bones[n].tail_local for n in self.bones])
         size = np.maximum(np.linalg.norm(Tl - H, axis=1), 1e-9)

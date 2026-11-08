@@ -591,10 +591,10 @@ CHECK_FRAMES = range(1, 75)  # every frame of the test motion
 
 def _pose_positions(rig, engine, frames=CHECK_FRAMES):
     """World positions of every exported deform bone head at every frame, keyed by engine name.
-    Unity and Godot files fold the helper bones (forearm twist, shoulder swing) into their
+    Unity and Godot files fold the helper bones (forearm twist, shoulder and hip swing) into their
     neighbours, so those bones are not expected."""
     from rigifier.skeleton import ROLE, engine_name
-    folded = ("forearm_twist", "upperarm_swing") if engine in ("UNITY", "GODOT") else ()
+    folded = ("forearm_twist", "upperarm_swing", "thigh_swing") if engine in ("UNITY", "GODOT") else ()
     out = {}
     for f in frames:
         bpy.context.scene.frame_set(f)
