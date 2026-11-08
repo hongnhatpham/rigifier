@@ -960,6 +960,38 @@
     7.07
    ]
   },
+  "oga_bartender": {
+   "arms_up": [
+    31.68,
+    0.09,
+    65.39
+   ],
+   "kick_side": [
+    0.0,
+    0.0,
+    0.67
+   ],
+   "reach": [
+    8.76,
+    0.1,
+    35.05
+   ],
+   "sit": [
+    2.02,
+    26.78,
+    8.09
+   ],
+   "squat": [
+    11.12,
+    0.17,
+    44.15
+   ],
+   "twist": [
+    56.96,
+    0.28,
+    122.68
+   ]
+  },
   "oga_exotrooper": {
    "arms_up": [
     25.51,
@@ -1601,6 +1633,7 @@
   "male_stylized_legs_together": 23491,
   "male_stylized_tiny": 23478,
   "male_stylized_tpose": 23463,
+  "oga_bartender": 2967,
   "oga_exotrooper": 588,
   "oga_grapple_girl": 1878,
   "oga_knight_mid": 16551,
@@ -1642,6 +1675,7 @@
   "male_stylized_backwards": 0.0024,
   "male_stylized_legs_together": 0.0795,
   "male_stylized_tpose": 0.0134,
+  "oga_bartender": 0.383,
   "oga_exotrooper": 0.3132,
   "oga_grapple_girl": 0.125,
   "oga_knight_mid": 0.0393,
