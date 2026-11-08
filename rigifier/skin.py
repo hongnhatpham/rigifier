@@ -1832,6 +1832,7 @@ def _hip_tops(W, P, rig, names):
 
 
 REACH_DOWN = 0.75  # how far down its thighs (in their lengths) a trunk piece must reach for its legs to turn inside it
+PUSHED_IN = 0.5  # and how far up inside it (in thigh lengths) the leg pieces must reach
 
 
 def _trunk_hips(W, P, piece, skip, bvh, tri_piece, rig, names):
@@ -1841,8 +1842,9 @@ def _trunk_hips(W, P, piece, skip, bvh, tri_piece, rig, names):
     KayKit mini's whole shorts front 0.8 of the thighs up to its belt, and sitting, the thighs
     swung that front down and tore the belt; spread up the front instead, the blend between two
     bones turned that far apart collapsed the skin. The trunk piece holds the pelvis bone's middle
-    and not the thighs' ends by the knees (a body in one piece holds both), and reaches REACH_DOWN
-    of the way down the thighs. Not clothes (`skip`). Returns how many points changed."""
+    and not the thighs' ends by the knees (a body in one piece holds both), reaches REACH_DOWN of
+    the way down the thighs, and the leg pieces reach PUSHED_IN up inside it. Not clothes (`skip`).
+    Returns how many points changed."""
     col = {n: j for j, n in enumerate(names)}
     pelvis = next((j for j, n in enumerate(names) if rig.data.bones[n].get(ROLE) == "pelvis"), None)
     thighs = [col[f"thigh.{s}"] for s in ("L", "R") if f"thigh.{s}" in col]
@@ -1860,6 +1862,7 @@ def _trunk_hips(W, P, piece, skip, bvh, tri_piece, rig, names):
     around = set(_inside(bvh, tri_piece, 0.5 * (h0 + t0), dirs))
     if around & knees:  # legs and trunk in one piece
         return 0
+    legs = np.isin(piece, list(knees))
     changed = 0
     for pc in around:
         if pc in skip:
@@ -1870,6 +1873,17 @@ def _trunk_hips(W, P, piece, skip, bvh, tri_piece, rig, names):
         # skeleton's pelvis 0.83), so the legs turn inside it: shorts ending 0.58 of the way down
         # over a realistic body's thighs (Phil's) must follow them, or the thighs' skin lags.
         if bottom > -REACH_DOWN * L:
+            continue
+        # The legs pushed up inside it, half a thigh or more (a mini's leg blocks 0.65 of a thigh,
+        # a skeleton's thigh bones 0.97), mostly hidden in it: legs that only meet it at its hem
+        # wrap the thighs from outside.
+        lz = (P - hip) @ up
+        tops = np.flatnonzero(legs & (lz > bottom + 0.1 * L))
+        if not len(tops) or float(lz[tops].max()) < bottom + PUSHED_IN * L:
+            continue
+        sample = tops[np.linspace(0, len(tops) - 1, min(len(tops), 40)).astype(int)]
+        hidden = np.mean([pc in _inside(bvh, tri_piece, P[i], dirs) for i in sample])
+        if hidden < 0.5:
             continue
         rows = np.flatnonzero(m & (W[:, thighs].sum(1) > 0))
         W[rows, pelvis] += W[np.ix_(rows, thighs)].sum(1)
