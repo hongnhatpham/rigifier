@@ -735,9 +735,9 @@ def detect(V, T, fingers=True):
         # An arm joint outside the body: the outermost silhouette above the knees was not a hand. It
         # was the hem of a skirt flaring wider than the hands (a ball gown): hands held out are above
         # the crotch. Or long ears sticking out of the head, the elbow in the air beside the neck:
-        # the hands are below that joint. Trace again from each, and keep the arms with the most
-        # joints inside the body.
-        inside = lambda sj: sum(_enclosed(b, sj[s][k]) for s in sj for k in ARM)  # noqa: E731
+        # the hands are below that joint. Trace again from each, and keep a retrace only when it
+        # follows the arm clearly better (_arm_continuity); on a tie, the original stays.
+        best = _arm_continuity(b, side_joints)
         low = b.row(min(p[2] for p in out_of_body))
         k_lo = max(crotch_k + 1, b.fz(0.25))
         for k_max in (None, low):
@@ -746,8 +746,9 @@ def detect(V, T, fingers=True):
             tips2, _ = find_tips(k_lo, k_max)
             redo = {s: _arm(b, s, 1 if s == "L" else -1, cx, c, tips2[s], armpits[s], neck_base_z, fingers)
                     for s in side_joints}
-            if inside(redo) > inside(side_joints):
-                side_joints, tips = redo, tips2
+            score = _arm_continuity(b, redo, retrace=True)
+            if score > best + 0.15:
+                side_joints, tips, best = redo, tips2, score
     # Arms of rigid pieces bend where the pieces meet only when both arms are built so: armour over
     # one upper arm moved that shoulder out, and averaged with the other side, both elbows moved.
     chained = [s for s in side_joints if side_joints[s].pop("_chain", False)]
@@ -1342,6 +1343,40 @@ BLOCK_ARM = 0.11  # how thick (share of height) an arm piece's box is for a game
 
 
 # --- arms --------------------------------------------------------------------------------------
+
+
+def _inside(b, p):
+    """Surface in every one of the six axis directions from p, within a sample spacing or two of
+    the ray: p is inside a closed body (not under a skirt open at its hem, not in the air)."""
+    d = b.P - p
+    r = 2.0 * b.vs
+    for ax in range(3):
+        off = np.linalg.norm(np.delete(d, ax, axis=1), axis=1) < r
+        if not (off & (d[:, ax] > 0)).any() or not (off & (d[:, ax] < 0)).any():
+            return False
+    return True
+
+
+def _arm_continuity(b, arms, retrace=False):
+    """How well arm chains follow arms, 0 to 1 (averaged over the sides): the share of points along
+    shoulder-elbow-wrist inside the body and no thicker around than three times the wrist's radius
+    (not in the air, not run onto a bigger piece: a gown's side, the trunk). A retrace searched in
+    a narrower band may stop short of the real hand: when the body goes on past its tip, along its
+    forearm, it loses half (a long arm hanging past the crotch cut at the crotch)."""
+    scores = []
+    for sj in arms.values():
+        S, E, W = (np.asarray(sj[k], float) for k in ("shoulder", "elbow", "wrist"))
+        pts = [S + t * (E - S) for t in np.linspace(0, 1, 10)] + [E + t * (W - E) for t in np.linspace(0.1, 1, 9)]
+        dist = np.array([np.sqrt(np.min(np.einsum("ij,ij->i", b.P - p, b.P - p))) for p in pts])
+        thick = 3.0 * float(np.median(dist[-4:])) + 0.01 * b.H
+        sc = float(np.mean([d <= thick and _inside(b, p) for p, d in zip(pts, dist)]))
+        if retrace:
+            T = np.asarray(sj["hand_end"], float)
+            dr = _unit(T - W)
+            if any(_inside(b, T + dr * f * b.H) for f in (0.04, 0.08)):
+                sc -= 0.5
+        scores.append(sc)
+    return float(np.mean(scores))
 
 
 def _enclosed(b, p):
