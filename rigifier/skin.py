@@ -832,7 +832,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     # before clothes and loose pieces copy the body's weights (a belt piece kept the thighs' share).
     coarse = float(np.linalg.norm(Vb[Tb_local[:, 0]] - Vb[Tb_local[:, 1]], axis=1).mean()) > 1.5 * EDGE * height
     trunk = legs = None
-    heat = W.copy()
+    heated = W.copy()  # bone heat's weights, before the trunk rides the pelvis
     if coarse:
         hips, trunk, legs = _trunk_hips(W, Vw, piece, set(layers), bvh, tri_piece, rig, names)
         if hips:
@@ -871,7 +871,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
             np.logical_or.at(past, pinv, ((Vw[others] < lo) | (Vw[others] > hi)).any(1))
             if past.any():
                 o = others[past[pinv]]
-                W[o] = transfer(Vw[wi], Tl, heat[wi], Vw[o])
+                W[o] = transfer(Vw[wi], Tl, heated[wi], Vw[o])
         for pc in np.unique(piece[others]):
             m = others[piece[others] == pc]
             ext = Vw[m].max(0) - Vw[m].min(0)
@@ -940,9 +940,12 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         _limb_roots(W, Vw, rig, names, np.isin(piece, armless))
         _hip_tops(W, Vw, rig, names)
     _crotch(W, Vw, Tw, names, height, piece)
-    cores = _limb_cores(W, Vw, Tw, rig, names, stiff if trunk is None else stiff | trunk)  # the legs turn inside a trunk
+    # Arms' middles may follow them on coarse meshes, but not on a robot's plates (a bone each).
+    plates = [pc for pc, js in held.items() if len(js) == 1]
+    cores = _limb_cores(W, Vw, Tw, rig, names, stiff if trunk is None else stiff | trunk,  # the legs turn inside a trunk
+                        ~np.isin(piece, plates) if coarse else None)
     if cores:
-        rep.add(f"{cores} points in the middle of a thigh follow it")
+        rep.add(f"{cores} points in the middle of a limb follow it")
     _twist_ramp(W, Vw, rig, names)
     # Ease what would still tear in a check pose: a loose piece's weights jump wherever the skin
     # nearest to it does (a hair tuft from the head to the shoulders), and a coarse body can carry a
@@ -1923,39 +1926,56 @@ def _trunk_hips(W, P, piece, skip, bvh, tri_piece, rig, names):
 
 CORE = 0.9  # least share of a thigh's middle skin the thigh carries
 CORE_FADE = (0.15, 0.3)  # that share fades in from this far along the bone (from either end) to full
+ARM_HANG = 40  # degrees below level past which an upper arm hangs by the body and keeps bone heat's middle
 
 
-def _limb_cores(W, P, T, rig, names, stiff=None):
+def _limb_cores(W, P, T, rig, names, stiff=None, arms=None):
     """The middle of a thigh moves with its bone, as artists paint it: bone heat spreads the
     pelvis's share far down a short thigh (half of it at the back of a goblin's mid-thigh, a fifth
     on a cartoon's), and that skin lagged the bent leg. Skin in the middle of the thigh's length
     keeps at least CORE on it, fading out toward the hip and knee, where another limb's bone is
     about as near (a hand resting on the thigh, the other leg), and past the leg's own surface (a
     skirt stays loose). A rigid piece (a holster on the thigh) stays whole with its one bone.
-    Returns how many points changed."""
+
+    So do the middles of arms held out, on points in `arms` (a coarse mesh's, off pieces around a
+    single bone; an upper arm and its shoulder helper, a forearm and its twist bone, count as one): a
+    game mini's short upper arm took a third of the forearm halfway to the elbow over its few rings,
+    and its skin lagged the reaching arm 3% of the height. A robot's arm plates (a bone each) and
+    dense bodies keep bone heat's: raised, a mech's arms folded. The arm's own bones do not count
+    as another limb near it; arms hanging by the body (over ARM_HANG below level) are left alone, as
+    their skin lies beside the body's. Returns how many points changed."""
     col = {n: j for j, n in enumerate(names)}
     segs = _bone_segments(rig, names)
     e = _edges(T)
     span = np.zeros(len(P))  # each point's longest edge
     np.maximum.at(span, e.ravel(), np.repeat(np.linalg.norm(P[e[:, 0]] - P[e[:, 1]], axis=1), 2))
     total = 0
-    for s in ("L", "R"):
-        j = col.get(f"thigh.{s}")
+    groups = {"thigh": (), "upperarm": ("upperarm_swing",), "forearm": ("forearm_twist",)}
+    for kind, s in [(k, s) for k in (groups if arms is not None else ("thigh",)) for s in ("L", "R")]:
+        j = col.get(f"{kind}.{s}")
         if j is None:
             continue
+        grp = [j] + [col[f"{g}.{s}"] for g in groups[kind] if f"{g}.{s}" in col]
         h, t = segs[j]
+        if kind != "thigh" and f"upperarm.{s}" in col:
+            ua = segs[col[f"upperarm.{s}"]]
+            da = ua[1] - ua[0]
+            if -da[2] > np.sin(np.radians(ARM_HANG)) * np.linalg.norm(da):
+                continue
         d = t - h
         u = ((P - h) @ d) / max(d @ d, 1e-12)
         mid = np.minimum(u, 1 - u)
-        rows = np.flatnonzero((mid > CORE_FADE[0]) & (True if stiff is None else ~stiff))
+        rows = np.flatnonzero((mid > CORE_FADE[0]) & (True if stiff is None else ~stiff) & (True if kind == "thigh" else arms))
         # A thigh of a few long edges (a box leg, its points' longest edges 0.86 to 1.4 of the bone)
         # has no rings to carry the blends at its ends; a game character's (0.3 to 0.45) has.
         if len(rows) < 8 or np.median(span[rows]) > 0.5 * np.linalg.norm(d):
             continue
         own = np.linalg.norm(P[rows] - (h + np.clip(u[rows], 0, 1)[:, None] * d), axis=1)
         other = np.full(len(rows), np.inf)
-        b = rig.data.bones[f"thigh.{s}"]
+        b = rig.data.bones[f"{kind}.{s}"]
         chain = {b.name} | {c.name for c in b.children} | ({b.parent.name} if b.parent else set())
+        if kind != "thigh":  # the whole arm: the fade along the bone handles the elbow and wrist
+            chain |= {n for n in names if n.endswith(f".{s}") and n.partition(".")[0].split("_0")[0] in ARM_BONES + ("clavicle",)}
         for k, (h2, t2) in enumerate(segs):
             if names[k] in chain:  # the hip and knee: the fade along the bone handles them
                 continue
@@ -1976,15 +1996,17 @@ def _limb_cores(W, P, T, rig, names, stiff=None):
              * ramp((2.0 * surface - own) / (0.6 * surface)))
         target = CORE * c
         S = W[rows].sum(1)
-        have = W[rows, j]
+        have = W[np.ix_(rows, grp)].sum(1)
         low = (have < target * S) & (S > 0)
         if not low.any():
             continue
         r, tg, S, have = rows[low], target[low], S[low], have[low]
         Wr = W[r]
         rest = S - have
+        split = W[np.ix_(r, grp)] / np.maximum(have, 1e-12)[:, None]  # the group's own split stays
+        split[have <= 1e-12, 0] = 1.0
         Wr *= ((1 - tg) * S / np.maximum(rest, 1e-12))[:, None]
-        Wr[:, j] = tg * S
+        Wr[:, grp] = split * (tg * S)[:, None]
         W[r] = Wr
         total += len(r)
     return total
