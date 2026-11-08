@@ -542,9 +542,13 @@ def detect(V, T, fingers=True):
             neck_i = min(int(max(lines) - crotch_k), n - 3)
     neck_k = int(ks[neck_i])
     neck_z = b.z(neck_k)
-    sh_i = neck_i
-    while sh_i > 0 and ws[sh_i] < 2.0 * ws[neck_i]:
+    # The shoulders: down from the neck to where the body is twice as wide, or to the widest row before
+    # the width falls away (A-pose arms leaving the central run under a neck that is not half the
+    # shoulders' width: a big head or hair as wide as them; down to the waist, the shoulders sank).
+    sh_i, peak = neck_i, ws[neck_i]
+    while sh_i > 0 and ws[sh_i] < 2.0 * ws[neck_i] and ws[sh_i - 1] >= 0.6 * peak:
         sh_i -= 1
+        peak = max(peak, ws[sh_i])
     neck_base_z = 0.5 * (neck_z + b.z(int(ks[sh_i])))
     neck_base_z = min(neck_base_z, neck_z - 0.01 * H)
     head_z = neck_z + 0.18 * (top_z - neck_z)
@@ -1159,6 +1163,7 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
             "_foot_long": bool(h[1] - t[1] > 0.8 * shin_d)}
 
 
+ELBOW = 0.56  # how far from shoulder to wrist a held-out arm bends
 PIECE_IN = 0.05  # how far (share of height) an arm piece's inner end may pull the shoulder in
 BLOCK_ARM = 0.11  # how thick (share of height) an arm piece's box is for a game mini's block arm
 
@@ -1211,6 +1216,27 @@ def _shoulder_line(b, walk, thick):
         if walk[k][2] - walk[k - 1][2] > max(2.0 * thick, 0.06 * b.H / b.vs):
             return walk[k - 1][2]
     return None
+
+
+def _shoulder_cap(b, sign, c, tip2, edge_x, thick):
+    """How much of a shoulder cap overhangs the armpit, 0 to 1: walked in from the hand, where the
+    arm's upper outline rises half its thickness (`thick`, across the arm) above the line of its outer
+    half, against the armpit's edge_x. A human shoulder slopes up to the neck well inside the armpit
+    (the deltoid caps the joint, which sits outside the armpit's fold: 1); an arm stuck into the
+    side of a box trunk meets it at or outside the armpit (a game mini, a chibi: 0)."""
+    walk, _ = _walk(b, sign, c, tip2)
+    n = len(walk)
+    if n < 8:
+        return 1.0
+    xs = np.array([b.x(i) for i, _, _ in walk])
+    top = np.array([b.z(t) for _, _, t in walk])
+    seg = slice(int(0.2 * n), max(int(0.5 * n), int(0.2 * n) + 2))
+    p = np.polyfit(xs[seg], top[seg], 1)
+    rise = top - np.polyval(p, xs)
+    k = next((i for i in range(int(0.3 * n), n) if rise[i] > 0.5 * thick), None)
+    if k is None:
+        return 1.0
+    return float(np.clip((edge_x - xs[k]) * sign / (0.5 * thick), 0.0, 1.0))
 
 
 def _armpit(b, sign, c, tip2):
@@ -1408,18 +1434,28 @@ def _arm(b, side, sign, cx, c, tip2, k_ap, neck_base_z, want_fingers, chained=Tr
         ax = vt[0] if vt[0] @ d > 0 else -vt[0]
     else:
         mean, ax = S0, d
-    sx = edge_x + sign * 0.25 * t_up
-    if abs(ax[0]) > 0.2:
-        sz = mean[1] + ax[1] * (sx - mean[0]) / ax[0]
-    else:
-        sz = ap_z + 0.5 * t_up
-    sz = float(np.clip(sz, ap_z + 0.2 * t_up, neck_base_z - 0.02 * H))
-    end = _arm_piece_end(b, sign, cx, (sx, sz), t_up)
-    if end is not None and (sx - end[0]) * sign > 0.02 * H:
-        # Toward the arm piece's pivot, at most as far as _arm_piece_end allows.
-        mv = np.array([end[0] - sx, end[1] - sz])
-        mv *= min(1.0, end[2] * H / max(float(np.linalg.norm(mv)), 1e-12))
-        sx, sz = sx + mv[0], sz + mv[1]
+    # The shoulder a quarter of the arm's thickness outside the armpit under a human's shoulder cap; at
+    # the armpit for an arm stuck into a box trunk (a thick-armed mini's quarter is 5% of its height).
+    def shoulder_xz(cap):
+        sx = edge_x + sign * 0.25 * cap * t_up
+        if abs(ax[0]) > 0.2:
+            sz = mean[1] + ax[1] * (sx - mean[0]) / ax[0]
+        else:
+            sz = ap_z + 0.5 * t_up
+        sz = float(np.clip(sz, ap_z + 0.2 * t_up, neck_base_z - 0.02 * H))
+        end = _arm_piece_end(b, sign, cx, (sx, sz), t_up)
+        if end is not None and (sx - end[0]) * sign > 0.02 * H:
+            # Toward the arm piece's pivot, at most as far as _arm_piece_end allows.
+            mv = np.array([end[0] - sx, end[1] - sz])
+            mv *= min(1.0, end[2] * H / max(float(np.linalg.norm(mv)), 1e-12))
+            sx, sz = sx + mv[0], sz + mv[1]
+        return sx, sz
+
+    cap = _shoulder_cap(b, sign, c, tip2, edge_x, t_up) if ap is not None else 1.0
+    sx, sz = shoulder_xz(cap)
+    # The wrist and elbow are measured along the arm from where a capped shoulder would be, so the
+    # cap moves the shoulder (and the elbow with it) but not the wrist.
+    ox, oz = shoulder_xz(1.0) if cap < 1.0 else (sx, sz)
 
     def ymid_near(px, pz, rad):
         q = b.pts(px - rad, px + rad, pz - rad, pz + rad)
@@ -1431,20 +1467,21 @@ def _arm(b, side, sign, cx, c, tip2, k_ap, neck_base_z, want_fingers, chained=Tr
     sy = ymid_near(up_pt[0], up_pt[1], 0.6 * t_up)
     sy = sy if sy is not None else 0.0
     S = np.array([sx, sy, sz])
+    O = np.array([ox, sy, oz])
     ty = ymid_near(tx - sign * 0.02 * H, tz, 0.03 * H)
     T = np.array([tx, ty if ty is not None else sy, tz])
-    chain = _arm_chain(b, sign, cx, S, T, t_up) if chained else None
+    chain = _arm_chain(b, sign, cx, O, T, t_up) if chained else None
     if chain is not None:
-        S = chain[0]
+        S = O = chain[0]
 
     # Girth along the arm: the wrist is the narrowest point before the hand widens.
-    a = _unit(T - S)
-    L = float(np.linalg.norm(T - S))
+    a = _unit(T - O)
+    L = float(np.linalg.norm(T - O))
     e1 = _unit(np.cross(a, [0.0, 1.0, 0.0]))
     if np.linalg.norm(e1) < 0.5:
         e1 = np.array([0.0, 0.0, 1.0])
     e2 = _unit(np.cross(e1, a))
-    rel = b.P - S
+    rel = b.P - O
     along = rel @ a
     radial = np.linalg.norm(rel - np.outer(along, a), axis=1)
     beyond = (b.P[:, 0] - edge_x) * sign > -0.02 * H
@@ -1458,7 +1495,7 @@ def _arm(b, side, sign, cx, c, tip2, k_ap, neck_base_z, want_fingers, chained=Tr
             return np.nan, None
         p1, p2 = q[m] @ e1, q[m] @ e2
         return ((p1.max() - p1.min()) + (p2.max() - p2.min()),
-                S + s * a + 0.5 * (p1.max() + p1.min()) * e1 + 0.5 * (p2.max() + p2.min()) * e2)
+                O + s * a + 0.5 * (p1.max() + p1.min()) * e1 + 0.5 * (p2.max() + p2.min()) * e2)
 
     steps = np.arange(0.35, 1.0, 0.01) * L
     girth, centres = zip(*(slab(s) for s in steps))
@@ -1474,13 +1511,13 @@ def _arm(b, side, sign, cx, c, tip2, k_ap, neck_base_z, want_fingers, chained=Tr
         s_w = steps[wi]
     else:
         s_w, wi = 0.76 * L, None
-    wrist = centres[wi] if wi is not None and centres[wi] is not None else S + s_w * a
+    wrist = centres[wi] if wi is not None and centres[wi] is not None else O + s_w * a
     # The elbow at 0.56 of the way to the wrist: the nearest girth sample, or on an upper arm too short
     # to reach them (they start at 0.35 of the arm) its own cross-section, where snapping to the first
     # sample pushed a cartoon's elbow out.
-    s_e = 0.56 * s_w
+    s_e = float((S + ELBOW * (O + s_w * a - S) - O) @ a)
     elbow = centres[int(np.argmin(np.abs(steps - s_e)))] if s_e >= steps[0] else slab(s_e)[1]
-    elbow = elbow if elbow is not None else S + s_e * a
+    elbow = elbow if elbow is not None else O + s_e * a
     if chain is not None:
         elbow = chain[1]
         if chain[2] is not None:
