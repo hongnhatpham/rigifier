@@ -1469,7 +1469,7 @@ def _arm_chain(b, sign, cx, S, T, t_up):
     along = rel @ a
     perp = np.linalg.norm(rel - np.outer(along, a), axis=1)
     L = float((T - S) @ a)
-    reach = 1.5 * t_up
+    reach = 2.5 * t_up  # a pad of armour round the upper arm lies further out than the bone
     near = (perp < reach) & (along > -L) & (along < 1.05 * L)
     ids = np.unique(lab[near])
     span = {}
@@ -1485,6 +1485,21 @@ def _arm_chain(b, sign, cx, S, T, t_up):
             continue
         span[int(p)] = (float(along[m].min()), float(along[m].max()), float(np.sort(e)[1]))  # thickness: the box's lesser side square to the arm
     up = [p for p, (lo, hi, th) in span.items() if lo <= 0.0 <= hi and th < BLOCK_ARM * b.H and hi - lo > 1.5 * th]
+    if not up:
+        # Or a block on a thin bone: a skeleton mini's upper arm is its shoulder pad, as thick as it is
+        # long, with the thin forearm bone coming out of its end (the silhouette took the pad for
+        # trunk and put the shoulder at its outer end). Only with a forearm piece under 0.6 of its
+        # thickness starting there.
+        up = [p for p, (lo, hi, th) in span.items() if lo <= 0.02 * b.H and hi >= -0.02 * b.H and hi - lo > 0.8 * th
+              and any(q != p and abs(l2 - hi) < 0.03 * b.H and t2 < 0.6 * th and h2 - l2 > 2.0 * t2
+                      for q, (l2, h2, t2) in span.items())]
+    if len(up) > 1:
+        # A pad or sleeve of armour around the upper arm's bone lies along it too: the bone is the
+        # thinnest, and the others wrap it (span all of it).
+        bone = min(up, key=lambda p: span[p][2])
+        if all(span[p][0] <= span[bone][0] + span[p][2] and span[p][1] >= span[bone][1] - span[p][2]
+               for p in up if p != bone):
+            up = [bone]
     if len(up) != 1:
         return None
     lo, hi, th = span[up[0]]
