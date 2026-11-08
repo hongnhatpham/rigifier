@@ -425,7 +425,7 @@ def _rods(V, T, lab):
     starts = np.flatnonzero(np.r_[True, tp[o][1:] != tp[o][:-1]])
     A = V[T[o]]
     blo, bhi = np.minimum.reduceat(A.min(1), starts), np.maximum.reduceat(A.max(1), starts)
-    held = {}
+    held, rodlike = {}, {}
     for i in np.flatnonzero((bhi - blo).max(1) > 0.2 * H):
         rows = np.flatnonzero(tp[o] == i)  # its triangles, a few thousand at most (a body has 1.3M)
         P = V[T[o[rows[:: max(1, len(rows) // 3000)]]].ravel()]
@@ -433,18 +433,71 @@ def _rods(V, T, lab):
         ext = np.ptp(q, axis=0)
         if not (ext[0] > 0.2 * H and ext[0] > 6.0 * ext[1]):
             continue
+        rodlike[i] = 0.5 * (blo[i] + bhi[i])
         # Held, not built in: past everything else (its twin is in the other hand); a pair of thin
         # shins or antennas reach as far as each other.
         others = np.arange(len(ids)) != i
         out = np.maximum(bhi[i] - bhi[others].max(0), blo[others].min(0) - blo[i]).max()
-        held[i] = (out > 0.2 * ext[0], 0.5 * (blo[i] + bhi[i]))
-    # A mirror pair goes together (one of two reaching past a hand, the other not: lopsided arms).
+        if out > 0.2 * ext[0]:
+            held[i] = (P[np.argsort(q[:, 0])[[0, -1]]], 0.5 * (blo[i] + bhi[i]))  # its two ends, its middle
+    if not held:
+        return None
+    # In a hand, not part of the body: it reaches within a hand's length of an arm's tip found without
+    # it, and neither end lies in the trunk's box (head to pelvis). An arm modelled as its own piece
+    # (a mannequin's, 0.38 of the height long and seven times as thick) starts at the shoulder; a
+    # ponytail at the head, a tail at the pelvis.
+    rest = ~np.isin(tp, list(held))
+    R = V[np.unique(T[rest])]
+    if len(R) < 8:
+        return None
+    z0 = float(V[:, 2].min())
+    cx = 0.5 * float(R[:, 0].min() + R[:, 0].max())
+    up = R[R[:, 2] > z0 + 0.25 * H]
+    tips = [up[np.argmax(up[:, 0])], up[np.argmin(up[:, 0])]] if len(up) else []
+    # The trunk's sides: the span of triangles around the middle, joined while they overlap, over
+    # its middle heights.
+    At = V[T[rest]]
+    tz0, tz1, tx0, tx1 = At[:, :, 2].min(1), At[:, :, 2].max(1), At[:, :, 0].min(1), At[:, :, 0].max(1)
+    los, his = [], []
+    for zc in np.arange(0.45, 0.75, 0.03):
+        z = z0 + zc * H
+        m = (tz0 <= z) & (tz1 >= z)
+        if not m.any():
+            continue
+        iv = sorted(zip(tx0[m].tolist(), tx1[m].tolist()))
+        lo_, hi_ = cx, cx
+        grown = True
+        while grown:
+            grown = False
+            for a0, a1 in iv:
+                if a0 <= hi_ + 0.005 * H and a1 >= lo_ - 0.005 * H and (a0 < lo_ or a1 > hi_):
+                    lo_, hi_ = min(lo_, a0), max(hi_, a1)
+                    grown = True
+        if hi_ > lo_:
+            los.append(lo_)
+            his.append(hi_)
+    if not los:
+        return None
+    trunk = float(np.median([0.5 * (h - l) for l, h in zip(los, his)]))  # the trunk's half width
+    # An arm's tip sticks out well past the trunk; without a modelled-apart arm the outermost point
+    # is only the trunk's side (its shoulder), which the arm started at.
+    arm_tips = [t for t in tips if abs(t[0] - cx) > max(1.4 * trunk, trunk + 0.05 * H)]
+    keep = {}
+    for i, (ends, _) in held.items():
+        P = V[np.unique(T[tp == i])]
+        keep[i] = any(np.linalg.norm(P - t, axis=1).min() < 0.08 * H for t in arm_tips)
+        # A ponytail, a tail or an antenna: from the middle, not standing to the floor (a leg). Not
+        # held, but no limb either: left out of the joints too, and skinned as a loose piece.
+        ax = ends[1] - ends[0]
+        upright = abs(ax[2]) > 0.85 * np.linalg.norm(ax) and P[:, 2].min() < z0 + 0.05 * H
+        keep[i] = keep[i] or (any(abs(e[0] - cx) < 0.06 * H for e in ends) and not upright)
+    # A mirror pair goes together (one of two reaching past a hand, the other not, past an axe in
+    # that hand: lopsided arms).
     mx = float(V[:, 0].min() + V[:, 0].max())
-    keep = {i: h for i, (h, _) in held.items()}
-    for i, (_, ci) in held.items():
-        for j, (_, cj) in held.items():
-            if i != j and np.linalg.norm(cj - ci * [-1, 1, 1] - [mx, 0, 0]) < 0.05 * H:
-                keep[i] = keep[i] or held[j][0]
+    for i, ci in rodlike.items():
+        for j, cj in rodlike.items():
+            if i != j and np.linalg.norm(cj - ci * [-1, 1, 1] - [mx, 0, 0]) < 0.05 * H and keep.get(j):
+                keep[i] = True
     rod = np.zeros(len(ids), bool)
     rod[[i for i, h in keep.items() if h]] = True
     return rod[tp] if rod.any() else None
