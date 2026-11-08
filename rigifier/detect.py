@@ -1292,12 +1292,15 @@ BLOCK_ARM = 0.11  # how thick (share of height) an arm piece's box is for a game
 
 
 def _enclosed(b, p):
-    """Whether point p lies inside the body: surface in every one of the six axis directions from it
-    (within a sample spacing or two of the ray). A point under a skirt open at its hem, or out in the
-    air beside the body, sees open space some way."""
+    """Whether point p lies inside or on the body: within 0.02 of the height of its surface, or with
+    surface in every one of the six axis directions from it (within a sample spacing or two of the
+    ray). A point under a skirt open at its hem, or out in the air beside the body, sees open space
+    some way; a wrist found just off a hanging hand's skin is on it."""
     P = b.P
-    r = 2.0 * b.vs
     d = P - p
+    if np.min(np.einsum("ij,ij->i", d, d)) < (0.02 * b.H) ** 2:
+        return True
+    r = 2.0 * b.vs
     for ax in range(3):
         off = np.linalg.norm(np.delete(d, ax, axis=1), axis=1) < r
         if not (off & (d[:, ax] > 0)).any() or not (off & (d[:, ax] < 0)).any():
