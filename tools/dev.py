@@ -14,6 +14,9 @@
                                             --shots: pictures of the edited bodies there too
     python tools/dev.py ui [NAME]           real Blender UI with a throwaway profile: install, rig, screenshot
     python tools/dev.py picker [NAME]       real UI: click the floating picker with simulated mouse events
+    python tools/dev.py repeat NAME [--processes]  rig a suite character (or fixture) twice, in one
+                                            session or two Blender processes, and report the first
+                                            skinning step whose output differs (out/repeat/NAME/)
     python tools/dev.py build               package the extension zip into dist/
     python tools/dev.py list                list fixtures
 
@@ -100,6 +103,144 @@ def orient(given, jobs, shots=False):
     return 1 if failed or broken else 0
 
 
+# Inside Blender, for `repeat`: prepare a suite character as measure.py does (or open a fixture),
+# then rig it RUNS times with skin.TRACE on and save each run's steps; or compare two saved runs.
+REPEAT = r'''
+import json, os, sys
+import bpy
+import numpy as np
+a = json.loads(sys.argv[sys.argv.index("--") + 1])
+for p in (os.path.join(a["repo"], "evals", "rig"), os.path.join(a["repo"], "tools"), a["repo"]):
+    sys.path.insert(0, p)
+
+
+def compare(paths):
+    runs = [np.load(p, allow_pickle=False) for p in paths]
+    steps = [list(r["steps"]) for r in runs]
+    first = None
+    for i, (s0, s1) in enumerate(zip(*steps)):
+        if s0 != s1:
+            print(f"[bl] repeat step {i}: '{s0}' in one run, '{s1}' in the other")
+            first = first or s0
+            break
+        k = 0
+        worst, why = 0.0, []
+        while f"a{i}_{k}" in runs[0].files:
+            x, y = runs[0][f"a{i}_{k}"], runs[1][f"a{i}_{k}"]
+            if x.shape != y.shape:
+                why.append(f"array {k}: shape {x.shape} vs {y.shape}")
+                worst = np.inf
+            elif not np.array_equal(x, y):
+                d = float(np.abs(x.astype(np.float64) - y.astype(np.float64)).max())
+                n = int((x != y).sum())
+                why.append(f"array {k}: {n} of {x.size} values differ, by up to {d:.3g}")
+                worst = max(worst, d)
+            k += 1
+        print(f"[bl] repeat {i:2d} {s0:32s} " + ("same" if not why else "DIFFERS: " + "; ".join(why)))
+        if why and first is None:
+            first = s0
+    if len(steps[0]) != len(steps[1]):
+        print(f"[bl] repeat the runs took {len(steps[0])} and {len(steps[1])} steps")
+    print(f"[bl] repeat FIRST DIFFERENCE: {first}" if first else "[bl] repeat RESULT: the runs match exactly")
+
+
+def prepare():
+    """The character as the suite hands it to Rig Character, saved to a neutral file."""
+    import measure
+    if a.get("artist"):
+        measure.load_artist(a["source"], a.get("props"), a.get("upright_x", 0.0))
+    else:
+        bpy.ops.wm.open_mainfile(filepath=a["source"], load_ui=False)
+    bpy.context.scene.pop("rf_answer", None)
+    for o in bpy.data.objects:
+        ad = o.animation_data
+        for fc in list(ad.drivers) if ad else ():
+            if fc.data_path in ("hide_viewport", "hide_render") or fc.data_path.endswith((".show_viewport", ".show_render")):
+                ad.drivers.remove(fc)
+    for coll in (bpy.data.armatures, bpy.data.actions):
+        for item in list(coll):
+            coll.remove(item)
+    for o in bpy.data.objects:
+        if o.type == "MESH":
+            for md in o.modifiers:
+                if md.type in measure.DEFORMERS:
+                    md.show_viewport = False
+    meshes = [o for o in bpy.data.objects if o.type == "MESH" and o.visible_get() and len(o.data.polygons)]
+    for i, o in enumerate(meshes):
+        o.name = o.data.name = f"mesh{i:02d}"
+    bpy.data.orphans_purge(do_local_ids=True, do_linked_ids=True, do_recursive=True)
+    bpy.ops.wm.save_as_mainfile(filepath=a["neutral"])
+
+
+def rig_runs():
+    import rigifier
+    from rigifier import pipeline, skin
+    rigifier.register()
+    for r, path in enumerate(a["saves"]):
+        bpy.ops.wm.open_mainfile(filepath=a["neutral"], load_ui=False)
+        for o in bpy.context.view_layer.objects:
+            if o is not None:
+                o.select_set(False)
+        bpy.context.view_layer.objects.active = None
+        skin.TRACE = []
+        got = bpy.ops.rigifier.rig()
+        rig = next((o for o in bpy.data.objects if pipeline.is_rig(o)), None)
+        if "FINISHED" not in got or rig is None:
+            raise RuntimeError("Rig Character did not make a rig")
+        skin.TRACE.append(("rig bones", [np.array([np.r_[b.head_local, b.tail_local] for b in rig.data.bones])]))
+        arrays = {"steps": np.array([s for s, _ in skin.TRACE])}
+        for i, (_, xs) in enumerate(skin.TRACE):
+            for k, x in enumerate(xs):
+                arrays[f"a{i}_{k}"] = x
+        np.savez_compressed(path, **arrays)
+        skin.TRACE = None
+        print(f"[bl] repeat run {r + 1}: {len(arrays['steps'])} steps saved")
+
+
+if a["mode"] == "compare":
+    compare(a["paths"])
+else:
+    if a.get("prepare"):
+        prepare()
+    rig_runs()
+'''
+
+
+def repeat(name, processes):
+    """Rig one character twice and report the first skinning step whose output differs."""
+    rows = [json.loads(ln) for ln in open(os.path.join(REPO, "evals", "rig", "cases.jsonl"), encoding="utf-8") if ln.strip()]
+    case = next((c for c in rows if c["character"] == name and c["check"] == "rigs"), None)
+    if case:
+        src = {"source": os.path.join(DATA, case["source"]), "artist": case.get("artist", False),
+               **{k: case[k] for k in ("props", "upright_x") if k in case}}
+    else:
+        src = {"source": os.path.join(FIXTURES, names([name])[0] + ".blend")}
+    out = os.path.join(OUT, "repeat", name)
+    os.makedirs(out, exist_ok=True)
+    script = os.path.join(out, "repeat_bl.py")
+    open(script, "w", encoding="utf-8").write(REPEAT)
+    saves = [os.path.join(out, f"run{i}.npz") for i in (1, 2)]
+    for f in saves:
+        if os.path.exists(f):
+            os.remove(f)
+
+    def run(args):
+        line = [BLENDER, "-b", "--factory-startup", "--disable-autoexec", "--python", script, "--",
+                json.dumps({"repo": REPO, "neutral": os.path.join(out, "character.blend"), **args})]
+        p = subprocess.run(line, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        print("\n".join(ln for ln in p.stdout.splitlines() if ln.startswith("[bl]") or "Error" in ln))
+        if p.returncode:
+            print((p.stdout + p.stderr)[-3000:])
+            sys.exit(p.returncode)
+
+    if processes:  # two Blender processes, one run each
+        run({"mode": "rig", "prepare": True, **src, "saves": saves[:1]})
+        run({"mode": "rig", "saves": saves[1:]})
+    else:  # one session, the second run right after the first
+        run({"mode": "rig", "prepare": True, **src, "saves": saves})
+    run({"mode": "compare", "paths": saves})
+
+
 def names(given):
     have = sorted(os.path.splitext(os.path.basename(f))[0] for f in glob.glob(os.path.join(FIXTURES, "*.blend")))
     if not given:
@@ -113,7 +254,8 @@ def names(given):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["fixtures", "variants", "rig", "parts", "workflow", "yardstick", "joints", "export", "build", "ui",
-                                            "picker", "orient", "list"])
+                                            "picker", "orient", "repeat", "list"])
+    ap.add_argument("--processes", action="store_true", help="repeat: rig in two Blender processes, not one session")
     ap.add_argument("--jobs", type=int, default=4, help="orient: Blender processes at a time")
     ap.add_argument("--shots", action="store_true", help="orient: pictures of the edited bodies in out/orient/")
     ap.add_argument("names", nargs="*")
@@ -128,6 +270,10 @@ def main():
         print("\n".join(names([])))
     elif a.command == "orient":
         sys.exit(orient(a.names, a.jobs, shots=a.shots))
+    elif a.command == "repeat":
+        if len(a.names) != 1:
+            sys.exit("repeat takes one character (a suite character or a fixture)")
+        repeat(a.names[0], a.processes)
     elif a.command == "fixtures":
         glbs = {k: v for k, v in GLBS.items() if os.path.exists(v)}
         sys.exit(blender("fixtures", {"bundle": BUNDLE, "out": FIXTURES, "glbs": glbs}))

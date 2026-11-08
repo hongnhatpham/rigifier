@@ -34,6 +34,12 @@ SMOOTH = 4  # weight smoothing passes over a body of typical density (edges ~0.8
 EDGE = 0.0077  # that typical edge length, as a share of height
 LIGHT = 30000  # bodies with more points are solved on a decimated copy this size
 JUMP = 0.5  # weight change across one edge of a loose piece past which it is eased
+TRACE = None  # a list to record (step, arrays) in after each skinning step (tools/dev.py repeat)
+
+
+def _trace(step, *arrays):
+    if TRACE is not None:
+        TRACE.append((step, [np.array(a) for a in arrays]))
 
 
 class SkinReport:
@@ -364,6 +370,8 @@ def _heat(context, rig, V, T, names, height):
                 j = gi.get(g.group)
                 if j is not None:
                     W[v.index, j] = g.weight
+        _trace("bone heat in", V, T, np.array([rig.matrix_world @ b.head_local for b in rig.data.bones if b.use_deform]))
+        _trace("bone heat out", W)
     finally:
         rig.matrix_world = keep_mw
         rig.data.pose_position = keep_pose
@@ -394,6 +402,7 @@ def decimated(context, V, T, ratio):
         ob.evaluated_get(dg).to_mesh_clear()
     finally:
         _remove(ob)
+    _trace("lighter copy", Vp, Tp)
     return Vp.reshape(-1, 3), Tp.reshape(-1, 3)
 
 
@@ -729,6 +738,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     Vw, Tw, inv, ok = weld(Vall, Tall, 1e-4 * height, only=borders(len(Vall), Tall))
     Tw, tri_obj = Tw[ok], tri_obj[ok]
     rep.add(f"welded {len(Vall)} -> {len(Vw)} points")
+    _trace("solve mesh", Vw, Tw, np.array([np.r_[h, t] for h, t in _bone_segments(rig, names)]))
 
     # 2. Pieces, and which hold bones.
     piece = islands(context, Vw, Tw)
@@ -749,6 +759,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     layers = _layers(Vw, Tw, piece, tri_piece, held, _bone_segments(rig, names), bvh, height)
     body = np.isin(piece, list(holders - set(layers))) if holders else np.ones(len(Vw), bool)
     rep.add(f"{len(pieces)} pieces, {len(holders) or len(pieces)} hold bones")
+    _trace("pieces and layers", piece, sorted(holders), sorted(layers))
 
     # 3. Bone heat on the body; voxel copy for pieces it cannot solve.
     W = np.zeros((len(Vw), len(names)))
@@ -782,7 +793,9 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         else:
             rep.add(f"{len(Vb)} body points: solved on a lighter copy of {len(Vd)}")
             _swung(Wd, Vd, Td, rig, names, rep)
+            _trace("swung", Wd)
             Wd = _fitted(Wd, Vd, Td, rig, names, height, rep)
+            _trace("fitted", Wd)
             Wb = blend(Vd, Td, Wd, Vb, Tb_local)
             # The blend sharpens blends again in creases (it leaves out neighbours facing away):
             # smooth the shoulders and every step over about one edge of the lighter copy.
@@ -821,6 +834,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
             rep.add("bone heat failed on the voxel copy too; using distance to bones")
         Wb[need] = transfer(Vp, Tp, Wp, Vb[need])
     W[bi] = Wb
+    _trace("body", W)
     # Eye bones only turn the eyeballs (rigid pieces of their own, below): bone heat gave them the
     # lids and cheeks too, which an eye turn dragged along. That share goes to the bone they ride.
     for j, n in enumerate(names):
@@ -828,10 +842,21 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         if str(b.get(ROLE, "")).startswith("eye.") and b.parent is not None and b.parent.name in names:
             W[:, names.index(b.parent.name)] += W[:, j]
             W[:, j] = 0.0
+    # Coarse meshes: see the limb roots below. A trunk the legs are pushed into rides the pelvis
+    # before clothes and loose pieces copy the body's weights (a belt piece kept the thighs' share).
+    coarse = float(np.linalg.norm(Vb[Tb_local[:, 0]] - Vb[Tb_local[:, 1]], axis=1).mean()) > 1.5 * EDGE * height
+    trunk = legs = None
+    heated = W.copy()  # bone heat's weights on the body, before the trunk rides the pelvis
+    if coarse:
+        hips, trunk, legs = _trunk_hips(W, Vw, piece, set(layers), bvh, tri_piece, rig, names)
+        if hips:
+            rep.add(f"{hips} points of a trunk the legs are pushed into ride the pelvis")
+    _trace("trunk", W)
 
     if layers:
         _follow(W, Vw, Tw, layers, Vb, Tb_local, W[bi])
         rep.add(f"{len(layers)} piece(s) of clothes follow the body under them")
+    _trace("clothes", W)
     # A small piece around a single bone (an eyeball) moves rigidly with it.
     stiff = np.zeros(len(Vw), bool)  # points of pieces that move rigidly with one bone
     for pc, js in held.items():
@@ -850,7 +875,10 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         wi = np.flatnonzero(worn)
         local = np.full(len(Vw), -1)
         local[wi] = np.arange(len(wi))
-        W[others] = transfer(Vw[wi], local[Tw[worn[Tw[:, 0]]]], W[wi], Vw[others])
+        Tl = local[Tw[worn[Tw[:, 0]]]]
+        W[others] = transfer(Vw[wi], Tl, W[wi], Vw[others])
+        if trunk is not None:
+            _past_trunk(W, Vw, others, piece, trunk, heated, Vb, Tb_local, bi, rig, names)
         for pc in np.unique(piece[others]):
             m = others[piece[others] == pc]
             ext = Vw[m].max(0) - Vw[m].min(0)
@@ -873,6 +901,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
             jumps[e.ravel()] = True
             _relax(W, Tl, jumps, passes(Vw, Tl, height), 0.25)
         rep.add(f"{len(np.unique(piece[others]))} loose piece(s) follow the body, {rigid} of them rigidly")
+    _trace("loose pieces", W)
 
     # Props: an object made only of loose pieces with no mirror twin (a gun, a knife, a bat) moves
     # rigidly with the bone that carries most of it, a finger counting as its hand. Taking the
@@ -909,10 +938,10 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
                 "re-rig to keep arms and body apart")
     else:
         _keep_apart(W, Vw, Tw, rig, names, height, rep, systems)
+    _trace("props and apart", W)
     # Only coarse meshes: a dense body's shoulder blend is already smooth, and fading it there
     # sharpened the armpit into tears; on a dense body the hip fade draws a hard belt line across
     # the belly and thighs in squat and twist (renders), though no check fails on it.
-    coarse = float(np.linalg.norm(Vb[Tb_local[:, 0]] - Vb[Tb_local[:, 1]], axis=1).mean()) > 1.5 * EDGE * height
     if coarse:
         # Not a layer around the trunk alone (an armour shell holding the spine, no arm bone): by
         # the armpit it lies nearer the upper arm, and taken for arm skin its edge followed the arm.
@@ -920,10 +949,25 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         _limb_roots(W, Vw, rig, names, np.isin(piece, armless))
         _hip_tops(W, Vw, rig, names)
     _crotch(W, Vw, Tw, names, height, piece)
-    cores = _limb_cores(W, Vw, Tw, rig, names, stiff)
+    _trace("roots and crotch", W)
+    # Arms' middles may follow them on coarse meshes, on the arm's own skin only: pieces holding
+    # that arm's bones and skin weighted half or more to them (the torso's round the shoulder), not
+    # a robot's plates (a bone each), nor a pad, shell or cloak beside the arm (forced onto the arm,
+    # it dragged the torso or the cloak along raising it).
+    arms = own_skin = None
+    if coarse:
+        plates = [pc for pc, js in held.items() if len(js) == 1]
+        arms, own_skin = ~np.isin(piece, plates), {}
+        for s in ("L", "R"):
+            own = [j for j, n in enumerate(names) if n.endswith(f".{s}") and n.partition(".")[0].split("_0")[0] in ARM_BONES]
+            own_skin[s] = (np.isin(piece, [pc for pc, js in held.items() if js & set(own)])
+                           | (W[:, own].sum(1) >= 0.5 * W.sum(1)))
+    cores = _limb_cores(W, Vw, Tw, rig, names, stiff if trunk is None else stiff | trunk,  # the legs turn inside a trunk
+                        arms, own_skin)
     if cores:
-        rep.add(f"{cores} points in the middle of a thigh follow it")
+        rep.add(f"{cores} points in the middle of a limb follow it")
     _twist_ramp(W, Vw, rig, names)
+    _trace("cores and twist", W)
     # Ease what would still tear in a check pose: a loose piece's weights jump wherever the skin
     # nearest to it does (a hair tuft from the head to the shoulders), and a coarse body can carry a
     # whole blend on one long edge (the seam down the seat between the thighs). A dense body's
@@ -935,6 +979,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         eased = fit.untear(Vw, Tw, W, rig, names, ease)
         if eased:
             rep.add(f"{eased} points eased where a check pose would tear an edge ({time.time() - t0:.1f} s)")
+    _trace("untear", W)
 
     trimmed = _near_bones(W, piece, rig, names, stiff, set(layers))
     if trimmed:
@@ -949,15 +994,16 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         rides = [names[int(W[plated & (piece == pc)][0].argmax())] for pc in np.unique(piece[plated])]
         rep.add(f"{len(rides)} plate(s) ride one bone each: "
                 + ", ".join(f"{n} ({rides.count(n)})" if rides.count(n) > 1 else n for n in sorted(set(rides))))
-    bound = _bind_contacts(W, Vw, Tw, piece, holders, height, plated)
+    bound = _bind_contacts(W, Vw, Tw, piece, holders, height, plated, (trunk, legs))
     if bound:
         rep.add(f"{bound} points where pieces touch move together")
-    riding = _bind_rigid(W, Vw, Tw, piece, height)
+    riding = _bind_rigid(W, Vw, Tw, piece, height, (trunk, legs))
     if riding:
         rep.add(f"{riding} points of skin touching a rigid piece move with it")
     twins = _share_twins(W, Vw, piece, 1e-4 * height, names)
     if twins:
         rep.add(f"{twins} points sitting on each other share their weights")
+    _trace("trim, plates, binding, twins", W)
 
     # 5. Clean, and give any vertex left without weights its nearest bone.
     W = clean(W, max_influences)
@@ -966,6 +1012,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         owner = nearest_bone(Vw[empty], _bone_segments(rig, names))
         W[np.flatnonzero(empty), owner] = 1.0
         rep.add(f"{int(empty.sum())} points had no weight and took their nearest bone")
+    _trace("clean", W)
 
     # 6. Write each object's vertex groups. Without modifiers that change the vertex count the
     # solve mesh holds the object's own vertices; otherwise take its nearest own surface.
@@ -1673,14 +1720,15 @@ def _joint_pieces(W, P, piece, rig, names, stiff, skip):
     return out
 
 
-def _bind_contacts(W, P, T, piece, holders, height, plated=None):
+def _bind_contacts(W, P, T, piece, holders, height, plated=None, apart=(None, None)):
     """Points of two different pieces that touch at rest (a blockout's thighs, armour on a body, a
     layer of clothes) take the same weights, the average of theirs, so they move together instead
     of opening a gap. Only pieces with bones inside them: a loose layer (hair, a scarf) already takes
     the body's weights where it lies, and a single point of it bound to what it brushes would tear.
     Rigid pieces (eyeballs) keep theirs: an eyelid must not ride the eye; plates (`plated`) still
-    bind, or two primitives of a blockout's waist parted in a twist. Returns how many points were
-    bound."""
+    bind, or two primitives of a blockout's waist parted in a twist. `apart`: masks of two sets of
+    pieces never bound to each other (a trunk and the legs turning inside it). Returns how many
+    points were bound."""
     from mathutils.kdtree import KDTree
     ids, inv, cnt = np.unique(piece, return_inverse=True, return_counts=True)
     if len(ids) < 2:
@@ -1709,6 +1757,11 @@ def _bind_contacts(W, P, T, piece, holders, height, plated=None):
     if not pairs:
         return 0
     pairs = np.array(pairs)
+    if apart[0] is not None:
+        t, g = apart
+        pairs = pairs[~((t[pairs[:, 0]] & g[pairs[:, 1]]) | (g[pairs[:, 0]] & t[pairs[:, 1]]))]
+        if not len(pairs):
+            return 0
     # Only where two pieces meet at a point or two (primitives' corners): pieces lying along each
     # other (a layer of clothes) touch at many points and already match where they lie.
     a, b = np.minimum(inv[pairs[:, 0]], inv[pairs[:, 1]]), np.maximum(inv[pairs[:, 0]], inv[pairs[:, 1]])
@@ -1732,12 +1785,13 @@ def _bind_contacts(W, P, T, piece, holders, height, plated=None):
 RIDE = 0.25  # least share of a rigid piece's bone that skin touching it must have to move with it
 
 
-def _bind_rigid(W, P, T, piece, height):
+def _bind_rigid(W, P, T, piece, height, apart=(None, None)):
     """Skin touching a rigid piece (teeth in a mouth, a shoe's sole under its collar) that already
     leans on that piece's bone moves with it there: the jaw's skin, a quarter neck, opened a gap
     around the head's teeth when the head turned, and a collar half on the shin parted from the
     shoe. Skin not on that bone (an eyelid over the eye bone's eyeball) keeps its own weights.
-    The change fades over the rings around. Returns how many points were bound."""
+    The change fades over the rings around. `apart`: as for _bind_contacts. Returns how many points
+    were bound."""
     from mathutils.kdtree import KDTree
     ids, inv = np.unique(piece, return_inverse=True)
     if len(ids) < 2:
@@ -1770,6 +1824,8 @@ def _bind_rigid(W, P, T, piece, height):
         if hit[0] is None or hit[2] > r:
             continue
         j = top[hard[hit[1]]]
+        if apart[0] is not None and ((apart[0][i] and apart[1][hard[hit[1]]]) or (apart[1][i] and apart[0][hard[hit[1]]])):
+            continue
         if W[i, j] >= RIDE * W[i].sum():
             W[i] = 0.0
             W[i, j] = 1.0
@@ -1828,41 +1884,154 @@ def _hip_tops(W, P, rig, names):
         W[m, j] *= keep
 
 
+REACH_DOWN = 0.75  # how far down its thighs (in their lengths) a trunk piece must reach for its legs to turn inside it
+PUSHED_IN = 0.5  # and how far up inside it (in thigh lengths) the leg pieces must reach
+
+
+def _trunk_hips(W, P, piece, skip, bvh, tri_piece, rig, names):
+    """A trunk piece that the legs are separate pieces pushed up into (a game mini's shorts block
+    over its leg blocks, a skeleton's pelvis over its thigh bones) gives its thighs' weight to the
+    pelvis: the legs turn inside it about the hips, as a ball in its socket. Bone heat gave a
+    KayKit mini's whole shorts front 0.8 of the thighs up to its belt, and sitting, the thighs
+    swung that front down and tore the belt; spread up the front instead, the blend between two
+    bones turned that far apart collapsed the skin. The trunk piece holds the pelvis bone's middle
+    and not the thighs' ends by the knees (a body in one piece holds both), reaches REACH_DOWN of
+    the way down the thighs, and the leg pieces reach PUSHED_IN up inside it. Not clothes (`skip`).
+    Returns how many points changed, and masks of the trunk and the legs (None when none): binding
+    touching pieces together later must leave them apart."""
+    col = {n: j for j, n in enumerate(names)}
+    pelvis = next((j for j, n in enumerate(names) if rig.data.bones[n].get(ROLE) == "pelvis"), None)
+    thighs = [col[f"thigh.{s}"] for s in ("L", "R") if f"thigh.{s}" in col]
+    trunk = np.zeros(len(P), bool)
+    if pelvis is None or not thighs:
+        return 0, None, None
+    segs = _bone_segments(rig, names)
+    dirs = [Vector(d).normalized() for d in ((1, 0.013, 0.021), (-0.017, 1, 0.011), (0.019, -0.012, 1))]
+    h0, t0 = segs[pelvis]
+    up = (t0 - h0) / max(float(np.linalg.norm(t0 - h0)), 1e-12)
+    knees = set()
+    for j in thighs:
+        knees |= set(_inside(bvh, tri_piece, segs[j][0] + 0.9 * (segs[j][1] - segs[j][0]), dirs))
+    hip = np.mean([segs[j][0] for j in thighs], axis=0)
+    L = float(np.mean([np.linalg.norm(segs[j][1] - segs[j][0]) for j in thighs]))
+    around = set(_inside(bvh, tri_piece, 0.5 * (h0 + t0), dirs))
+    if around & knees:  # legs and trunk in one piece
+        return 0, None, None
+    legs = np.isin(piece, list(knees))
+    changed = 0
+    for pc in around:
+        if pc in skip:
+            continue
+        m = piece == pc
+        bottom = float(((P[m] - hip) @ up).min())
+        # Most of the way down to the knees (a mini's shorts block 0.84 to 0.96 of a thigh, a
+        # skeleton's pelvis 0.83), so the legs turn inside it: shorts ending 0.58 of the way down
+        # over a realistic body's thighs (Phil's) must follow them, or the thighs' skin lags.
+        if bottom > -REACH_DOWN * L:
+            continue
+        # The legs pushed up inside it, half a thigh or more (a mini's leg blocks 0.65 of a thigh,
+        # a skeleton's thigh bones 0.97), mostly hidden in it: legs that only meet it at its hem
+        # wrap the thighs from outside.
+        lz = (P - hip) @ up
+        tops = np.flatnonzero(legs & (lz > bottom + 0.1 * L))
+        if not len(tops) or float(lz[tops].max()) < bottom + PUSHED_IN * L:
+            continue
+        sample = tops[np.linspace(0, len(tops) - 1, min(len(tops), 40)).astype(int)]
+        hidden = np.mean([pc in _inside(bvh, tri_piece, P[i], dirs) for i in sample])
+        if hidden < 0.5:
+            continue
+        rows = np.flatnonzero(m & (W[:, thighs].sum(1) > 0))
+        W[rows, pelvis] += W[np.ix_(rows, thighs)].sum(1)
+        W[np.ix_(rows, thighs)] = 0.0
+        changed += len(rows)
+        trunk |= m
+    return (changed, trunk, legs) if changed else (0, None, None)
+
+
+PAST = 0.1  # how far below a trunk's bottom (in thigh lengths) a loose piece must hang to be past it
+
+
+def _past_trunk(W, P, others, piece, trunk, heated, Vb, Tb, bi, rig, names):
+    """Loose pieces (`others`, which copied the body's weights into W) hanging PAST of a thigh's
+    length or more below the trunk the legs turn inside (a cape down to the shins) take bone heat's weights
+    (`heated`, before the trunk rode the pelvis) below the hips, fading in from the hip joints down
+    to there: riding the pelvis, squatting stretched a cape from hips to shins and it collapsed.
+    What lies over the trunk (a belt a little wider than it, a pouch, a skirt's waistband) keeps
+    riding the pelvis with it. Copied from the body alone: clothes rows were still empty then."""
+    col = {n: j for j, n in enumerate(names)}
+    segs = _bone_segments(rig, names)
+    thighs = [segs[col[f"thigh.{s}"]] for s in ("L", "R") if f"thigh.{s}" in col]
+    if not thighs:
+        return
+    hip = float(np.mean([h[2] for h, _ in thighs]))
+    L = float(np.mean([np.linalg.norm(t - h) for h, t in thighs]))
+    low = float(P[trunk, 2].min()) - PAST * L
+    pids, pinv = np.unique(piece[others], return_inverse=True)
+    lowest = np.full(len(pids), np.inf)
+    np.minimum.at(lowest, pinv, P[others, 2])
+    o = others[(lowest < low)[pinv]]
+    if not len(o) or hip <= low:
+        return
+    x = np.clip((hip - P[o, 2]) / (hip - low), 0.0, 1.0)
+    f = (x * x * (3 - 2 * x))[:, None]
+    down = f[:, 0] > 0
+    W[o[down]] = (1 - f[down]) * W[o[down]] + f[down] * transfer(Vb, Tb, heated[bi], P[o[down]])
+
+
 CORE = 0.9  # least share of a thigh's middle skin the thigh carries
 CORE_FADE = (0.15, 0.3)  # that share fades in from this far along the bone (from either end) to full
+ARM_HANG = 40  # degrees below level past which an upper arm hangs by the body and keeps bone heat's middle
 
 
-def _limb_cores(W, P, T, rig, names, stiff=None):
+def _limb_cores(W, P, T, rig, names, stiff=None, arms=None, own_skin=None):
     """The middle of a thigh moves with its bone, as artists paint it: bone heat spreads the
     pelvis's share far down a short thigh (half of it at the back of a goblin's mid-thigh, a fifth
     on a cartoon's), and that skin lagged the bent leg. Skin in the middle of the thigh's length
     keeps at least CORE on it, fading out toward the hip and knee, where another limb's bone is
     about as near (a hand resting on the thigh, the other leg), and past the leg's own surface (a
     skirt stays loose). A rigid piece (a holster on the thigh) stays whole with its one bone.
-    Returns how many points changed."""
+
+    So do the middles of arms held out, on points in `arms` (a coarse mesh's, off pieces around a
+    single bone; an upper arm and its shoulder helper, a forearm and its twist bone, count as one),
+    changing only the arm's own skin (`own_skin`, {side: mask}; the rest still sets where its
+    surface lies): a game mini's short upper arm took a third of the forearm halfway to the elbow
+    over its few rings,
+    and its skin lagged the reaching arm 3% of the height. A robot's arm plates (a bone each) and
+    dense bodies keep bone heat's: raised, a mech's arms folded. The arm's own bones do not count
+    as another limb near it; arms hanging by the body (over ARM_HANG below level) are left alone, as
+    their skin lies beside the body's. Returns how many points changed."""
     col = {n: j for j, n in enumerate(names)}
     segs = _bone_segments(rig, names)
     e = _edges(T)
     span = np.zeros(len(P))  # each point's longest edge
     np.maximum.at(span, e.ravel(), np.repeat(np.linalg.norm(P[e[:, 0]] - P[e[:, 1]], axis=1), 2))
     total = 0
-    for s in ("L", "R"):
-        j = col.get(f"thigh.{s}")
+    groups = {"thigh": (), "upperarm": ("upperarm_swing",), "forearm": ("forearm_twist",)}
+    for kind, s in [(k, s) for k in (groups if arms is not None else ("thigh",)) for s in ("L", "R")]:
+        j = col.get(f"{kind}.{s}")
         if j is None:
             continue
+        grp = [j] + [col[f"{g}.{s}"] for g in groups[kind] if f"{g}.{s}" in col]
         h, t = segs[j]
+        if kind != "thigh" and f"upperarm.{s}" in col:
+            ua = segs[col[f"upperarm.{s}"]]
+            da = ua[1] - ua[0]
+            if -da[2] > np.sin(np.radians(ARM_HANG)) * np.linalg.norm(da):
+                continue
         d = t - h
         u = ((P - h) @ d) / max(d @ d, 1e-12)
         mid = np.minimum(u, 1 - u)
-        rows = np.flatnonzero((mid > CORE_FADE[0]) & (True if stiff is None else ~stiff))
+        rows = np.flatnonzero((mid > CORE_FADE[0]) & (True if stiff is None else ~stiff) & (True if kind == "thigh" else arms))
         # A thigh of a few long edges (a box leg, its points' longest edges 0.86 to 1.4 of the bone)
         # has no rings to carry the blends at its ends; a game character's (0.3 to 0.45) has.
         if len(rows) < 8 or np.median(span[rows]) > 0.5 * np.linalg.norm(d):
             continue
         own = np.linalg.norm(P[rows] - (h + np.clip(u[rows], 0, 1)[:, None] * d), axis=1)
         other = np.full(len(rows), np.inf)
-        b = rig.data.bones[f"thigh.{s}"]
+        b = rig.data.bones[f"{kind}.{s}"]
         chain = {b.name} | {c.name for c in b.children} | ({b.parent.name} if b.parent else set())
+        if kind != "thigh":  # the whole arm: the fade along the bone handles the elbow and wrist
+            chain |= {n for n in names if n.endswith(f".{s}") and n.partition(".")[0].split("_0")[0] in ARM_BONES + ("clavicle",)}
         for k, (h2, t2) in enumerate(segs):
             if names[k] in chain:  # the hip and knee: the fade along the bone handles them
                 continue
@@ -1883,15 +2052,19 @@ def _limb_cores(W, P, T, rig, names, stiff=None):
              * ramp((2.0 * surface - own) / (0.6 * surface)))
         target = CORE * c
         S = W[rows].sum(1)
-        have = W[rows, j]
+        have = W[np.ix_(rows, grp)].sum(1)
         low = (have < target * S) & (S > 0)
+        if kind != "thigh" and own_skin is not None:
+            low &= own_skin[s][rows]
         if not low.any():
             continue
         r, tg, S, have = rows[low], target[low], S[low], have[low]
         Wr = W[r]
         rest = S - have
+        split = W[np.ix_(r, grp)] / np.maximum(have, 1e-12)[:, None]  # the group's own split stays
+        split[have <= 1e-12, 0] = 1.0
         Wr *= ((1 - tg) * S / np.maximum(rest, 1e-12))[:, None]
-        Wr[:, j] = tg * S
+        Wr[:, grp] = split * (tg * S)[:, None]
         W[r] = Wr
         total += len(r)
     return total
