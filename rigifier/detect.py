@@ -1624,6 +1624,9 @@ def _arm_hanging(b, side, sign, cx, c, neck_base_z, want_fingers, crotch_z):
                     break  # nothing continues the arm: past the fingertips
                 if (near[0][0] - cx) * sign < 0.01 * H:
                     break  # crossed the middle: hands clasped in front, the rest is the other hand
+                if z < crotch_z and near[1] > 1.25 * track[-1][2] and any(
+                        lp is not near and (lp[0][0] - cx) * sign > 0.01 * H and lp[1] < near[1] for lp in loops):
+                    break  # jumped onto a bigger curve while a smaller one goes on: the hand ends on the thigh
                 track.append((z, near[0], near[1]))
                 # The slice tells skin apart where it touches: this curve is arm. Once both arms are
                 # traced, every other curve at these heights is body (see detect()).
