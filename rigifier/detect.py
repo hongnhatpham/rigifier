@@ -1467,14 +1467,17 @@ def _arm_piece_end(b, sign, cx, S, t_up):
     z = 0.5 * (lo[k, 2] + hi[k, 2])
     Vh = b._sliceable[3]
     pv = Vh[b._piece == np.unique(b._piece)[k]]  # the boxes' rows follow the sorted piece labels
-    _, _, vt = np.linalg.svd(pv - pv.mean(0), full_matrices=False)
+    _, sv, vt = np.linalg.svd(pv - pv.mean(0), full_matrices=False)
     ax = vt[0] if abs(vt[0][0]) > 1e-9 else np.array([1.0, 0.0, 0.0])
     slope = float(ax[2] / ax[0])
+    # Only a block clearly longer one way than any other has an axis to read (a near cube's longest
+    # direction is any of them), and only one within 60 degrees of level is an arm turned down.
+    axial = sv[0] > 1.5 * sv[1] and abs(slope) < math.tan(math.radians(60))
 
     def z_at(px):
         """Height of the piece's own axis at px: a block turned down (an A pose) pivots at its upper
         end, not at its box's middle height; a level one (under 5 degrees) at the middle."""
-        if abs(slope) < math.tan(math.radians(5)):
+        if not axial or abs(slope) < math.tan(math.radians(5)):
             return z
         return float(pv[:, 2].mean() + slope * (px - pv[:, 0].mean()))
     # A block arm (its box BLOCK_ARM of the height thick or more: KayKit's are 0.12, Kenney's 0.14)
