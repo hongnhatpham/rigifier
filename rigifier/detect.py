@@ -1142,21 +1142,23 @@ def _crotch_from_slices(b, cx):
     if not left or not right:
         return None
     legs = [min(left, key=lambda lp: lp[0][0] - cx), min(right, key=lambda lp: cx - lp[0][0])]
-    # A skirt or gown of its own: a piece whose curve here wraps the middle, wider than both legs
-    # together, and ends below the shoulders (not a robe that is the body itself). Where a leg's curve
-    # has a gap, both legs' nearest curve was the skirt, and the crotch went to the gap.
+    # A skirt or gown of its own: a piece whose curve here goes all the way round both legs, wider
+    # than them and clear of them (a gown starting at the chest counts; a robe that is the legs'
+    # own piece does not). Where a leg's curve has a gap, both legs' nearest curve was the skirt,
+    # and the crotch went to the gap.
     own = {b.piece(lp[2][0]) for lp in legs}
     span = max(lp[0][0] for lp in legs) - min(lp[0][0] for lp in legs)
-    lo_box, hi_box = b.piece_boxes()
-    labels = np.unique(b._piece)
     mid = 0.5 * (legs[0][0][:2] + legs[1][0][:2])
 
     def wraps(lp):  # its curve goes all the way round the legs (a cape only lies behind them)
         q = lp[2][1][:, :2] - mid
         sectors = np.floor((np.arctan2(q[:, 1], q[:, 0]) + np.pi) / (np.pi / 4)).astype(int) % 8
         return len(np.unique(sectors)) == 8
-    skirt = {b.piece(lp[2][0]) for lp in loops if abs(lp[0][0] - cx) < 0.5 * lp[1] and lp[1] > span and wraps(lp)}
-    skirt = {p for p in skirt - own if hi_box[np.searchsorted(labels, p), 2] < b.zmin + 0.7 * H}
+    def outside(lp):  # and lies clear of both legs' own curves there
+        q = lp[2][1][:, :2]
+        return all(np.linalg.norm(q - lg[0][:2], axis=1).min() > lg[1] for lg in legs)
+    skirt = {b.piece(lp[2][0]) for lp in loops
+             if abs(lp[0][0] - cx) < 0.5 * lp[1] and lp[1] > span and wraps(lp) and outside(lp)} - own
     if skirt:
         b.skirt = np.isin(b.point_pieces(), list(skirt))
     step = 0.5 * b.vs
