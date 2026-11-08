@@ -260,17 +260,18 @@ def _components(n, T):
 TWIN_TOL = 0.05  # how far (share of height) a big piece may sit from its mirror twin
 
 
-def _props(V, T):
+def _props(V, T, lab=None):
     """Triangles of loose pieces with no mirror twin: a sword or gun held in one hand, a pouch.
 
     Bodies are left-right symmetric and so is what they wear (gloves, boots, eyes come in pairs,
     a helmet mirrors onto itself); a prop is not. Left in, a held weapon lengthens or thickens
-    one hand and the arm's joints slide along it. Returns a mask over T, or None."""
+    one hand and the arm's joints slide along it. Returns a mask over T, or None. lab: each
+    triangle's piece, when already worked out."""
     lo, hi = V.min(0), V.max(0)
     H = float(hi[2] - lo[2])
     if H <= 0 or len(T) < 8:
         return None
-    lab = _pieces(V, T, 1e-5 * H)[T[:, 0]]
+    lab = _pieces(V, T, 1e-5 * H)[T[:, 0]] if lab is None else lab
     ids, tp = np.unique(lab, return_inverse=True)
     if len(ids) < 2 or len(ids) > 3000:
         return None
@@ -320,7 +321,7 @@ def _props(V, T):
 HAT_WIDE = 1.5  # how much wider than the head under it a hat's brim is
 
 
-def _hat(V, T):
+def _hat(V, T, lab=None):
     """Triangles of a brimmed hat, or None: a piece at the very top that covers the top of the piece
     under it (the head) and spans HAT_WIDE times its width or more. A wizard's brim is wider than
     the arms held out under it: the hands would be found at its rim. A helmet, about as wide as the
@@ -329,7 +330,7 @@ def _hat(V, T):
     H = float(hi[2] - lo[2])
     if H <= 0 or len(T) < 8:
         return None
-    lab = _pieces(V, T, 1e-5 * H)[T[:, 0]]
+    lab = _pieces(V, T, 1e-5 * H)[T[:, 0]] if lab is None else lab
     ids, tp = np.unique(lab, return_inverse=True)
     if len(ids) < 2 or len(ids) > 3000:
         return None
@@ -355,8 +356,9 @@ def detect(V, T, fingers=True):
     """Return (joints, info) for a humanoid made of world-space vertices V and triangles T."""
     V, T = np.asarray(V, np.float64), np.asarray(T, np.int64)
     full_height = float(V[:, 2].max() - V[:, 2].min()) if len(V) else 0.0
-    props = _props(V, T)
-    hat = _hat(V, T)
+    lab = _pieces(V, T, 1e-5 * full_height)[T[:, 0]] if full_height > 0 and len(T) else None
+    props = _props(V, T, lab)
+    hat = _hat(V, T, lab)
     if hat is not None:
         props = hat if props is None else props | hat
     if props is not None:
