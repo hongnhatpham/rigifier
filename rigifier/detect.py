@@ -930,12 +930,13 @@ def _crotch_from_slices(b, cx):
 
 # --- legs --------------------------------------------------------------------------------------
 
+
 def _leg_piece_top(b, sign, cx, hip_x, crotch_z):
     """Top of a leg modelled as its own piece (a game mini's block leg pushed up into its pelvis),
     or None: the piece just under the crotch at the hip's side, wholly on that side of the middle,
     taller than wide, from at least halfway down to well above the crotch (not a thigh plate, nor a
     boot that stops near it), its top hidden inside a piece that spans the middle. Such a leg
-    pivots no higher than its own top."""
+    pivots no higher than where it enters that piece."""
     lo, hi = b.piece_boxes()
     pad = 0.005 * b.H
     z = crotch_z - 0.03 * b.H
@@ -948,7 +949,11 @@ def _leg_piece_top(b, sign, cx, hip_x, crotch_z):
         return None
     k = int(np.flatnonzero(ok)[np.argmax(hi[ok, 2])])
     mid = (lo[:, 0] < cx) & (hi[:, 0] > cx) & (lo[:, 2] < hi[k, 2]) & (hi[:, 2] > hi[k, 2])
-    return float(hi[k, 2]) if mid.any() else None
+    if not mid.any():
+        return None
+    # Where it enters the piece it is pushed into (that piece's bottom): pivoting at the leg block's
+    # top folded a Kenney mini's trousers sitting (stretch 3.6x, 1.4x here).
+    return min(float(lo[mid, 2].max()), float(hi[k, 2]))
 
 
 def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
