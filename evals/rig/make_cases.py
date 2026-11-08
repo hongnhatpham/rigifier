@@ -75,6 +75,10 @@ CHARACTERS = {
     "oga_grapple_girl": ("new/oga_grapple_girl.blend", True, "ARTIST", None),
     "oga_knight_mid": ("new/oga_knight_mid.blend", True, "ARTIST", None),
     "oga_very_low_poly": ("new/oga_very_low_poly.blend", True, "ARTIST", None),
+    # KayKit Character Pack: Skeletons (Kay Lousberg, CC0): a thin-limbed skeleton mini, bones as
+    # separate pieces under a big skull. Added 2026-11-09 from the held-out set, whose skeletons
+    # lost poses when the minis' joint rules landed and no visible body showed why.
+    "kk_skeleton_warrior": ("new/kk_skeleton_warrior.glb", True, "ARTIST", None),
     # Added 2026-11-08, chibi game characters with props. KayKit Character Pack: Adventurers 1.0 (Kay
     # Lousberg, CC0), which attaches every weapon at once: one loadout each. Barbarian: one-handed axe,
     # round shield, hat, cape. Mage: two-handed staff, hat, cape. Rogue: knife and cape; hooded: one-handed

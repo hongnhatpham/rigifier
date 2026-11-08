@@ -257,17 +257,48 @@ def _components(n, T):
             parent = jumped
 
 
-def _props(V, T):
+BIG_TWIN = 0.07  # how far (share of height) a big piece's box may sit from its twin's mirror image
+
+
+def _joins_trunk(V, T, tp, i, trunk, Ci, ci, H):
+    """Whether piece i (of triangle pieces tp) touches a trunk piece (mask over pieces), within a
+    hundredth of the height, at one end of its long axis (Ci, ci: its spread and centre)."""
+    pv = np.unique(T[tp == i])
+    tv = np.unique(T[trunk[tp]])
+    if len(tv) == 0:
+        return False
+    lo, hi = V[pv].min(0) - 0.02 * H, V[pv].max(0) + 0.02 * H
+    tv = tv[((V[tv] >= lo) & (V[tv] <= hi)).all(1)]
+    if len(tv) == 0:
+        return False
+    cell = 0.01 * H
+    q0 = np.floor(lo / cell).astype(np.int64)
+    n = np.floor((hi - lo) / cell).astype(np.int64) + 3
+    key = lambda q: ((q[:, 0] + 1) * n[1] + q[:, 1] + 1) * n[2] + q[:, 2] + 1  # noqa: E731
+    have = np.unique(key(np.floor(V[tv] / cell).astype(np.int64) - q0))
+    qi = np.floor(V[pv] / cell).astype(np.int64) - q0
+    near = np.zeros(len(pv), bool)
+    for d in np.array(np.meshgrid([-1, 0, 1], [-1, 0, 1], [-1, 0, 1])).reshape(3, -1).T:
+        near |= np.isin(key(qi + d), have)
+    if not near.any():
+        return False
+    axis = np.linalg.eigh(Ci)[1][:, 2]
+    t = (V[pv] - ci) @ axis
+    return bool(np.median(np.abs(t[near])) > 0.5 * np.abs(t).max())
+
+
+def _props(V, T, lab=None):
     """Triangles of loose pieces with no mirror twin: a sword or gun held in one hand, a pouch.
 
     Bodies are left-right symmetric and so is what they wear (gloves, boots, eyes come in pairs,
     a helmet mirrors onto itself); a prop is not. Left in, a held weapon lengthens or thickens
-    one hand and the arm's joints slide along it. Returns a mask over T, or None."""
+    one hand and the arm's joints slide along it. Returns a mask over T, or None. lab: each
+    triangle's piece, when already worked out."""
     lo, hi = V.min(0), V.max(0)
     H = float(hi[2] - lo[2])
     if H <= 0 or len(T) < 8:
         return None
-    lab = _pieces(V, T, 1e-5 * H)[T[:, 0]]
+    lab = _pieces(V, T, 1e-5 * H)[T[:, 0]] if lab is None else lab
     ids, tp = np.unique(lab, return_inverse=True)
     if len(ids) < 2 or len(ids) > 3000:
         return None
@@ -296,12 +327,46 @@ def _props(V, T):
     inter = vol(np.maximum(mlo[:, None], blo[None]), np.minimum(mhi[:, None], bhi[None]))
     iou = inter / np.maximum(vol(mlo, mhi)[:, None] + vol(blo, bhi)[None] - inter, 1e-30)
     # Or, for small pieces modelled a little off (a blockout's fingers): a piece of about the same
-    # size where the mirror image lands.
+    # size where the mirror image lands. A piece near the middle (a crest on the head) may sit as
+    # far off its own mirror image as half its size.
     size = np.linalg.norm(bhi - blo, axis=1)
     near = np.linalg.norm(0.5 * (mlo + mhi)[:, None] - 0.5 * (blo + bhi)[None], axis=2)
     alike = np.linalg.norm((bhi - blo)[:, None] - (bhi - blo)[None], axis=2)
-    tol = (0.5 * size + 0.02 * H)[:, None]
-    twin = ((iou > 0.3) | ((near < tol) & (alike < tol))).any(1)
+    loose = (0.5 * size + 0.02 * H)[:, None]
+    twin = ((iou > 0.3) | ((near < loose) & (alike < loose))).any(1)
+    # A piece a third of the height across (a modular limb, a shield, a guitar) needs more. Its
+    # twin's box lies within a few hundredths of the height of its mirror image (a shield's mirror
+    # image half overlaps the other forearm), or the twin has its shape, which turning it does not
+    # change: the same area and the same spread along its own axes, give or take half its size from
+    # where its mirror image lands (an arm hanging lower than the other: boxes alone took both arms
+    # for props). Near the middle it is its own twin only if its shape mirrors onto itself (a
+    # helmet, not a guitar held across the body).
+    big = np.flatnonzero(size > 0.3 * H)
+    if len(big):
+        w = np.bincount(tp, weights=area, minlength=len(ids))[:, None]
+        c = np.stack([np.bincount(tp, weights=area * cen[:, d], minlength=len(ids)) for d in range(3)], 1)
+        c /= np.maximum(w, 1e-30)
+        d = cen - c[tp]
+        C = np.zeros((len(ids), 3, 3))
+        for a in range(3):
+            for b_ in range(a, 3):
+                C[:, a, b_] = C[:, b_, a] = np.bincount(tp, weights=area * d[:, a] * d[:, b_], minlength=len(ids))
+        C /= np.maximum(w, 1e-30)[:, :, None]
+        sd = np.sqrt(np.maximum(np.linalg.eigvalsh(C), 0.0))
+        mc = c.copy()
+        mc[:, 0] = 2 * cx - c[:, 0]
+        trunk = (blo[:, 0] < cx) & (bhi[:, 0] > cx) & (bhi[:, 0] - blo[:, 0] < 0.6 * H)  # not wings or a cape spread wide
+        for i in big:
+            same = ((iou[i] > 0.3) | ((near[i] < BIG_TWIN * H) & (alike[i] < BIG_TWIN * H))
+                    | ((np.abs(pa - pa[i]) < 0.15 * np.maximum(pa, pa[i]))
+                       & (np.linalg.norm(sd - sd[i], axis=1) < 0.15 * np.linalg.norm(sd[i]))
+                       & (np.linalg.norm(c - mc[i], axis=1) < loose[i, 0])))
+            same[i] = (np.linalg.norm(c[i] - mc[i]) < loose[i, 0]
+                       and np.hypot(C[i, 0, 1], C[i, 0, 2]) < 0.25 * sd[i, 2] ** 2)
+            # Or a limb modelled bent or posed its own way (no twin of its shape): it meets the trunk
+            # at one end, as an arm at its shoulder; a held prop touches the hands, a guitar resting
+            # on the belly touches it halfway along.
+            twin[i] = same.any() or _joins_trunk(V, T, tp, i, trunk & (np.arange(len(ids)) != i), C[i], c[i], H)
     total = float(pa.sum())
     drop = ~twin & (pa < 0.2 * total)
     if not drop.any() or pa[drop].sum() > 0.3 * total:
@@ -309,11 +374,55 @@ def _props(V, T):
     return drop[tp]
 
 
+HAT_WIDE = 1.5  # how much wider than the head under it a hat's brim is
+
+
+def _hat(V, T, lab=None):
+    """Triangles of a brimmed hat, or None: a piece at the very top that covers the top of the piece
+    under it (the head) and spans HAT_WIDE times its width or more. A wizard's brim is wider than
+    the arms held out under it: the hands would be found at its rim. A helmet, about as wide as the
+    head, stays."""
+    lo, hi = V.min(0), V.max(0)
+    H = float(hi[2] - lo[2])
+    if H <= 0 or len(T) < 8:
+        return None
+    lab = _pieces(V, T, 1e-5 * H)[T[:, 0]] if lab is None else lab
+    ids, tp = np.unique(lab, return_inverse=True)
+    if len(ids) < 2 or len(ids) > 3000:
+        return None
+    A = V[T]
+    blo = np.full((len(ids), 3), np.inf)
+    bhi = np.full((len(ids), 3), -np.inf)
+    np.minimum.at(blo, tp, A.min(1))
+    np.maximum.at(bhi, tp, A.max(1))
+    w = bhi[:, 0] - blo[:, 0]
+    # A hat sits on the head, starting in the top half: a body in one piece with its arms held out
+    # and its legs separate (from 0.3 of the height up) was taken for a brim, and lost its arms.
+    top = np.flatnonzero((bhi[:, 2] > hi[2] - 0.01 * H) & (blo[:, 2] > lo[2] + 0.45 * H))
+    for k in top:
+        # The head: a piece at least a tenth of the height wide whose top lies inside the hat's box;
+        # the hat is far wider than it and than anything else beside it, starts above the head's
+        # bottom and is shorter than it is wide. (A hooded robe with its arms held out, its face a
+        # piece of its own, is wide too, but reaches below the face.)
+        under = ((blo[:, 0] > blo[k, 0]) & (bhi[:, 0] < bhi[k, 0]) & (blo[:, 1] > blo[k, 1]) & (bhi[:, 1] < bhi[k, 1])
+                 & (bhi[:, 2] > blo[k, 2]) & (bhi[:, 2] < bhi[k, 2]) & (w > 0.1 * H) & (blo[:, 2] < blo[k, 2]))
+        if bhi[k, 2] - blo[k, 2] > w[k]:
+            continue
+        beside = (bhi[:, 2] > blo[k, 2]) & (np.arange(len(ids)) != k)
+        if under.any() and w[k] > HAT_WIDE * w[beside].max():
+            return tp == k
+    return None
+
+
 def detect(V, T, fingers=True):
     """Return (joints, info) for a humanoid made of world-space vertices V and triangles T."""
     V, T = np.asarray(V, np.float64), np.asarray(T, np.int64)
     full_height = float(V[:, 2].max() - V[:, 2].min()) if len(V) else 0.0
-    props = _props(V, T)
+    lab = _pieces(V, T, 1e-5 * full_height)[T[:, 0]] if full_height > 0 and len(T) else None
+    props = _props(V, T, lab)
+    hat = _hat(V, T, lab)
+    if hat is not None:
+        props = hat if props is None else props | hat
     if props is not None:
         T = T[~props]  # the joints come from the body alone; props are skinned like any loose piece
         used = np.unique(T)
@@ -854,8 +963,10 @@ def _crotch_from_slices(b, cx):
     H = b.H
     z = b.zmin + 0.15 * H
     loops = b.loops_at(z, points="id")
-    left = [lp for lp in loops if lp[0][0] > cx and abs(lp[0][0] - cx) < 0.2 * H]
-    right = [lp for lp in loops if lp[0][0] < cx and abs(lp[0][0] - cx) < 0.2 * H]
+    # A leg's curve lies on its own side of the middle; a cape or skirt hanging between the legs
+    # straddles it.
+    left = [lp for lp in loops if lp[0][0] - cx > 0.5 * lp[1] and abs(lp[0][0] - cx) < 0.2 * H]
+    right = [lp for lp in loops if cx - lp[0][0] > 0.5 * lp[1] and abs(lp[0][0] - cx) < 0.2 * H]
     if not left or not right:
         return None
     legs = [min(left, key=lambda lp: lp[0][0] - cx), min(right, key=lambda lp: cx - lp[0][0])]
@@ -867,7 +978,16 @@ def _crotch_from_slices(b, cx):
             return None
         near = [min(range(len(loops)), key=lambda i: np.linalg.norm(loops[i][0][[0, 1]] - lp[0][[0, 1]]))
                 for lp in legs]
-        if near[0] == near[1]:
+        # A leg modelled as its own piece (a skeleton's thigh bone) ends inside a pelvis piece: its
+        # piece has no curve left at this height, and its curve hops into one that spans the middle
+        # and holds the leg's whole curve. It has joined the body there; following the other leg on
+        # up took a bone's inward-curving head for the thigh. (A mech's thigh block ending beside
+        # its pelvis block is not inside it; skin merging under shorts still has its curve.)
+        here = {b.piece(lp[2][0]) for lp in loops}
+        hop = any(b.piece(lp[2][0]) not in here and abs(loops[k][0][0] - cx) < loops[k][1]
+                  and np.linalg.norm(loops[k][0][[0, 1]] - lp[0][[0, 1]]) + lp[1] < loops[k][1]
+                  for k, lp in zip(near, legs))
+        if near[0] == near[1] or hop:
             # Both legs' nearest curve is the same one: they have joined. Keep where each thigh was.
             # On a body of separate parts the legs only run into a hip piece. (A tight layer over
             # the legs is a piece of its own, and the trace may hop between it and the skin.)
@@ -882,6 +1002,57 @@ def _crotch_from_slices(b, cx):
 
 
 # --- legs --------------------------------------------------------------------------------------
+
+
+def _floor_under(b, x, y, z):
+    """Mask over b.piece_boxes(): the pieces with a surface crossing the vertical line through
+    (x, y) below height z."""
+    lo, _ = b.piece_boxes()
+    A, tri, _, _ = b._sliceable
+    labels = np.unique(b._piece)
+    ids = np.searchsorted(labels, b._piece[tri[:, 0]])
+    m = (A[:, :, 0].min(1) <= x) & (A[:, :, 0].max(1) >= x) & (A[:, :, 1].min(1) <= y) & (A[:, :, 1].max(1) >= y) \
+        & (A[:, :, 2].min(1) < z)
+    out = np.zeros(len(lo), bool)
+    for t in np.flatnonzero(m):
+        a, b_, c = A[t]
+        # where the line meets the triangle's plane, if inside it (seen from above)
+        d = (b_[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b_[1] - a[1])
+        if abs(d) < 1e-20:
+            continue
+        u = ((x - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (y - a[1])) / d
+        v = ((b_[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b_[1] - a[1])) / d
+        if u >= 0 and v >= 0 and u + v <= 1 and a[2] + u * (b_[2] - a[2]) + v * (c[2] - a[2]) < z:
+            out[ids[t]] = True
+    return out
+
+
+def _leg_piece_top(b, sign, cx, hip_x, crotch_z):
+    """Top of a leg modelled as its own piece (a game mini's block leg pushed up into its pelvis),
+    or None: the piece just under the crotch at the hip's side, wholly on that side of the middle,
+    taller than wide, from at least halfway down to well above the crotch (not a thigh plate, nor a
+    boot that stops near it), its top hidden inside a piece that spans the middle. Such a leg
+    pivots no higher than where it enters that piece."""
+    lo, hi = b.piece_boxes()
+    pad = 0.005 * b.H
+    z = crotch_z - 0.03 * b.H
+    side = (lo[:, 0] - cx > -pad) if sign > 0 else (hi[:, 0] - cx < pad)
+    ext = hi - lo
+    ok = (side & (lo[:, 0] - pad < hip_x) & (hip_x < hi[:, 0] + pad) & (lo[:, 2] < z) & (z < hi[:, 2])
+          & (ext[:, 2] > ext[:, 0]) & (hi[:, 2] < crotch_z + 0.15 * b.H) & (hi[:, 2] > crotch_z + 0.025 * b.H)
+          & (lo[:, 2] < 0.5 * (b.zmin + crotch_z)))
+    if not ok.any():
+        return None
+    k = int(np.flatnonzero(ok)[np.argmax(hi[ok, 2])])
+    mid = (lo[:, 0] < cx) & (hi[:, 0] > cx) & (lo[:, 2] < hi[k, 2]) & (hi[:, 2] > hi[k, 2])
+    # A pelvis: a piece with a floor between the legs under the leg's top. A dress or tunic open at
+    # its hem has none, and the hip went to its hem.
+    mid &= _floor_under(b, cx, 0.5 * (lo[k, 1] + hi[k, 1]), hi[k, 2])
+    if not mid.any():
+        return None
+    # Where it enters the piece it is pushed into (that piece's bottom): pivoting at the leg block's
+    # top folded a Kenney mini's trousers sitting (stretch 3.6x, 1.4x here).
+    return min(float(lo[mid, 2].max()), float(hi[k, 2]))
 
 
 def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
@@ -907,6 +1078,9 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
     if join_z is not None:
         # The hip is never far under where the legs' surfaces join, wherever the silhouette closes.
         hip_z = max(hip_z, join_z - JOIN_DROP * H)
+    top = _leg_piece_top(b, sign, cx, hip_x, crotch_z)
+    if top is not None:
+        hip_z = min(hip_z, top)
     leg_len = hip_z - b.zmin
 
     def leg_points(z0, z1, xc=None, half=None):
@@ -974,6 +1148,7 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
 
 
 PIECE_IN = 0.05  # how far (share of height) an arm piece's inner end may pull the shoulder in
+BLOCK_ARM = 0.11  # how thick (share of height) an arm piece's box is for a game mini's block arm
 
 
 # --- arms --------------------------------------------------------------------------------------
@@ -1039,20 +1214,20 @@ def _armpit(b, sign, c, tip2):
 
 
 def _arm_piece_end(b, sign, cx, S, t_up):
-    """(x, z) of the inner end of an upper arm modelled as its own piece (a game mini's block arm
-    pushed into the side of its torso), or None. Seen from the front such an arm's root hides
-    behind whatever overlaps it (a block head above, a pelvis block below), but the piece ends
-    where its shoulder is. S: the shoulder (x, z) found from the silhouette, which must lie in the
-    piece; t_up: the arm's half thickness. Only pieces wholly on this side of the body, ending at
-    least 0.1 of the height from its middle (a sleeve sewn to the collar reaches further in), no
-    taller than the arm and longer along it than across (not a blockout's shoulder ball, around
-    the joint, nor a block hanging down)."""
+    """(x, z, how far the shoulder may move) of the pivot of an upper arm modelled as its own piece
+    (a game mini's block arm pushed into the side of its torso), or None. Seen from the front such
+    an arm's root hides behind whatever overlaps it (a block head above, a pelvis block below), but
+    the piece's inner end shows where its shoulder is. S: the shoulder (x, z) found from the
+    silhouette, which must lie in the piece; t_up: the arm's half thickness. Only pieces wholly on
+    this side of the body, no taller than the arm and longer along it than across (not a
+    blockout's shoulder ball, around the joint, nor a block hanging down), whose inner end is
+    hidden inside the torso."""
     lo, hi = b.piece_boxes()
     pad = 0.005 * b.H
     holds = ((lo[:, 0] - pad < S[0]) & (S[0] < hi[:, 0] + pad) & (lo[:, 2] - pad < S[1]) & (S[1] < hi[:, 2] + pad))
     inner = lo[:, 0] if sign > 0 else -hi[:, 0]  # how far in each piece reaches, toward the middle
     ext = hi - lo
-    ok = (holds & (inner - sign * cx > 0.1 * b.H) & (ext[:, 2] < 3.0 * t_up)
+    ok = (holds & (inner - sign * cx > 0.02 * b.H) & (ext[:, 2] < 3.0 * t_up)
           & (ext[:, 0] > 1.1 * np.maximum(ext[:, 1], ext[:, 2])))
     if not ok.any():
         return None
@@ -1063,7 +1238,26 @@ def _arm_piece_end(b, sign, cx, S, t_up):
     q = b.pts(x - 2 * pad, x + 2 * pad, lo[k, 2], hi[k, 2])
     if len(q) == 0 or q[:, 1].min() > lo[k, 1] - pad or q[:, 1].max() < hi[k, 1] + pad:
         return None
-    return x, 0.5 * (lo[k, 2] + hi[k, 2])
+    z = 0.5 * (lo[k, 2] + hi[k, 2])
+    # A block arm (its box BLOCK_ARM of the height thick or more: KayKit's are 0.12, Kenney's 0.14)
+    # pushed over halfway in from the torso's side (the side of the pieces that span the middle, at
+    # the arm's height) toward the middle, as a KayKit or Kenney mini's arm is, pivots halfway along
+    # its hidden part, moving the shoulder at most the torso's half width. A thin piece reaching
+    # that deep (a skeleton's arm bone 0.07 thick, a modular arm mesh running into the chest, 0.105
+    # with its hand) says nothing about the shoulder.
+    zlo, zhi = lo[k, 2] + 0.2 * ext[k, 2], hi[k, 2] - 0.2 * ext[k, 2]
+    mid = (lo[:, 0] < cx) & (hi[:, 0] > cx) & (lo[:, 2] < zlo) & (hi[:, 2] > zhi)
+    if mid.any():
+        edge_x = hi[mid, 0].max() if sign > 0 else lo[mid, 0].min()
+        if (x - cx) * sign < 0.5 * (edge_x - cx) * sign:
+            if min(ext[k, 1], ext[k, 2]) < BLOCK_ARM * b.H:
+                return None
+            return x + 0.5 * (edge_x - x), z, (edge_x - cx) * sign / b.H
+    # An end just under the torso's skin, at least 0.1 of the height from the middle, is the pivot,
+    # at most PIECE_IN in: deeper inside the outline folded the shoulder raising it.
+    if inner[k] - sign * cx < 0.1 * b.H:
+        return None
+    return x, z, PIECE_IN
 
 
 def _arm(b, side, sign, cx, c, tip2, k_ap, neck_base_z, want_fingers):
@@ -1117,11 +1311,9 @@ def _arm(b, side, sign, cx, c, tip2, k_ap, neck_base_z, want_fingers):
     sz = float(np.clip(sz, ap_z + 0.2 * t_up, neck_base_z - 0.02 * H))
     end = _arm_piece_end(b, sign, cx, (sx, sz), t_up)
     if end is not None and (sx - end[0]) * sign > 0.02 * H:
-        # Toward the arm piece's inner end, at most PIECE_IN of the height: a game mini's arm pushed
-        # 0.1 of its height into a block torso pivots there, but a shoulder that deep inside the
-        # torso's outline folded the shoulder's skin raising the arm.
+        # Toward the arm piece's pivot, at most as far as _arm_piece_end allows.
         mv = np.array([end[0] - sx, end[1] - sz])
-        mv *= min(1.0, PIECE_IN * H / max(float(np.linalg.norm(mv)), 1e-12))
+        mv *= min(1.0, end[2] * H / max(float(np.linalg.norm(mv)), 1e-12))
         sx, sz = sx + mv[0], sz + mv[1]
 
     def ymid_near(px, pz, rad):
