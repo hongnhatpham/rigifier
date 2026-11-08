@@ -517,15 +517,15 @@ def detect(V, T, fingers=True):
     ws = _smooth(w, 3)
 
     # Arms: the outermost silhouette above the knees is each hand's tip.
-    def find_tips(k_min):
+    def find_tips(k_min, k_max=None):
         tips, tip_top = {}, 0
         for side, sign in (("L", 1), ("R", -1)):
-            sl = F[c + 1:, k_min:] if sign > 0 else F[:c, k_min:]
+            sl = F[c + 1:, k_min:k_max] if sign > 0 else F[:c, k_min:k_max]
             cols = np.flatnonzero(sl.any(1))
             if len(cols) == 0:
                 raise DetectError("Could not find the arms.")
             i_tip = (c + 1 + cols.max()) if sign > 0 else int(cols.min())
-            rows_at = np.flatnonzero(F[i_tip, k_min:]) + k_min
+            rows_at = np.flatnonzero(F[i_tip, k_min:k_max]) + k_min
             tips[side] = (b.x(i_tip) + sign * 0.5 * vs, b.z(int(np.median(rows_at))))
             tip_top = max(tip_top, int(rows_at.max()))
         return tips, tip_top
@@ -632,17 +632,25 @@ def detect(V, T, fingers=True):
         if arm is None:
             arm = _arm(b, side, sign, cx, c, tips[side], armpits[side], neck_base_z, fingers)
         side_joints[side] = arm
-    if not hanging and not no_arms and crotch_k > b.fz(0.25) and not all(
-            _enclosed(b, side_joints[s][k]) for s in side_joints for k in ("shoulder", "elbow", "wrist")):
-        # An arm joint outside the body: the outermost silhouette above the knees was not a hand but
-        # a skirt flaring wider than the hands (a ball gown), and the arm was traced from its hem.
-        # Hands held out are above the crotch: look for them there.
-        tips2, _ = find_tips(crotch_k + 1)
-        redo = {s: _arm(b, s, 1 if s == "L" else -1, cx, c, tips2[s], armpits[s], neck_base_z, fingers)
-                for s in side_joints}
-        inside = lambda sj: sum(_enclosed(b, sj[s][k]) for s in sj for k in ("shoulder", "elbow", "wrist"))  # noqa: E731
-        if inside(redo) > inside(side_joints):
-            side_joints, tips = redo, tips2
+    ARM = ("shoulder", "elbow", "wrist")
+    out_of_body = [side_joints[s][k] for s in side_joints for k in ARM if not _enclosed(b, side_joints[s][k])]
+    if not hanging and not no_arms and out_of_body:
+        # An arm joint outside the body: the outermost silhouette above the knees was not a hand. It
+        # was the hem of a skirt flaring wider than the hands (a ball gown): hands held out are above
+        # the crotch. Or long ears sticking out of the head, the elbow in the air beside the neck:
+        # the hands are below that joint. Trace again from each, and keep the arms with the most
+        # joints inside the body.
+        inside = lambda sj: sum(_enclosed(b, sj[s][k]) for s in sj for k in ARM)  # noqa: E731
+        low = b.row(min(p[2] for p in out_of_body))
+        k_lo = max(crotch_k + 1, b.fz(0.25))
+        for k_max in (None, low):
+            if k_max is not None and k_max <= k_lo + 2:
+                continue
+            tips2, _ = find_tips(k_lo, k_max)
+            redo = {s: _arm(b, s, 1 if s == "L" else -1, cx, c, tips2[s], armpits[s], neck_base_z, fingers)
+                    for s in side_joints}
+            if inside(redo) > inside(side_joints):
+                side_joints, tips = redo, tips2
     # Arms of rigid pieces bend where the pieces meet only when both arms are built so: armour over
     # one upper arm moved that shoulder out, and averaged with the other side, both elbows moved.
     chained = [s for s in side_joints if side_joints[s].pop("_chain", False)]
