@@ -79,6 +79,10 @@ CHARACTERS = {
     # separate pieces under a big skull. Added 2026-11-09 from the held-out set, whose skeletons
     # lost poses when the minis' joint rules landed and no visible body showed why.
     "kk_skeleton_warrior": ("new/kk_skeleton_warrior.glb", True, "ARTIST", None),
+    # OpenGameArt, CC0: Bartender (CDmir and TinyWorlds), a low-poly villager woman in a floor-length
+    # gown, arms angled down, forearms and hands as their own pieces. Added 2026-11-09 from the
+    # held-out set, after climb 13 was shown its build.
+    "oga_bartender": ("new/oga_bartender.blend", True, "ARTIST", None),
     # Added 2026-11-08, chibi game characters with props. KayKit Character Pack: Adventurers 1.0 (Kay
     # Lousberg, CC0), which attaches every weapon at once: one loadout each. Barbarian: one-handed axe,
     # round shield, hat, cape. Mage: two-handed staff, hat, cape. Rogue: knife and cape; hooded: one-handed
