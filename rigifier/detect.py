@@ -409,6 +409,47 @@ def _props(V, T, lab=None):
     return drop[tp]
 
 
+def _rods(V, T, lab):
+    """Triangles of long thin rods of their own, held: a sword, spear or rifle, a pair of them held
+    alike (twins, so not props). Over a fifth of the height long and six times as long as they are
+    thick (a skeleton mini's arm bone is three times), sticking out past everything else by a fifth
+    of their length. Left in, the arm ran out along the blade from the hand and the elbow and wrist
+    slid down the arm."""
+    if lab is None or len(T) < 8:
+        return None
+    H = float(V[:, 2].max() - V[:, 2].min())
+    ids, tp = np.unique(lab, return_inverse=True)
+    if len(ids) < 2 or len(ids) > 3000:
+        return None
+    o = np.argsort(tp, kind="stable")
+    starts = np.flatnonzero(np.r_[True, tp[o][1:] != tp[o][:-1]])
+    A = V[T[o]]
+    blo, bhi = np.minimum.reduceat(A.min(1), starts), np.maximum.reduceat(A.max(1), starts)
+    held = {}
+    for i in np.flatnonzero((bhi - blo).max(1) > 0.2 * H):
+        rows = np.flatnonzero(tp[o] == i)  # its triangles, a few thousand at most (a body has 1.3M)
+        P = V[T[o[rows[:: max(1, len(rows) // 3000)]]].ravel()]
+        q = (P - P.mean(0)) @ np.linalg.svd(P - P.mean(0), full_matrices=False)[2].T
+        ext = np.ptp(q, axis=0)
+        if not (ext[0] > 0.2 * H and ext[0] > 6.0 * ext[1]):
+            continue
+        # Held, not built in: past everything else (its twin is in the other hand); a pair of thin
+        # shins or antennas reach as far as each other.
+        others = np.arange(len(ids)) != i
+        out = np.maximum(bhi[i] - bhi[others].max(0), blo[others].min(0) - blo[i]).max()
+        held[i] = (out > 0.2 * ext[0], 0.5 * (blo[i] + bhi[i]))
+    # A mirror pair goes together (one of two reaching past a hand, the other not: lopsided arms).
+    mx = float(V[:, 0].min() + V[:, 0].max())
+    keep = {i: h for i, (h, _) in held.items()}
+    for i, (_, ci) in held.items():
+        for j, (_, cj) in held.items():
+            if i != j and np.linalg.norm(cj - ci * [-1, 1, 1] - [mx, 0, 0]) < 0.05 * H:
+                keep[i] = keep[i] or held[j][0]
+    rod = np.zeros(len(ids), bool)
+    rod[[i for i, h in keep.items() if h]] = True
+    return rod[tp] if rod.any() else None
+
+
 HAT_WIDE = 1.5  # how much wider than the head under it a hat's brim is
 
 
@@ -458,6 +499,9 @@ def detect(V, T, fingers=True):
     hat = _hat(V, T, lab)
     if hat is not None:
         props = hat if props is None else props | hat
+    rods = _rods(V, T, lab)
+    if rods is not None:
+        props = rods if props is None else props | rods
     if props is not None:
         T = T[~props]  # the joints come from the body alone; props are skinned like any loose piece
         used = np.unique(T)
