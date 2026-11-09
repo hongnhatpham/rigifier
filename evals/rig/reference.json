@@ -1358,7 +1358,7 @@
    "reach": [
     12.84,
     0.33,
-    58.54
+    58.39
    ],
    "sit": [
     0.0,
@@ -1368,7 +1368,7 @@
    "squat": [
     0.0,
     0.0,
-    0.17
+    0.0
    ],
    "twist": [
     1.88,
@@ -1633,7 +1633,7 @@
    ]
   }
  },
- "code": "b0c104e059b1",
+ "code": "d06285f81e77",
  "fold_edges": {
   "brain_stem": 57465,
   "bs_phil": 15743,
@@ -1651,7 +1651,7 @@
   "kk_mage": 4233,
   "kk_rogue": 3882,
   "kk_rogue_hooded": 3779,
-  "kk_skeleton_rogue": 3494,
+  "kk_skeleton_rogue": 3492,
   "kk_skeleton_warrior": 3736,
   "male_blockout": 4977,
   "male_realistic": 19475,
