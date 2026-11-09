@@ -1195,12 +1195,15 @@ def _crotch_from_slices(b, cx):
                 # widest just under there is skin ending inside a garment, its last sliver off to
                 # one side (Phil's legs inside his shorts: taken as the thigh, his hips went out to
                 # the hem, 0.14 of his height from the middle against 0.074). Its middle is the
-                # widest curve's; its size stays the last curve's.
+                # widest curve's; the hip's height still comes from the last curve's size (from the
+                # widest's, Phil's hips rose 0.033 of his height and his thighs lagged sitting), but
+                # the band the hip's depth is searched in is the widest's: the sliver's would hold
+                # no points on a thigh running into a ball joint.
                 def width(lp):
                     return float(np.ptp(lp[2][1][:, 0]))
                 widest = max((lp for zz, lp in track[i] if zz > z - 0.06 * H), key=width)
                 if width(legs[i]) < 0.5 * width(widest):
-                    b.thighs[s] = (widest[0], legs[i][1])
+                    b.thighs[s] = (widest[0], legs[i][1], widest[1])
             b.legs_join = b.piece(loops[near[0]][2][0]) in {b.piece(legs[0][2][0]), b.piece(legs[1][2][0])}
             return z
         legs = [loops[near[0]], loops[near[1]]]
@@ -1296,10 +1299,12 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
         hip_x = b.x(0.5 * (s + e))
         hip_z = crotch_z + 0.45 * thigh_w
     elif b.thighs:  # legs pressed together: the thigh's own slice
-        centre, radius = b.thighs[side]
+        centre, radius, *widest = b.thighs[side]
         thigh_w = 2.0 * radius * 0.85
         hip_x = float(centre[0])
         hip_z = crotch_z + 0.45 * thigh_w
+        if widest:  # a leg narrowing inside a garment: its hip's depth is searched across its widest
+            thigh_w = 2.0 * widest[0] * 0.85
     else:
         thigh_w = 0.1 * H
         hip_x = cx + sign * 0.09 * H
@@ -1360,11 +1365,11 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
                 band = lp[(lp[:, 2] > top - 0.02 * H) & (np.abs(lp[:, 0] - hip_x) <= 0.6 * thigh_w)]
                 if len(band) >= 3:
                     hip_y = 0.5 * float(band[:, 1].min() + band[:, 1].max())
-    if b.thighs and b.legs_join and (b.hanging or abs(b.thighs["L"][0][1] - b.thighs["R"][0][1]) <= 0.005 * H):
+    if b.thighs and b.legs_join and abs(b.thighs["L"][0][1] - b.thighs["R"][0][1]) <= 0.005 * H:
         # The thigh's own slice: hands resting on the thighs would pull the box centre forward. Not
-        # when the two thighs' slices disagree front to back: the legs were followed up on
-        # different layers (q_shaun's right one on the skin under his shorts, 0.012 of his height
-        # further forward than the left on the shorts).
+        # when the two thighs' slices disagree front to back, whatever the arms do: the legs were
+        # followed up on different layers (q_shaun's right one on the skin under his shorts, 0.012
+        # of his height further forward than the left on the shorts).
         hip_y = float(b.thighs[side][0][1])
     hip = np.array([hip_x, hip_y, hip_z])
 
@@ -1676,6 +1681,14 @@ def _arm_chain(b, sign, cx, S, T, t_up):
         if all(span[p][0] <= span[bone][0] + span[p][2] and span[p][1] >= span[bone][1] - span[p][2]
                for p in up if p != bone):
             up = [bone]
+    if len(up) > 1:
+        # The shoulder so far sits where two pieces meet end to end: the upper arm is the one
+        # reaching further in, and the other starts where it ends. (A skeleton mini's big hood hid
+        # its shoulder from the front, and the silhouette's armpit fell at the elbow.)
+        inner = min(up, key=lambda p: span[p][0])
+        if all(p == inner or (abs(span[p][0] - span[inner][1]) < span[inner][2] and span[p][1] > span[inner][1])
+               for p in up):
+            up = [inner]
     if len(up) != 1:
         return None
     lo, hi, th = span[up[0]]
