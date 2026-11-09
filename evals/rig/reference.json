@@ -128,6 +128,18 @@
     14.02
    ]
   },
+  "cesium_man_arms70": {
+   "arms_up": [
+    2.47,
+    3.41,
+    10.23
+   ],
+   "reach": [
+    7.59,
+    2.88,
+    27.06
+   ]
+  },
   "female_blockout": {
    "arms_up": [
     0.0,
@@ -158,6 +170,38 @@
     2.43,
     17.08,
     4.85
+   ]
+  },
+  "female_blockout_arms_down": {
+   "arms_up": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "kick_side": [
+    0.59,
+    2.79,
+    2.38
+   ],
+   "reach": [
+    30.51,
+    1.05,
+    52.9
+   ],
+   "sit": [
+    3.96,
+    12.3,
+    11.29
+   ],
+   "squat": [
+    1.59,
+    12.3,
+    7.33
+   ],
+   "twist": [
+    1.98,
+    8.26,
+    5.75
    ]
   },
   "female_stylized": {
@@ -288,6 +332,18 @@
     52.94
    ]
   },
+  "kenney_female_a_arms70": {
+   "arms_up": [
+    30.22,
+    0.02,
+    43.96
+   ],
+   "reach": [
+    21.98,
+    0.0,
+    30.22
+   ]
+  },
   "kenney_female_b": {
    "arms_up": [
     6.39,
@@ -350,6 +406,18 @@
     13.2,
     0.96,
     49.5
+   ]
+  },
+  "kenney_male_a_arms45": {
+   "arms_up": [
+    44.22,
+    24.21,
+    74.83
+   ],
+   "reach": [
+    20.41,
+    50.9,
+    81.63
    ]
   },
   "kenney_male_e": {
@@ -416,6 +484,18 @@
     18.17
    ]
   },
+  "kk_barbarian_arms45": {
+   "arms_up": [
+    12.93,
+    4.97,
+    26.13
+   ],
+   "reach": [
+    32.73,
+    10.49,
+    60.97
+   ]
+  },
   "kk_mage": {
    "arms_up": [
     0.95,
@@ -446,6 +526,18 @@
     1.18,
     0.1,
     10.17
+   ]
+  },
+  "kk_mage_arms70": {
+   "arms_up": [
+    4.18,
+    46.57,
+    18.93
+   ],
+   "reach": [
+    2.95,
+    21.73,
+    16.22
    ]
   },
   "kk_rogue": {
@@ -544,6 +636,18 @@
     22.32
    ]
   },
+  "kk_skeleton_rogue_arms45": {
+   "arms_up": [
+    0.9,
+    1.43,
+    8.72
+   ],
+   "reach": [
+    32.17,
+    7.1,
+    72.76
+   ]
+  },
   "kk_skeleton_warrior": {
    "arms_up": [
     0.0,
@@ -574,6 +678,18 @@
     0.0,
     0.0,
     3.21
+   ]
+  },
+  "kk_skeleton_warrior_arms70": {
+   "arms_up": [
+    2.1,
+    0.37,
+    19.79
+   ],
+   "reach": [
+    22.79,
+    11.27,
+    46.48
    ]
   },
   "male_blockout": {
@@ -1024,6 +1140,18 @@
     140.21
    ]
   },
+  "oga_bartender_arms70": {
+   "arms_up": [
+    29.0,
+    0.05,
+    40.46
+   ],
+   "reach": [
+    0.0,
+    8.27,
+    3.71
+   ]
+  },
   "oga_exotrooper": {
    "arms_up": [
     25.51,
@@ -1118,6 +1246,18 @@
     3.04,
     5.37,
     9.9
+   ]
+  },
+  "oga_knight_mid_arms70": {
+   "arms_up": [
+    3.34,
+    19.19,
+    8.87
+   ],
+   "reach": [
+    9.96,
+    4.78,
+    44.03
    ]
   },
   "oga_very_low_poly": {
@@ -1216,6 +1356,30 @@
     13.16
    ]
   },
+  "q_casual_female_arms45": {
+   "arms_up": [
+    3.29,
+    2.02,
+    7.81
+   ],
+   "reach": [
+    17.26,
+    3.06,
+    28.76
+   ]
+  },
+  "q_casual_female_arms70": {
+   "arms_up": [
+    5.37,
+    17.94,
+    9.91
+   ],
+   "reach": [
+    11.97,
+    8.72,
+    28.48
+   ]
+  },
   "q_cyberpunk": {
    "arms_up": [
     4.75,
@@ -1280,6 +1444,18 @@
     12.47
    ]
   },
+  "q_knight_golden_female_arms70": {
+   "arms_up": [
+    4.04,
+    2.09,
+    14.96
+   ],
+   "reach": [
+    21.43,
+    2.66,
+    50.55
+   ]
+  },
   "q_knight_male": {
    "arms_up": [
     0.0,
@@ -1310,6 +1486,18 @@
     7.99,
     3.81,
     23.16
+   ]
+  },
+  "q_knight_male_arms70": {
+   "arms_up": [
+    8.05,
+    3.7,
+    28.18
+   ],
+   "reach": [
+    41.06,
+    3.53,
+    95.01
    ]
   },
   "q_lis": {
@@ -1374,6 +1562,18 @@
     1.88,
     0.06,
     5.65
+   ]
+  },
+  "q_mech_george_arms70": {
+   "arms_up": [
+    0.0,
+    0.0,
+    0.19
+   ],
+   "reach": [
+    6.81,
+    1.53,
+    31.41
    ]
   },
   "q_mech_leela": {
@@ -1600,6 +1800,18 @@
     26.56
    ]
   },
+  "q_soldier_male_arms45": {
+   "arms_up": [
+    9.94,
+    10.56,
+    20.71
+   ],
+   "reach": [
+    28.17,
+    5.07,
+    56.34
+   ]
+  },
   "rain": {
    "arms_up": [
     0.0,
@@ -1633,26 +1845,34 @@
    ]
   }
  },
- "code": "d06285f81e77",
+ "code": "d06285f81e77+bfba0c5dd392",
  "fold_edges": {
   "brain_stem": 57465,
   "bs_phil": 15743,
   "bs_victoria": 33119,
   "cesium_man": 6061,
+  "cesium_man_arms70": 6061,
   "female_blockout": 4945,
+  "female_blockout_arms_down": 5047,
   "female_stylized": 23483,
   "generated_tnc": 26439,
   "goblin": 9259,
   "kenney_female_a": 340,
+  "kenney_female_a_arms70": 364,
   "kenney_female_b": 311,
   "kenney_male_a": 303,
+  "kenney_male_a_arms45": 294,
   "kenney_male_e": 338,
   "kk_barbarian": 3962,
+  "kk_barbarian_arms45": 3789,
   "kk_mage": 4233,
+  "kk_mage_arms70": 4068,
   "kk_rogue": 3882,
   "kk_rogue_hooded": 3779,
   "kk_skeleton_rogue": 3492,
+  "kk_skeleton_rogue_arms45": 3326,
   "kk_skeleton_warrior": 3736,
+  "kk_skeleton_warrior_arms70": 3335,
   "male_blockout": 4977,
   "male_realistic": 19475,
   "male_realistic_arms_down": 1229494,
@@ -1667,17 +1887,24 @@
   "male_stylized_tiny": 23478,
   "male_stylized_tpose": 23463,
   "oga_bartender": 2967,
+  "oga_bartender_arms70": 2966,
   "oga_exotrooper": 588,
   "oga_grapple_girl": 1878,
   "oga_knight_mid": 16769,
+  "oga_knight_mid_arms70": 16466,
   "oga_very_low_poly": 242,
   "pm_zombie": 6081,
   "q_casual_female": 2432,
+  "q_casual_female_arms45": 2434,
+  "q_casual_female_arms70": 2423,
   "q_cyberpunk": 4425,
   "q_knight_golden_female": 2485,
+  "q_knight_golden_female_arms70": 2473,
   "q_knight_male": 1252,
+  "q_knight_male_arms70": 1242,
   "q_lis": 8111,
   "q_mech_george": 5840,
+  "q_mech_george_arms70": 5285,
   "q_mech_leela": 1860,
   "q_mech_mike": 3524,
   "q_mech_stan": 3534,
@@ -1685,22 +1912,1591 @@
   "q_sam": 9311,
   "q_shaun": 8841,
   "q_soldier_male": 1205,
+  "q_soldier_male_arms45": 1207,
   "rain": 42804
+ },
+ "interpenetration": {
+  "brain_stem": {
+   "arms_up": [
+    4.92,
+    0.0445
+   ],
+   "kick_side": [
+    0.18,
+    0.0134
+   ],
+   "reach": [
+    0.2,
+    0.0096
+   ],
+   "sit": [
+    0.53,
+    0.0085
+   ],
+   "squat": [
+    1.11,
+    0.0199
+   ],
+   "twist": [
+    0.85,
+    0.0246
+   ]
+  },
+  "bs_phil": {
+   "arms_up": [
+    0.64,
+    0.0052
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.79,
+    0.0135
+   ],
+   "sit": [
+    6.74,
+    0.0271
+   ],
+   "squat": [
+    10.92,
+    0.0205
+   ],
+   "twist": [
+    9.99,
+    0.025
+   ]
+  },
+  "bs_victoria": {
+   "arms_up": [
+    1.83,
+    0.0123
+   ],
+   "kick_side": [
+    8.51,
+    0.0356
+   ],
+   "reach": [
+    0.03,
+    0.0021
+   ],
+   "sit": [
+    0.91,
+    0.0085
+   ],
+   "squat": [
+    3.26,
+    0.0126
+   ],
+   "twist": [
+    10.05,
+    0.0186
+   ]
+  },
+  "cesium_man": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    0.0,
+    0.0
+   ],
+   "twist": [
+    0.0,
+    0.0
+   ]
+  },
+  "cesium_man_arms70": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ]
+  },
+  "female_blockout": {
+   "arms_up": [
+    2.49,
+    0.0148
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    8.39,
+    0.0258
+   ],
+   "sit": [
+    0.91,
+    0.0066
+   ],
+   "squat": [
+    6.12,
+    0.0185
+   ],
+   "twist": [
+    3.63,
+    0.0094
+   ]
+  },
+  "female_blockout_arms_down": {
+   "arms_up": [
+    3.17,
+    0.0183
+   ],
+   "kick_side": [
+    16.09,
+    0.0231
+   ],
+   "reach": [
+    7.48,
+    0.0207
+   ],
+   "sit": [
+    0.91,
+    0.0048
+   ],
+   "squat": [
+    7.48,
+    0.0154
+   ],
+   "twist": [
+    2.04,
+    0.0053
+   ]
+  },
+  "female_stylized": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    0.0,
+    0.0
+   ],
+   "twist": [
+    1.77,
+    0.0047
+   ]
+  },
+  "generated_tnc": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    0.0,
+    0.0
+   ],
+   "twist": [
+    0.0,
+    0.0
+   ]
+  },
+  "goblin": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    0.0,
+    0.0
+   ],
+   "twist": [
+    0.0,
+    0.0
+   ]
+  },
+  "kenney_female_a": {
+   "arms_up": [
+    15.86,
+    0.013
+   ],
+   "kick_side": [
+    3.81,
+    0.0091
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    30.46,
+    0.0322
+   ],
+   "squat": [
+    30.46,
+    0.0314
+   ],
+   "twist": [
+    27.92,
+    0.0459
+   ]
+  },
+  "kenney_female_a_arms70": {
+   "arms_up": [
+    7.61,
+    0.0166
+   ],
+   "reach": [
+    15.23,
+    0.0143
+   ]
+  },
+  "kenney_female_b": {
+   "arms_up": [
+    9.17,
+    0.0194
+   ],
+   "kick_side": [
+    5.64,
+    0.0054
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    0.0,
+    0.0
+   ],
+   "twist": [
+    18.34,
+    0.0201
+   ]
+  },
+  "kenney_male_a": {
+   "arms_up": [
+    14.02,
+    0.0192
+   ],
+   "kick_side": [
+    11.81,
+    0.0214
+   ],
+   "reach": [
+    2.21,
+    0.0088
+   ],
+   "sit": [
+    5.9,
+    0.0413
+   ],
+   "squat": [
+    5.9,
+    0.0368
+   ],
+   "twist": [
+    16.24,
+    0.0379
+   ]
+  },
+  "kenney_male_a_arms45": {
+   "arms_up": [
+    12.55,
+    0.0101
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ]
+  },
+  "kenney_male_e": {
+   "arms_up": [
+    13.89,
+    0.0295
+   ],
+   "kick_side": [
+    3.27,
+    0.0189
+   ],
+   "reach": [
+    13.89,
+    0.017
+   ],
+   "sit": [
+    3.27,
+    0.0041
+   ],
+   "squat": [
+    13.07,
+    0.0139
+   ],
+   "twist": [
+    26.14,
+    0.0227
+   ]
+  },
+  "kk_barbarian": {
+   "arms_up": [
+    10.05,
+    0.0394
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    8.74,
+    0.0564
+   ],
+   "sit": [
+    9.83,
+    0.0556
+   ],
+   "squat": [
+    14.2,
+    0.0564
+   ],
+   "twist": [
+    8.3,
+    0.0435
+   ]
+  },
+  "kk_barbarian_arms45": {
+   "arms_up": [
+    29.93,
+    0.0696
+   ],
+   "reach": [
+    3.71,
+    0.0106
+   ]
+  },
+  "kk_mage": {
+   "arms_up": [
+    6.51,
+    0.0197
+   ],
+   "kick_side": [
+    1.86,
+    0.02
+   ],
+   "reach": [
+    1.86,
+    0.0294
+   ],
+   "sit": [
+    6.74,
+    0.0309
+   ],
+   "squat": [
+    6.97,
+    0.0263
+   ],
+   "twist": [
+    7.2,
+    0.0245
+   ]
+  },
+  "kk_mage_arms70": {
+   "arms_up": [
+    15.57,
+    0.0331
+   ],
+   "reach": [
+    3.25,
+    0.0082
+   ]
+  },
+  "kk_rogue": {
+   "arms_up": [
+    18.28,
+    0.0515
+   ],
+   "kick_side": [
+    1.59,
+    0.0117
+   ],
+   "reach": [
+    16.43,
+    0.0679
+   ],
+   "sit": [
+    7.68,
+    0.0452
+   ],
+   "squat": [
+    23.58,
+    0.0601
+   ],
+   "twist": [
+    4.5,
+    0.0396
+   ]
+  },
+  "kk_rogue_hooded": {
+   "arms_up": [
+    18.83,
+    0.0355
+   ],
+   "kick_side": [
+    2.29,
+    0.0154
+   ],
+   "reach": [
+    14.5,
+    0.0393
+   ],
+   "sit": [
+    7.38,
+    0.045
+   ],
+   "squat": [
+    19.85,
+    0.0335
+   ],
+   "twist": [
+    9.41,
+    0.0424
+   ]
+  },
+  "kk_skeleton_rogue": {
+   "arms_up": [
+    18.06,
+    0.0229
+   ],
+   "kick_side": [
+    1.14,
+    0.0209
+   ],
+   "reach": [
+    19.97,
+    0.0285
+   ],
+   "sit": [
+    12.93,
+    0.0423
+   ],
+   "squat": [
+    18.82,
+    0.0371
+   ],
+   "twist": [
+    27.57,
+    0.0383
+   ]
+  },
+  "kk_skeleton_rogue_arms45": {
+   "arms_up": [
+    4.56,
+    0.0097
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ]
+  },
+  "kk_skeleton_warrior": {
+   "arms_up": [
+    11.93,
+    0.021
+   ],
+   "kick_side": [
+    0.33,
+    0.0079
+   ],
+   "reach": [
+    23.87,
+    0.0209
+   ],
+   "sit": [
+    40.71,
+    0.0365
+   ],
+   "squat": [
+    48.23,
+    0.0254
+   ],
+   "twist": [
+    34.98,
+    0.0364
+   ]
+  },
+  "kk_skeleton_warrior_arms70": {
+   "arms_up": [
+    3.76,
+    0.0204
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ]
+  },
+  "male_blockout": {
+   "arms_up": [
+    4.81,
+    0.0153
+   ],
+   "kick_side": [
+    2.19,
+    0.0322
+   ],
+   "reach": [
+    7.22,
+    0.0165
+   ],
+   "sit": [
+    6.56,
+    0.0274
+   ],
+   "squat": [
+    12.04,
+    0.0261
+   ],
+   "twist": [
+    5.69,
+    0.0446
+   ]
+  },
+  "male_realistic": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    0.0,
+    0.0
+   ],
+   "twist": [
+    0.0,
+    0.0
+   ]
+  },
+  "male_realistic_arms_down": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    0.0,
+    0.0
+   ],
+   "twist": [
+    0.0,
+    0.0
+   ]
+  },
+  "male_realistic_backwards": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    0.0,
+    0.0
+   ],
+   "twist": [
+    0.0,
+    0.0
+   ]
+  },
+  "male_realistic_legs_together": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    0.0,
+    0.0
+   ],
+   "twist": [
+    0.0,
+    0.0
+   ]
+  },
+  "male_realistic_tiny": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    0.0,
+    0.0
+   ],
+   "twist": [
+    0.0,
+    0.0
+   ]
+  },
+  "male_realistic_tpose": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    0.0,
+    0.0
+   ],
+   "twist": [
+    0.0,
+    0.0
+   ]
+  },
+  "male_stylized": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    0.0,
+    0.0
+   ],
+   "twist": [
+    0.0,
+    0.0
+   ]
+  },
+  "male_stylized_arms_down": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    0.0,
+    0.0
+   ],
+   "twist": [
+    0.0,
+    0.0
+   ]
+  },
+  "male_stylized_backwards": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    0.0,
+    0.0
+   ],
+   "twist": [
+    0.0,
+    0.0
+   ]
+  },
+  "male_stylized_legs_together": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    0.0,
+    0.0
+   ],
+   "twist": [
+    0.0,
+    0.0
+   ]
+  },
+  "male_stylized_tiny": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    0.0,
+    0.0
+   ],
+   "twist": [
+    0.0,
+    0.0
+   ]
+  },
+  "male_stylized_tpose": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    0.0,
+    0.0
+   ],
+   "twist": [
+    0.0,
+    0.0
+   ]
+  },
+  "oga_bartender": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    0.0,
+    0.0
+   ],
+   "twist": [
+    0.45,
+    0.0035
+   ]
+  },
+  "oga_bartender_arms70": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ]
+  },
+  "oga_exotrooper": {
+   "arms_up": [
+    8.1,
+    0.0128
+   ],
+   "kick_side": [
+    6.07,
+    0.0597
+   ],
+   "reach": [
+    18.22,
+    0.0217
+   ],
+   "sit": [
+    40.49,
+    0.0355
+   ],
+   "squat": [
+    12.15,
+    0.0427
+   ],
+   "twist": [
+    10.12,
+    0.034
+   ]
+  },
+  "oga_grapple_girl": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    6.94,
+    0.0172
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    0.0,
+    0.0
+   ],
+   "twist": [
+    0.0,
+    0.0
+   ]
+  },
+  "oga_knight_mid": {
+   "arms_up": [
+    1.74,
+    0.0132
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    2.2,
+    0.0078
+   ],
+   "sit": [
+    2.25,
+    0.0143
+   ],
+   "squat": [
+    3.84,
+    0.0109
+   ],
+   "twist": [
+    4.81,
+    0.014
+   ]
+  },
+  "oga_knight_mid_arms70": {
+   "arms_up": [
+    8.86,
+    0.0368
+   ],
+   "reach": [
+    4.3,
+    0.0214
+   ]
+  },
+  "oga_very_low_poly": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    0.0,
+    0.0
+   ],
+   "twist": [
+    0.0,
+    0.0
+   ]
+  },
+  "pm_zombie": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    0.0,
+    0.0
+   ],
+   "twist": [
+    0.0,
+    0.0
+   ]
+  },
+  "q_casual_female": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    0.22,
+    0.0139
+   ],
+   "twist": [
+    0.89,
+    0.0073
+   ]
+  },
+  "q_casual_female_arms45": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ]
+  },
+  "q_casual_female_arms70": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ]
+  },
+  "q_cyberpunk": {
+   "arms_up": [
+    3.73,
+    0.0079
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    12.47,
+    0.0199
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    5.79,
+    0.0199
+   ],
+   "twist": [
+    0.64,
+    0.0042
+   ]
+  },
+  "q_knight_golden_female": {
+   "arms_up": [
+    3.45,
+    0.0111
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    0.0,
+    0.0
+   ],
+   "twist": [
+    0.54,
+    0.005
+   ]
+  },
+  "q_knight_golden_female_arms70": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ]
+  },
+  "q_knight_male": {
+   "arms_up": [
+    4.01,
+    0.0081
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    0.0,
+    0.0
+   ],
+   "twist": [
+    2.68,
+    0.0121
+   ]
+  },
+  "q_knight_male_arms70": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ]
+  },
+  "q_lis": {
+   "arms_up": [
+    1.61,
+    0.0108
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    7.24,
+    0.011
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    3.38,
+    0.0102
+   ],
+   "twist": [
+    1.29,
+    0.0052
+   ]
+  },
+  "q_mech_george": {
+   "arms_up": [
+    0.48,
+    0.0034
+   ],
+   "kick_side": [
+    0.24,
+    0.0096
+   ],
+   "reach": [
+    6.55,
+    0.0091
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    1.45,
+    0.0054
+   ],
+   "twist": [
+    1.21,
+    0.0084
+   ]
+  },
+  "q_mech_george_arms70": {
+   "arms_up": [
+    55.53,
+    0.0324
+   ],
+   "reach": [
+    10.18,
+    0.0243
+   ]
+  },
+  "q_mech_leela": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    1.58,
+    0.0026
+   ],
+   "twist": [
+    0.0,
+    0.0
+   ]
+  },
+  "q_mech_mike": {
+   "arms_up": [
+    39.9,
+    0.0536
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    51.93,
+    0.0265
+   ],
+   "sit": [
+    2.53,
+    0.0087
+   ],
+   "squat": [
+    42.43,
+    0.0283
+   ],
+   "twist": [
+    6.33,
+    0.0231
+   ]
+  },
+  "q_mech_stan": {
+   "arms_up": [
+    9.11,
+    0.019
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    27.32,
+    0.0246
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    14.76,
+    0.0218
+   ],
+   "twist": [
+    0.31,
+    0.0327
+   ]
+  },
+  "q_modular_soldier": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    0.0,
+    0.0
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    1.01,
+    0.0033
+   ],
+   "twist": [
+    0.0,
+    0.0
+   ]
+  },
+  "q_sam": {
+   "arms_up": [
+    9.24,
+    0.0333
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    11.72,
+    0.0164
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    0.66,
+    0.0046
+   ],
+   "twist": [
+    1.16,
+    0.0097
+   ]
+  },
+  "q_shaun": {
+   "arms_up": [
+    0.0,
+    0.0
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    5.58,
+    0.0233
+   ],
+   "sit": [
+    0.62,
+    0.0103
+   ],
+   "squat": [
+    0.41,
+    0.0044
+   ],
+   "twist": [
+    2.17,
+    0.02
+   ]
+  },
+  "q_soldier_male": {
+   "arms_up": [
+    17.32,
+    0.0201
+   ],
+   "kick_side": [
+    0.0,
+    0.0
+   ],
+   "reach": [
+    6.5,
+    0.0189
+   ],
+   "sit": [
+    0.0,
+    0.0
+   ],
+   "squat": [
+    6.5,
+    0.0177
+   ],
+   "twist": [
+    0.72,
+    0.0025
+   ]
+  },
+  "q_soldier_male_arms45": {
+   "arms_up": [
+    44.03,
+    0.0374
+   ],
+   "reach": [
+    20.57,
+    0.0438
+   ]
+  },
+  "rain": {
+   "arms_up": [
+    0.61,
+    0.0041
+   ],
+   "kick_side": [
+    0.37,
+    0.0051
+   ],
+   "reach": [
+    0.22,
+    0.0027
+   ],
+   "sit": [
+    2.16,
+    0.0131
+   ],
+   "squat": [
+    1.57,
+    0.0111
+   ],
+   "twist": [
+    3.72,
+    0.0183
+   ]
+  }
+ },
+ "interpenetration_joint_worst": {
+  "bs_phil": 0.0385,
+  "bs_victoria": 0.0381,
+  "cesium_man": 0.0443,
+  "cesium_man_arms70": 0.0446,
+  "female_blockout_arms_down": 0.0953,
+  "kenney_female_a": 0.0557,
+  "kenney_female_a_arms70": 0.1302,
+  "kenney_female_b": 0.027,
+  "kenney_male_a": 0.025,
+  "kenney_male_a_arms45": 0.2978,
+  "kenney_male_e": 0.0279,
+  "kk_barbarian": 0.0502,
+  "kk_barbarian_arms45": 0.2437,
+  "kk_mage": 0.0517,
+  "kk_mage_arms70": 0.157,
+  "kk_rogue": 0.0567,
+  "kk_rogue_hooded": 0.0546,
+  "kk_skeleton_rogue": 0.0561,
+  "kk_skeleton_rogue_arms45": 0.2329,
+  "kk_skeleton_warrior": 0.0475,
+  "kk_skeleton_warrior_arms70": 0.2109,
+  "male_realistic_arms_down": 0.0158,
+  "male_realistic_backwards": 0.0086,
+  "male_realistic_legs_together": 0.0294,
+  "male_realistic_tpose": 0.022,
+  "male_stylized_arms_down": 0.0253,
+  "male_stylized_backwards": 0.0024,
+  "male_stylized_legs_together": 0.0795,
+  "male_stylized_tpose": 0.0134,
+  "oga_bartender": 0.383,
+  "oga_bartender_arms70": 0.3891,
+  "oga_exotrooper": 0.3132,
+  "oga_grapple_girl": 0.125,
+  "oga_knight_mid": 0.0393,
+  "oga_knight_mid_arms70": 0.0393,
+  "oga_very_low_poly": 0.0594,
+  "pm_zombie": 0.0455,
+  "q_casual_female": 0.0356,
+  "q_casual_female_arms45": 0.0299,
+  "q_casual_female_arms70": 0.1162,
+  "q_cyberpunk": 0.0451,
+  "q_knight_golden_female": 0.0388,
+  "q_knight_golden_female_arms70": 0.159,
+  "q_knight_male": 0.0386,
+  "q_knight_male_arms70": 0.1422,
+  "q_lis": 0.0518,
+  "q_mech_mike": 0.1259,
+  "q_mech_stan": 0.0999,
+  "q_modular_soldier": 0.0313,
+  "q_sam": 0.0506,
+  "q_shaun": 0.0927,
+  "q_soldier_male": 0.0438,
+  "q_soldier_male_arms45": 0.0384,
+  "rain": 0.0527
  },
  "joint_worst": {
   "bs_phil": 0.0385,
   "bs_victoria": 0.0381,
   "cesium_man": 0.0443,
+  "cesium_man_arms70": 0.0446,
+  "female_blockout_arms_down": 0.0953,
   "kenney_female_a": 0.0557,
+  "kenney_female_a_arms70": 0.1302,
   "kenney_female_b": 0.027,
   "kenney_male_a": 0.025,
+  "kenney_male_a_arms45": 0.2978,
   "kenney_male_e": 0.0279,
   "kk_barbarian": 0.0502,
+  "kk_barbarian_arms45": 0.2437,
   "kk_mage": 0.0517,
+  "kk_mage_arms70": 0.157,
   "kk_rogue": 0.0567,
   "kk_rogue_hooded": 0.0546,
   "kk_skeleton_rogue": 0.0561,
+  "kk_skeleton_rogue_arms45": 0.2329,
   "kk_skeleton_warrior": 0.0475,
+  "kk_skeleton_warrior_arms70": 0.2109,
   "male_realistic_arms_down": 0.0158,
   "male_realistic_backwards": 0.0086,
   "male_realistic_legs_together": 0.0296,
@@ -1710,20 +3506,96 @@
   "male_stylized_legs_together": 0.0795,
   "male_stylized_tpose": 0.0134,
   "oga_bartender": 0.383,
+  "oga_bartender_arms70": 0.3891,
   "oga_exotrooper": 0.3132,
   "oga_grapple_girl": 0.125,
   "oga_knight_mid": 0.0393,
+  "oga_knight_mid_arms70": 0.0393,
   "oga_very_low_poly": 0.0594,
   "pm_zombie": 0.0455,
   "q_casual_female": 0.0356,
+  "q_casual_female_arms45": 0.0299,
+  "q_casual_female_arms70": 0.1162,
   "q_cyberpunk": 0.0451,
   "q_knight_golden_female": 0.0388,
+  "q_knight_golden_female_arms70": 0.159,
   "q_knight_male": 0.0386,
+  "q_knight_male_arms70": 0.1422,
   "q_lis": 0.0518,
   "q_modular_soldier": 0.0313,
   "q_sam": 0.0506,
   "q_shaun": 0.0927,
   "q_soldier_male": 0.0438,
+  "q_soldier_male_arms45": 0.0384,
   "rain": 0.0527
+ },
+ "points": {
+  "brain_stem": 34159,
+  "bs_phil": 20329,
+  "bs_victoria": 30656,
+  "cesium_man": 3273,
+  "cesium_man_arms70": 3273,
+  "female_blockout": 4412,
+  "female_blockout_arms_down": 4412,
+  "female_stylized": 14106,
+  "generated_tnc": 18028,
+  "goblin": 14600,
+  "kenney_female_a": 1576,
+  "kenney_female_a_arms70": 1576,
+  "kenney_female_b": 1418,
+  "kenney_male_a": 1355,
+  "kenney_male_a_arms45": 1355,
+  "kenney_male_e": 1224,
+  "kk_barbarian": 4578,
+  "kk_barbarian_arms45": 4578,
+  "kk_mage": 4304,
+  "kk_mage_arms70": 4304,
+  "kk_rogue": 3774,
+  "kk_rogue_hooded": 3930,
+  "kk_skeleton_rogue": 5259,
+  "kk_skeleton_rogue_arms45": 5259,
+  "kk_skeleton_warrior": 6117,
+  "kk_skeleton_warrior_arms70": 6117,
+  "male_blockout": 4570,
+  "male_realistic": 11674,
+  "male_realistic_arms_down": 678534,
+  "male_realistic_backwards": 11674,
+  "male_realistic_legs_together": 678534,
+  "male_realistic_tiny": 11674,
+  "male_realistic_tpose": 678534,
+  "male_stylized": 14106,
+  "male_stylized_arms_down": 14106,
+  "male_stylized_backwards": 14106,
+  "male_stylized_legs_together": 14106,
+  "male_stylized_tiny": 14106,
+  "male_stylized_tpose": 14106,
+  "oga_bartender": 2242,
+  "oga_bartender_arms70": 2242,
+  "oga_exotrooper": 494,
+  "oga_grapple_girl": 2304,
+  "oga_knight_mid": 19530,
+  "oga_knight_mid_arms70": 19530,
+  "oga_very_low_poly": 145,
+  "pm_zombie": 3747,
+  "q_casual_female": 8958,
+  "q_casual_female_arms45": 8958,
+  "q_casual_female_arms70": 8958,
+  "q_cyberpunk": 7778,
+  "q_knight_golden_female": 9264,
+  "q_knight_golden_female_arms70": 9264,
+  "q_knight_male": 5978,
+  "q_knight_male_arms70": 5978,
+  "q_lis": 6218,
+  "q_mech_george": 4124,
+  "q_mech_george_arms70": 4124,
+  "q_mech_leela": 1262,
+  "q_mech_mike": 3158,
+  "q_mech_stan": 3185,
+  "q_modular_soldier": 15864,
+  "q_sam": 6060,
+  "q_shaun": 9681,
+  "q_soldier_male": 5542,
+  "q_soldier_male_arms45": 5542,
+  "rain": 45742
  }
 }
