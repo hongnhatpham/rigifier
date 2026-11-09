@@ -23,85 +23,15 @@ from mathutils import Matrix, Quaternion, Vector
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.join(REPO, "tools"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bl  # noqa: E402  the dev harness: drift, animator check, export round trip
 from rigifier import detect, pipeline  # noqa: E402
 
 
 
-# Artist rigs: where each family keeps the joints that have one right answer. Neck and head
-# placement are conventions, not answers, so they are left out.
-def _family(names):
-    def has(n):
-        return n in names
-    if any("mixamorig" in n for n in names):
-        p = next(n for n in names if n.endswith("Hips"))[:-4]
-        return {f"{j}.{s}": f"{p}{side}{b}" for s, side in (("L", "Left"), ("R", "Right"))
-                for j, b in (("shoulder", "Arm"), ("elbow", "ForeArm"), ("wrist", "Hand"), ("hip", "UpLeg"),
-                             ("knee", "Leg"), ("ankle", "Foot"))}
-    if has("UpperArmL"):  # Quaternius: the foot hangs off the root at the floor, so no ankle answer
-        out = {}
-        for s in "LR":
-            out.update({f"shoulder.{s}": f"UpperArm{s}", f"elbow.{s}": f"LowerArm{s}", f"hip.{s}": f"UpperLeg{s}",
-                        f"knee.{s}": f"LowerLeg{s}", f"wrist.{s}": f"Fist{s}" if has(f"Fist{s}") else f"@child:LowerArm{s}"})
-        return out
-    if has("upperarml"):  # KayKit
-        return {f"{j}.{s}": f"{b}{s.lower()}" for s in "LR" for j, b in
-                (("shoulder", "upperarm"), ("elbow", "lowerarm"), ("wrist", "wrist"), ("hip", "upperleg"),
-                 ("knee", "lowerleg"), ("ankle", "foot"))}
-    if has("arm-left"):  # Kenney minis: no elbows or knees
-        return {"shoulder.L": "arm-left", "shoulder.R": "arm-right", "hip.L": "leg-left", "hip.R": "leg-right"}
-    if has("DEF-Upperarm1.L"):  # Blender Studio (CloudRig)
-        return {f"{j}.{s}": f"DEF-{b}.{s}" for s in "LR" for j, b in
-                (("shoulder", "Upperarm1"), ("elbow", "Forearm1"), ("wrist", "Hand"), ("hip", "Thigh1"),
-                 ("knee", "Shin1"), ("ankle", "Foot"))}
-    if has("Skeleton_arm_joint_L__4_"):  # CesiumMan
-        return {"shoulder.L": "Skeleton_arm_joint_L__4_", "elbow.L": "Skeleton_arm_joint_L__3_",
-                "wrist.L": "Skeleton_arm_joint_L__2_", "shoulder.R": "Skeleton_arm_joint_R",
-                "elbow.R": "Skeleton_arm_joint_R__2_", "wrist.R": "Skeleton_arm_joint_R__3_",
-                **{f"{j}.{s}": f"leg_joint_{s}_{i}" for s in "LR" for j, i in (("hip", 1), ("knee", 2), ("ankle", 3))}}
-    if has("arm_joint_L_1"):  # RiggedFigure
-        return {f"{j}.{s}": f"{b}_joint_{s}_{i}" for s in "LR" for j, b, i in
-                (("shoulder", "arm", 1), ("elbow", "arm", 2), ("wrist", "arm", 3), ("hip", "leg", 1),
-                 ("knee", "leg", 2), ("ankle", "leg", 3))}
-    for probe, sides, joints in NAMED:  # each rig's own words for its joints ({S}: its side token)
-        if has(probe):
-            out = {}
-            for s, tok in zip("LR", sides):
-                for j, cands in joints.items():
-                    cands = [cands] if isinstance(cands, str) else cands
-                    c = next((c.format(S=tok) for c in cands if c.startswith("@child:") or has(c.format(S=tok))), None)
-                    if c:
-                        out[f"{j}.{s}"] = c
-            return out
-    return None
-
-
-# Bone naming of further artist rigs: (a bone that identifies the rig, its side tokens for L and R,
-# {joint: the bone whose head is that joint, or candidates in order; "@child:" takes that bone's child}).
-NAMED = [
-    ("DEF-UpperArm1.L", ("L", "R"), {"shoulder": "DEF-UpperArm1.{S}", "elbow": "DEF-Forearm1.{S}",
-                                     "wrist": ["DEF-Wrist.{S}", "@child:DEF-Forearm2.{S}"], "hip": "DEF-Thigh1.{S}",
-                                     "knee": "DEF-Knee1.{S}", "ankle": "DEF-Foot.{S}"}),  # Blender Studio, Sprite Fright
-    ("upperarm.l", ("l", "r"), {"shoulder": "upperarm.{S}", "elbow": "lowerarm.{S}", "wrist": "wrist.{S}",
-                                "hip": "upperleg.{S}", "knee": "lowerleg.{S}", "ankle": "foot.{S}"}),  # KayKit, dotted
-    ("ForeArm_L", ("L", "R"), {"shoulder": "Arm_{S}", "elbow": "ForeArm_{S}", "wrist": "Hand_{S}",
-                               "hip": "UpLeg_{S}", "knee": "Leg_{S}", "ankle": "Foot_{S}"}),
-    ("l_forearm", ("l", "r"), {"shoulder": "{S}_arm_1", "elbow": "{S}_forearm", "wrist": "@child:{S}_forearm",
-                               "hip": "{S}_leg_1", "knee": "{S}_leg_2", "ankle": "{S}_foot"}),
-    ("Forearm.FK.L", ("L", "R"), {"shoulder": "Shoulder.FK.{S}", "elbow": "Forearm.FK.{S}",
-                                  "wrist": "@child:Forearm.FK.{S}", "hip": "Thigh.FK.{S}", "knee": "Calf.FK.{S}",
-                                  "ankle": "Foot.FK.{S}"}),
-    ("DEF-upper_arm.L", ("L", "R"), {"shoulder": "DEF-upper_arm.{S}", "elbow": "DEF-forearm.{S}", "wrist": "DEF-hand.{S}",
-                                     "hip": "DEF-thigh.{S}", "knee": "DEF-shin.{S}", "ankle": "DEF-foot.{S}"}),  # Rigify
-    ("upper_arm.L", ("L", "R"), {"shoulder": "upper_arm.{S}", "elbow": "forearm.{S}", "wrist": "hand.{S}",
-                                 "hip": "thigh.{S}", "knee": "shin.{S}", "ankle": "foot.{S}"}),  # Rigify metarig names
-    ("UpperArm.l", ("l", "r"), {"shoulder": "UpperArm.{S}", "elbow": "LowerArm.{S}", "wrist": "Hand.{S}",
-                                "hip": "UpperLeg.{S}", "knee": "LowerLeg.{S}", "ankle": "Foot.{S}"}),
-    ("Left elbow", ("Left", "Right"), {"shoulder": "{S} arm", "elbow": "{S} elbow", "wrist": "{S} wrist",
-                                       "hip": "{S} leg", "knee": "{S} knee"}),
-    ("Upperarm.Left", ("Left", "Right"), {"shoulder": "Upperarm.{S}", "elbow": "Forearm.{S}", "wrist": "Hand.{S}",
-                                          "hip": "Thigh.{S}", "knee": "Shin.{S}", "ankle": "Foot.{S}"}),
-]
+# Artist rigs: which bone is which joint, by each rig family's own names (families.py, plain Python
+# so it can be tested without Blender).
+from families import family as _family  # noqa: E402
 
 
 def artist_joints(arm):

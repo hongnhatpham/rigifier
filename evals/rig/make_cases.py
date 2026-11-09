@@ -62,7 +62,8 @@ CHARACTERS = {
     "pm_zombie": ("artists/pm_zombie/model.glb", True, "ARTIST", None),
     "kenney_female_a": ("artists/kenney_female_a/model.glb", True, "ARTIST", None),
     # Added 2026-11-05, new families (CC0 unless noted). Quaternius Animated Mech Pack: mechs of rigid
-    # plates, backward-bending legs (no joint answer).
+    # plates. George and Leela have three-segment legs (no joint answer); Mike and Stan have human
+    # legs and dotted names, read since key 18 (their answer only checks they face front: no joint line).
     "q_mech_george": ("new/q_mech_george.blend", True, None, None),
     "q_mech_leela": ("new/q_mech_leela.blend", True, None, None),
     "q_mech_mike": ("new/q_mech_mike.blend", True, None, None),

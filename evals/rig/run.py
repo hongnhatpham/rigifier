@@ -54,7 +54,7 @@ CACHE = os.environ.get("RIG_CACHE", os.path.join(HERE, ".cache"))  # the lead ke
 
 def code_hash():
     h = hashlib.sha1()
-    files = [os.path.join(REPO, "tools", "bl.py"), os.path.join(HERE, "measure.py")]
+    files = [os.path.join(REPO, "tools", "bl.py"), os.path.join(HERE, "measure.py"), os.path.join(HERE, "families.py")]
     for root, dirs, names in os.walk(os.path.join(REPO, "rigifier")):
         dirs[:] = [d for d in dirs if d != "__pycache__"]
         files += [os.path.join(root, n) for n in names]  # every file: data tables count too
