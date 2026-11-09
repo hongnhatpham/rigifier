@@ -34,6 +34,7 @@ CHARACTERS = {
     "goblin": ("fixtures/goblin.blend", False, None, None),
     "male_blockout": ("fixtures/male_blockout.blend", False, None, None),
     "male_realistic": ("fixtures/male_realistic.blend", False, None, None),
+    "female_blockout_arms_down": ("fixtures/female_blockout_arms_down.blend", False, "HARD", None),
     "male_realistic_arms_down": ("fixtures/male_realistic_arms_down.blend", False, "HARD", None),
     "male_realistic_backwards": ("fixtures/male_realistic_backwards.blend", False, "VARIANT", None),
     "male_realistic_legs_together": ("fixtures/male_realistic_legs_together.blend", False, "HARD", None),
@@ -124,6 +125,10 @@ POSED = {
     "oga_bartender_arms70": ("oga_bartender", 70),
     "q_mech_george_arms70": ("q_mech_george", 70),
 }
+# A dev fixture posed the same way by Rigifier's own rig of it, as a variant (true joints kept; all
+# cases, HARD joint line): a female body with its arms hanging, added 2026-11-09 (key 18) because the
+# held-out set fails on women's base meshes with arms down and every visible arms-down body was male.
+POSED_FIXTURES = {"female_blockout_arms_down": ("female_blockout", 75)}
 # Their cases: rigs, the two arm poses, interpenetration, weights and joints (another rigger's joints:
 # the ARTIST line). The other poses, controls and export add time and little the originals miss.
 POSED_POSES = ("arms_up", "reach")

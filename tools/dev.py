@@ -289,12 +289,20 @@ def main():
         # Posed copies of artist-rigged suite characters, posed by their own rigs (evals/rig/posed.py).
         sys.path.insert(0, os.path.join(REPO, "evals", "rig"))
         import make_cases
-        given = a.names or list(make_cases.POSED)
-        if set(given) - set(make_cases.POSED):
-            sys.exit(f"not a posed copy: {sorted(set(given) - set(make_cases.POSED))}")
+        known = {**make_cases.POSED, **make_cases.POSED_FIXTURES}
+        given = a.names or list(known)
+        if set(given) - set(known):
+            sys.exit(f"not a posed copy: {sorted(set(given) - set(known))}")
+        for n in given:  # fixtures are posed by Rigifier's rig of them: rig them first
+            if n in make_cases.POSED_FIXTURES:
+                base = make_cases.POSED_FIXTURES[n][0]
+                os.makedirs(os.path.join(OUT, base), exist_ok=True)
+                if blender("rig", {"fixture": os.path.join(FIXTURES, base + ".blend"), "out": os.path.join(OUT, base),
+                                   "render": False}, quiet=True):
+                    sys.exit(f"rigging {base} failed")
         p = subprocess.run([BLENDER, "-b", "--factory-startup", "--disable-autoexec", "--python",
                             os.path.join(REPO, "evals", "rig", "posed.py"), "--",
-                            json.dumps({"names": given, "data": DATA, "out": os.path.join(DATA, "posed"),
+                            json.dumps({"names": given, "data": DATA, "out": os.path.join(DATA, "posed"), "fixtures": FIXTURES, "rigged": OUT,
                                         "shots": not a.no_render})],
                            capture_output=True, text=True, encoding="utf-8", errors="replace")
         print("\n".join(ln for ln in (p.stdout + p.stderr).splitlines()

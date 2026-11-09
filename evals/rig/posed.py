@@ -10,6 +10,10 @@ the rig is removed, and the posed artist joints are kept as the answer in scene[
 role, as the fixture variants keep theirs.
 
     python tools/dev.py posed [NAME ...]        (writes RIGIFIER_TESTDATA/posed/NAME.blend and NAME.png)
+
+A dev fixture can be posed the same way by Rigifier's own rig of it (make_cases.POSED_FIXTURES, from
+`tools/dev.py rig BASE`): the variants' arms-down pose bends the forearms in, which crossed the
+wide-hipped female's hands in front of her; its copy goes to RIGIFIER_TESTDATA/fixtures/.
 """
 
 import json
@@ -99,11 +103,18 @@ def main():
     a = json.loads(sys.argv[sys.argv.index("--") + 1])
     os.makedirs(a["out"], exist_ok=True)
     for name in a["names"]:
-        base, below = make_cases.POSED[name]
-        src, _, _, keep_props = make_cases.CHARACTERS[base]
-        art, skinned, props = load(os.path.join(a["data"], src), keep_props)
+        fixture = name in make_cases.POSED_FIXTURES
+        if fixture:  # a dev fixture, posed by Rigifier's own rig of it (tools/dev.py rig BASE)
+            base, below = make_cases.POSED_FIXTURES[name]
+            art, skinned, props = load(os.path.join(a["rigged"], base, "rigged.blend"), None)
+            known = {f"{measure.JOINT_OF_ROLE[r]}.{s}": b.name for b in art.data.bones if b.use_deform
+                     for r, _, s in [b.get("rf_role", "").partition(".")] if r in measure.JOINT_OF_ROLE and s}
+        else:
+            base, below = make_cases.POSED[name]
+            src, _, _, keep_props = make_cases.CHARACTERS[base]
+            art, skinned, props = load(os.path.join(a["data"], src), keep_props)
+            known = measure._family({b.name for b in art.data.bones})
         bones = {b.name for b in art.data.bones}
-        known = measure._family(bones)
         fam = known or next(v for k, v in ARMS_ONLY.items() if k in bones)
         mw = art.matrix_world
 
@@ -191,7 +202,8 @@ def main():
         bpy.context.scene.pop("rf_answer", None)
         if known:
             bpy.context.scene["rf_answer"] = json.dumps(answer)
-        bpy.ops.wm.save_as_mainfile(filepath=os.path.join(a["out"], name + ".blend"), compress=True)
+        bpy.ops.wm.save_as_mainfile(filepath=os.path.join(a["fixtures"] if fixture else a["out"], name + ".blend"),
+                                    compress=True)
         if a.get("shots", True):
             shot(os.path.join(a["out"], name + ".png"))
         print(f"[posed] {name}: arms from {was} to {below} degrees below level "
