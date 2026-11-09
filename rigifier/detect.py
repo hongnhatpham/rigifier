@@ -1323,7 +1323,13 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
         pp = b.point_pieces()[m]
         q = P[m]
         depth = {p: np.ptp(q[pp == p, 1]) for p in np.unique(pp)}
-        q = q[pp == max(depth, key=depth.get)]
+        # A leg that is its own piece and reaches up to the hip (a skeleton's leg bone, a mini's
+        # block leg pushed into its trunk) keeps the hip on its own line: the trunk around it is
+        # deeper but not the leg (a skeleton's hip went 2% of its height forward onto its pelvis,
+        # its thigh bone left its leg piece, and the whole leg rode the shin).
+        track = b.leg_track.get(side)
+        leg = b.piece(track[-1][1][2][0]) if track else None
+        q = q[pp == (leg if leg in depth and (pp == leg).sum() >= 3 else max(depth, key=depth.get))]
         hip_y = 0.5 * float(q[:, 1].min() + q[:, 1].max())
     if b.thighs and b.legs_join and (b.hanging or abs(b.thighs["L"][0][1] - b.thighs["R"][0][1]) <= 0.005 * H):
         # The thigh's own slice: hands resting on the thighs would pull the box centre forward. Not

@@ -1025,8 +1025,9 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     trimmed = _near_bones(W, piece, rig, names, stiff, set(layers))
     if trimmed:
         rep.add(f"{trimmed} points of pieces let go of bones far along the chain from the one they follow")
+    segs = _bone_segments(rig, names)
     plated = _plates(W, piece, {pc: js for pc, js in held.items() if pc not in layers}, stiff,
-                     set(np.unique(piece[bending & coarse]).tolist()), Vw, np.array([h for h, _ in _bone_segments(rig, names)]))
+                     set(np.unique(piece[bending & coarse]).tolist()), Vw, np.array([h for h, _ in segs]), segs)
     jointed = _joint_pieces(W, Vw, piece, rig, names, stiff, set(layers))
     if jointed.any():
         rep.add(f"{len(np.unique(piece[jointed]))} piece(s) at a joint ride one of its bones")
@@ -1589,7 +1590,7 @@ TOUCH = 0.001  # points of two pieces closer than this share of height touch
 FEW = 6  # touching pairs between two pieces that still count as meeting at a point, not lying along
 
 
-def _plates(W, piece, hard, stiff, loose=(), P=None, joints=None):
+def _plates(W, piece, hard, stiff, loose=(), P=None, joints=None, segs=None):
     """A piece around a single bone that is not a garment on the body (a robot's armour plate, a
     blockout's forearm), `hard` {piece: bones inside it}, and follows that bone for at least PLATE
     of its weight rides it alone: blended, a mech's thigh plate sheared across the hip and its
@@ -1598,8 +1599,11 @@ def _plates(W, piece, hard, stiff, loose=(), P=None, joints=None):
     foot (foot 0.69, shin 0.31) tore squatting, where a shoe's collar round the ankle must bend; a
     skirt or a cape, spread over several bones, bends. Coarse meshes only: on a dense body a shoe's
     parts made rigid tore squatting. A piece around a joint (a hip block over the thighs' tops, a
-    knee ball) is not a plate: `_joint_pieces` picks the bone it rides. Returns a mask of the points
-    made rigid."""
+    knee ball) is not a plate: `_joint_pieces` picks the bone it rides. Nor is a piece whose box
+    holds the middle of a bone joined to its own (`segs`, the bones' heads and tails): it spans a
+    joint whose other bone lies just outside it (a skeleton's leg piece of thigh
+    and shin, its thin thigh bone just in front of it, rode the shin whole and its thigh lagged).
+    Returns a mask of the points made rigid."""
     out = np.zeros(len(W), bool)
     if not hard and not loose:
         return out
@@ -1614,7 +1618,22 @@ def _plates(W, piece, hard, stiff, loose=(), P=None, joints=None):
         lo, hi = P[m].min(0), P[m].max(0)
         return not ((joints >= lo) & (joints <= hi)).all(1).any()
 
-    ride = np.array([share[k] >= PLATE and (hard.get(pc) == {int(top[k])} or (pc in loose and beside(k)))
+    def within(k, j):  # no bone joined to its own reaches its middle inside the piece's box
+        if segs is None or P is None:
+            return True
+        h, t = segs[j]
+        m = inv == k
+        lo, hi = P[m].min(0), P[m].max(0)
+        tol = 1e-4 * float(np.linalg.norm(t - h))
+        for k2, (h2, t2) in enumerate(segs):
+            if k2 != j and (np.linalg.norm(h2 - t) < tol or np.linalg.norm(t2 - h) < tol):
+                mid = 0.5 * (h2 + t2)
+                if ((mid >= lo) & (mid <= hi)).all():
+                    return False
+        return True
+
+    ride = np.array([share[k] >= PLATE and ((hard.get(pc) == {int(top[k])} and within(k, int(top[k])))
+                                            or (pc in loose and beside(k)))
                      for k, pc in enumerate(ids)])
     rows = ride[inv] & ~stiff
     r = np.flatnonzero(rows)
