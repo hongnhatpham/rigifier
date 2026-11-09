@@ -145,7 +145,8 @@ python '{BENCH}' evals/rig {quoted}""", capture=True)
     print(out.strip())
     prune()
     try:
-        p = subprocess.run([sys.executable, os.path.join(LOCAL, "evals", "rig", "headline.py")],
+        p = subprocess.run([sys.executable, os.path.join(LOCAL, "evals", "rig", "headline.py")]
+                           + (["--chars", ",".join(names.split())] if names else []),
                            input=out.strip().splitlines()[-1], capture_output=True, text=True)
         print(p.stdout.strip())
     except IndexError:

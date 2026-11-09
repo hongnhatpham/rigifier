@@ -63,12 +63,12 @@ def load(src, keep_props):
 def weights(m, deform):
     """The mesh's weights on the rig's deform bones, normalized per point: {bone: (n,) array}."""
     gi = {g.index: g.name for g in m.vertex_groups if g.name in deform}
-    W = {}
+    W = {n: np.zeros(len(m.data.vertices)) for n in gi.values()}
     for v in m.data.vertices:
         for g in v.groups:
             n = gi.get(g.group)
             if n is not None and g.weight > 0:
-                W.setdefault(n, np.zeros(len(m.data.vertices)))[v.index] = g.weight
+                W[n][v.index] = g.weight
     tot = sum(W.values()) if W else np.zeros(len(m.data.vertices))
     return {n: np.divide(w, tot, out=np.zeros_like(w), where=tot > 0) for n, w in W.items()}
 

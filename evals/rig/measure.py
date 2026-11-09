@@ -826,18 +826,24 @@ def regions(rig, meshes, P0, F, TF, EF, E):
         if b.use_deform and b.get("rf_role"):
             base, _, side = b["rf_role"].partition(".")
             role[b.name] = (HELPS.get(base, base), side)
-    W = {}  # (base role, side) -> weight per point
+    keys = sorted(set(role.values()))
+    col = {k: i for i, k in enumerate(keys)}
+    pts, cols, ws = [], [], []  # every weight once, summed with numpy (a dense body has millions)
     off = 0
     for m in meshes:
-        n = len(m.data.vertices)
-        gi = {g.index: role[g.name] for g in m.vertex_groups if g.name in role}
+        gi = {g.index: col[role[g.name]] for g in m.vertex_groups if g.name in role}
         for v in m.data.vertices:
             for g in v.groups:
-                key = gi.get(g.group)
-                if key is not None:
-                    W.setdefault(key, np.zeros(len(P0)))[off + v.index] += g.weight
-        off += n
-    tot = sum(W.values()) if W else np.zeros(len(P0))
+                c = gi.get(g.group)
+                if c is not None:
+                    pts.append(off + v.index)
+                    cols.append(c)
+                    ws.append(g.weight)
+        off += len(m.data.vertices)
+    flat = np.bincount(np.array(cols, np.int64) * len(P0) + np.array(pts, np.int64), np.array(ws),
+                       len(keys) * len(P0)).reshape(len(keys), len(P0)) if keys else np.zeros((0, len(P0)))
+    W = {k: flat[i] for i, k in enumerate(keys)}  # (base role, side) -> weight per point
+    tot = flat.sum(0)
     W = {k: np.divide(w, tot, out=np.zeros_like(w), where=tot > 0) for k, w in W.items()}
     zero = np.zeros(len(P0))
     out = {}
@@ -864,8 +870,7 @@ def regions(rig, meshes, P0, F, TF, EF, E):
             elif name == "groin":
                 inside &= P0[:, 1] <= hip_y
             tri_in = inside[F].all(1)
-            face_in = np.ones(int(TF.max()) + 1 if len(TF) else 0, bool)
-            np.logical_and.at(face_in, TF, tri_in)
+            face_in = np.bincount(TF[~tri_in], minlength=int(TF.max()) + 1 if len(TF) else 0) == 0
             out[f"{name}.{s}"] = (inside, inside[E[:, 0]] & inside[E[:, 1]] if len(E) else np.zeros(0, bool),
                                   face_in[EF[:, 0]] & face_in[EF[:, 1]] if len(EF) else np.zeros(0, bool))
     return out
