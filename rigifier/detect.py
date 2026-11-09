@@ -1298,17 +1298,21 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
         thigh_w = (e - s + 1) * vs
         hip_x = b.x(0.5 * (s + e))
         hip_z = crotch_z + 0.45 * thigh_w
+        depth_w = thigh_w
     elif b.thighs:  # legs pressed together: the thigh's own slice
         centre, radius, *widest = b.thighs[side]
         thigh_w = 2.0 * radius * 0.85
         hip_x = float(centre[0])
         hip_z = crotch_z + 0.45 * thigh_w
-        if widest:  # a leg narrowing inside a garment: its hip's depth is searched across its widest
-            thigh_w = 2.0 * widest[0] * 0.85
+        # A leg narrowing inside a garment searches its hip's depth across its widest curve (the
+        # sliver's band would hold no points on a thigh running into a ball joint); the knee keeps
+        # the thigh's own width.
+        depth_w = 2.0 * widest[0] * 0.85 if widest else thigh_w
     else:
         thigh_w = 0.1 * H
         hip_x = cx + sign * 0.09 * H
         hip_z = crotch_z + 0.45 * thigh_w
+        depth_w = thigh_w
     if join_z is not None:
         # The hip is never far under where the legs' surfaces join, wherever the silhouette closes.
         hip_z = max(hip_z, join_z - JOIN_DROP * H)
@@ -1332,13 +1336,13 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
             return None
         return np.array([0.5 * (q[:, 0].min() + q[:, 0].max()), 0.5 * (q[:, 1].min() + q[:, 1].max()), z])
 
-    hip = centre(hip_z, hip_x, 0.6 * thigh_w)
+    hip = centre(hip_z, hip_x, 0.6 * depth_w)
     hip_y = hip[1] if hip is not None else 0.0
     # Front to back, the hip sits in the piece that is deepest there, the body: an open jacket's
     # front hanging before the hips, or a cape behind them, is a thin shell (a jacket pulled
     # q_shaun's right hip forward 0.03 of his height, and his thighs lagged sitting).
     P = b.P
-    m = ((np.abs(P[:, 0] - hip_x) <= 0.6 * thigh_w) & (sign * (P[:, 0] - cx) > 0.25 * vs)
+    m = ((np.abs(P[:, 0] - hip_x) <= 0.6 * depth_w) & (sign * (P[:, 0] - cx) > 0.25 * vs)
          & (np.abs(P[:, 2] - hip_z) <= vs))
     if b.skirt is not None:
         m &= ~b.skirt
@@ -1362,7 +1366,7 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
             lp = P[b.point_pieces() == legs[side]]
             top = float(lp[:, 2].max())
             if hip_z - 0.05 * H <= top:
-                band = lp[(lp[:, 2] > top - 0.02 * H) & (np.abs(lp[:, 0] - hip_x) <= 0.6 * thigh_w)]
+                band = lp[(lp[:, 2] > top - 0.02 * H) & (np.abs(lp[:, 0] - hip_x) <= 0.6 * depth_w)]
                 if len(band) >= 3:
                     hip_y = 0.5 * float(band[:, 1].min() + band[:, 1].max())
     if b.thighs and b.legs_join and abs(b.thighs["L"][0][1] - b.thighs["R"][0][1]) <= 0.005 * H:

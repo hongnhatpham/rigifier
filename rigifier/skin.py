@@ -1712,27 +1712,38 @@ def _unit_v(v):
 
 def _arm_slivers(W, P, piece, mask, rig, names):
     """A piece holding no arm bone (`mask`: a cape round the trunk, a scarf, a loose strap) that
-    carries an arm bone at a few points only (under SLIVER of its weight) lets go of that bone.
-    Those points lie nearest the arm (a cape's top corner just under a skeleton mini's upper arm
-    took 0.8 of it) and, raising the arm, tore away from the rest of the piece riding the trunk. A
-    point weighted to the arm alone goes to the arm's root (its clavicle). Not where those points
-    wrap round the bone (in six of eight directions about it): a garment's armhole follows the arm.
-    Returns how many points changed."""
-    arm = np.array([n.partition(".")[0].split("_0")[0] in ARM_BONES for n in names])
-    col = {n: j for j, n in enumerate(names)}
+    carries one arm at a few points only (its bones together under SLIVER of the piece's weight)
+    lets go of that arm. Those points lie nearest the arm (a cape's top corner just under a
+    skeleton mini's upper arm took 0.8 of it) and, raising the arm, tore away from the rest of the
+    piece riding the trunk. Summed over the arm, not bone by bone: a poncho carrying 4% each of
+    upper arm, forearm and hand moves with that arm. Not a bone the points wrap round (in six of
+    eight directions about it, from just inside its head, where an armhole's ring sits): a
+    garment's armhole follows the arm. A point left on the arm alone takes the weights of the
+    piece's nearest point off the arm (a skirt point beside a hanging hand stays with the skirt,
+    not the clavicle). Returns how many points changed."""
+    stem = [n.partition(".")[0].split("_0")[0] for n in names]
+    arm = np.array([t in ARM_BONES for t in stem])
+    side = np.array([n.rpartition(".")[2] if "." in n else "" for n in names])
     mw = rig.matrix_world
     changed = 0
     for pc in np.unique(piece[mask]):
         m = np.flatnonzero(mask & (piece == pc))
         S = W[m].sum(0)
-        drop = arm & (S > 0) & (S < SLIVER * S.sum())
+        drop = np.zeros(len(names), bool)
+        for sd in np.unique(side[arm]):
+            limb = arm & (side == sd)
+            if 0 < S[limb].sum() < SLIVER * S.sum():
+                drop |= limb & (S > 0)
         for j in np.flatnonzero(drop):
             b = rig.data.bones[names[j]]
             h, t = np.array(mw @ b.head_local), np.array(mw @ b.tail_local)
             ax = _unit_v(t - h)
             q = P[m[W[m, j] > 0.25]] - h  # where the arm carries them, not a smoothed fringe
             s = q @ ax
-            q = (q - np.outer(s, ax))[(s >= 0) & (s <= float(np.linalg.norm(t - h)))]  # alongside the bone
+            q = q - np.outer(s, ax)
+            r = np.linalg.norm(q, axis=1)
+            reach = float(np.median(r)) if len(r) else 0.0  # the ring's own radius
+            q = q[(s >= -reach) & (s <= float(np.linalg.norm(t - h)))]  # alongside the bone
             e1 = _unit_v(np.cross(ax, [0.0, 0.0, 1.0]) if abs(ax[2]) < 0.9 else np.cross(ax, [1.0, 0.0, 0.0]))
             ang = np.arctan2(q @ np.cross(ax, e1), q @ e1)
             if len(np.unique(np.floor((ang + np.pi) / (np.pi / 4)).astype(int) % 8)) >= 6:
@@ -1741,15 +1752,21 @@ def _arm_slivers(W, P, piece, mask, rig, names):
             continue
         sub = W[m]
         hit = (sub[:, drop] > 0).any(1)
-        lone = hit & (sub[:, ~drop].sum(1) <= 0)
-        for j in np.flatnonzero(drop):  # a point on the arm alone: to the first bone up its chain off the arm
-            b = rig.data.bones[names[j]].parent
-            while b is not None and (b.name not in col or arm[col[b.name]]):
-                b = b.parent
-            if b is not None:
-                sub[lone, col[b.name]] += sub[lone, j]
         sub[:, drop] = 0.0
         tot = sub.sum(1)
+        lone = np.flatnonzero(hit & (tot <= 0))
+        donor = np.flatnonzero(~hit & (tot > 0))
+        if not len(donor):
+            donor = np.flatnonzero(tot > 0)
+        if len(lone) and len(donor):  # a point on the arm alone: its piece's nearest point off it
+            from mathutils.kdtree import KDTree
+            kd = KDTree(len(donor))
+            for i, k in enumerate(donor):
+                kd.insert(P[m[k]], i)
+            kd.balance()
+            near = donor[[kd.find(P[m[k]])[1] for k in lone]]
+            sub[lone] = sub[near]
+            tot[lone] = tot[near]
         ok = hit & (tot > 0)
         W[m[ok]] = sub[ok] / tot[ok, None]
         changed += int(ok.sum())
