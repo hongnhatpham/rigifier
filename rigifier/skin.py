@@ -358,27 +358,23 @@ def _heat(context, rig, V, T, names, height):
 
 
 def _heat_parts(context, rig, V, T, names, height):
-    """Bone heat on the mesh's largest connected part alone, the other parts taking the weights of
-    their nearest spot on it; zeros if that fails too. The last try before distances to the bones:
-    a small closed shell that no bone can see from inside (left by a lining's faces taken out, or a
-    bubble in a voxel copy) has no solution, and Blender then fails every bone. Whether a bone
-    passed through such a shell turned on a goblin's knee 2 mm further back: bone heat failed on
-    its body and on a voxel copy alike, and distances to the bones shattered it."""
-    W = np.zeros((len(V), len(names)), np.float64)
+    """Bone heat on each connected part of the mesh alone; a part that fails too keeps no weight.
+    The last try before distances to the bones: a small closed shell that no bone can see from
+    inside (left by a lining's faces taken out, or a bubble in a voxel copy) has no solution, and
+    Blender then fails every bone of the whole solve. Whether a bone passed through such a shell
+    turned on a goblin's knee 2 mm further back: bone heat failed on its body and on a voxel copy
+    alike, and distances to the bones shattered it. Each part keeps its own solve, so a body built
+    of separate pieces (a skeleton's bones) keeps each piece on the bone inside it."""
     from .detect import _components
-    lab = _components(len(V), T)
-    ids, counts = np.unique(lab, return_counts=True)
-    main = lab == ids[np.argmax(counts)]
-    Tm = T[main[T[:, 0]]]
-    remap = np.full(len(V), -1, np.int64)
-    remap[main] = np.arange(int(main.sum()))
-    Wm = _heat_used(context, rig, V[main], remap[Tm], names, height)
-    if (Wm.sum(1) > 0).mean() < 0.97:
-        return W
-    out = np.zeros_like(W)
-    out[main] = Wm
-    out[~main] = transfer(V[main], remap[Tm], Wm, V[~main])
-    return out
+    W = np.zeros((len(V), len(names)), np.float64)
+    lab = _components(len(V), T)[T[:, 0]]
+    for part in np.unique(lab):
+        Tp = T[lab == part]
+        used = np.unique(Tp)
+        remap = np.full(len(V), -1, np.int64)
+        remap[used] = np.arange(len(used))
+        W[used] = _heat_used(context, rig, V[used], remap[Tp], names, height)
+    return W
 
 
 def _heat_used(context, rig, V, T, names, height):
@@ -871,12 +867,11 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         Wp = smooth(heat(context, rig, Vp, Tp, names, height), Tp, passes(Vp, Tp, height))
         if (Wp.sum(1) > 0).mean() < 0.5:
             Wq = _heat_parts(context, rig, Vb, Tb_local, names, height)
-            if (Wq.sum(1) > 0).mean() >= 0.97:
-                rep.add("bone heat failed on the voxel copy too; solved on the body's largest part")
-                Wb[need] = smooth(Wq, Tb_local, passes(Vb, Tb_local, height))[need]
-            else:
-                rep.add("bone heat failed on the voxel copy too; using distance to bones")
-                Wb[need] = transfer(Vp, Tp, Wp, Vb[need])
+            ok = need & (Wq.sum(1) > 0)
+            rep.add(f"bone heat failed on the voxel copy too; {int(ok.sum())} of {int(need.sum())} points solved "
+                    "part by part, the rest by distance to bones")
+            Wb[need] = transfer(Vp, Tp, Wp, Vb[need])
+            Wb[ok] = smooth(Wq, Tb_local, passes(Vb, Tb_local, height))[ok]
         else:
             Wb[need] = transfer(Vp, Tp, Wp, Vb[need])
     W[bi] = Wb
