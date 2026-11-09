@@ -206,9 +206,11 @@ def _group(ob, name):
 
 # Helper bones folded away for engines that retarget onto a humanoid profile: each one's skin goes
 # to these bones in these shares. The shoulder helper turns half of the arm's swing, so half to the
-# clavicle and half to the upper arm gives back the same blend (chest 1-f, arm f).
+# clavicle and half to the upper arm gives back the same blend (chest 1-f, arm f); the hip helper
+# likewise half to the pelvis and half to the thigh.
 FOLDS = (("forearm_twist", (("forearm", 1.0),)),
-         ("upperarm_swing", (("clavicle", 0.5), ("upperarm", 0.5))))
+         ("upperarm_swing", (("clavicle", 0.5), ("upperarm", 0.5))),
+         ("thigh_swing", (("pelvis", 0.5), ("thigh", 0.5))))
 
 
 def _fold_twist(rig, meshes):
@@ -219,7 +221,8 @@ def _fold_twist(rig, meshes):
     for s in ("L", "R"):
         for kind, into in FOLDS:
             hb = f"{kind}.{s}"
-            into = [(f"{n}.{s}", k) for n, k in into if f"{n}.{s}" in rig.data.bones]
+            into = [(f"{n}.{s}" if f"{n}.{s}" in rig.data.bones else n, k) for n, k in into
+                    if f"{n}.{s}" in rig.data.bones or n in rig.data.bones]  # the pelvis has no side
             if hb not in rig.data.bones or not into:
                 continue
             rig.data.bones[hb].use_deform = False
@@ -246,7 +249,9 @@ def _unfold_twist(rig, meshes, saved):
         for kind, _ in FOLDS:
             if f"{kind}.{s}" in rig.data.bones:
                 rig.data.bones[f"{kind}.{s}"].use_deform = True
-    for mname, hb, h, before, locked in saved:
+    # Newest first: both hip helpers fold into the one pelvis, so the right side's "before" holds
+    # the left side's share on the crotch's points.
+    for mname, hb, h, before, locked in reversed(saved):
         m = by_name[mname]
         for n, old in before.items():
             vg = m.vertex_groups[n]

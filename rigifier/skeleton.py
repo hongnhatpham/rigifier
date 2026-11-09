@@ -12,13 +12,19 @@ ROLE = "rf_role"
 
 # Helper bones the rig drives from other bones (constraints, controls.py): they carry skin but get it
 # from a rule in skin.py, never from bone heat, and have no controls of their own.
-HELPERS = ("forearm_twist", "upperarm_swing")
-SWING = 0.5  # share of the upper arm's swing (not its twist) the shoulder helper takes
-SWING_LENGTH = 0.3  # the helper reaches this share of the way down the upper arm
+HELPERS = ("forearm_twist", "upperarm_swing", "thigh_swing")
+SWINGS = ("upperarm_swing", "thigh_swing")  # the shoulder and hip helpers
+SWING = 0.5  # share of the upper arm's (or thigh's) swing, not its twist, the helper takes
+SWING_LENGTH = 0.3  # the helper reaches this share of the way down the upper arm (or thigh)
 
 
 def helper(role) -> bool:
     return str(role).partition(".")[0] in HELPERS
+
+
+def swing_helper(role) -> bool:
+    """Whether a role is a shoulder or hip helper."""
+    return str(role).partition(".")[0] in SWINGS
 
 FINGER_BONES = ("thumb", "index", "middle", "ring", "pinky")
 
@@ -41,6 +47,7 @@ _SIDED = {
     "upperarm_swing": ("upperarm_swing_{s}", "{S}UpperArmSwing", "{S}UpperArmSwing"),
     "hand": ("hand_{s}", "{S}Hand", "{S}Hand"),
     "thigh": ("thigh_{s}", "{S}UpperLeg", "{S}UpperLeg"),
+    "thigh_swing": ("thigh_swing_{s}", "{S}UpperLegSwing", "{S}UpperLegSwing"),
     "shin": ("calf_{s}", "{S}LowerLeg", "{S}LowerLeg"),
     "foot": ("foot_{s}", "{S}Foot", "{S}Foot"),
     "toe": ("ball_{s}", "{S}Toes", "{S}Toes"),
@@ -97,6 +104,9 @@ def bone_table(joints):
             # apart, which pinched the armpit flat.
             (f"upperarm_swing.{s}", f"clavicle.{s}", f"shoulder.{s}", f"swing_end.{s}", False, "back"),
             (f"thigh.{s}", "pelvis", f"hip.{s}", f"knee.{s}", False, "front"),
+            # Hip helper: on the pelvis, it turns half of the thigh's swing from where the thigh
+            # hangs, never its twist, so the seat, groin and hip blend through it when a leg lifts.
+            (f"thigh_swing.{s}", "pelvis", f"hip.{s}", f"thigh_swing_end.{s}", False, "front"),
             (f"shin.{s}", f"thigh.{s}", f"knee.{s}", f"ankle.{s}", True, "front"),
             (f"foot.{s}", f"shin.{s}", f"ankle.{s}", f"ball.{s}", True, "up"),
             (f"toe.{s}", f"foot.{s}", f"ball.{s}", f"toe.{s}", True, "up"),
@@ -125,7 +135,8 @@ def _roll_target(kind, role, joints):
 
 
 def swing_tail(shoulder, elbow):
-    """Where the shoulder helper ends: toward the elbow, so its Damped Track starts at rest."""
+    """Where a shoulder (or hip) helper ends: toward the elbow (or knee), so its Damped Track starts
+    at rest."""
     return shoulder + SWING_LENGTH * (elbow - shoulder)
 
 
@@ -160,6 +171,7 @@ def build_deform(arm, joints, height):
         if f"elbow.{s}" in joints:
             joints[f"forearm_mid.{s}"] = 0.5 * (Vector(joints[f"elbow.{s}"]) + Vector(joints[f"wrist.{s}"]))
             joints[f"swing_end.{s}"] = swing_tail(Vector(joints[f"shoulder.{s}"]), Vector(joints[f"elbow.{s}"]))
+        joints[f"thigh_swing_end.{s}"] = swing_tail(Vector(joints[f"hip.{s}"]), Vector(joints[f"knee.{s}"]))
     eb = arm.edit_bones
     made = {}
     for role, parent, head, tail, connect, roll in bone_table(joints):

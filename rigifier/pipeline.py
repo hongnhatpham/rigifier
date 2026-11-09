@@ -341,10 +341,11 @@ def apply_joints(context, rig, max_influences=4):
         stub = b.get("rf_stub") if str(b.get(skeleton.ROLE, "")).partition(".")[0] in ("upperarm", "forearm") else None
         if stub is not None and ((b.head - Vector(stub[:3])).length > tol or (b.tail - Vector(stub[3:])).length > tol):
             rig["rf_no_arms"] = 0  # the user moved the stub arms onto real ones: trust them and skin them
-    for s in ("L", "R"):  # the shoulder helper stays on the upper arm as the user placed it
-        up, sw = rig.data.edit_bones.get(f"upperarm.{s}"), rig.data.edit_bones.get(f"upperarm_swing.{s}")
-        if up is not None and sw is not None:
-            sw.head, sw.tail, sw.roll = up.head, skeleton.swing_tail(up.head, up.tail), up.roll
+    for s in ("L", "R"):  # shoulder and hip helpers stay on the upper arm and thigh as the user placed them
+        for limb in ("upperarm", "thigh"):
+            up, sw = rig.data.edit_bones.get(f"{limb}.{s}"), rig.data.edit_bones.get(f"{limb}_swing.{s}")
+            if up is not None and sw is not None:
+                sw.head, sw.tail, sw.roll = up.head, skeleton.swing_tail(up.head, up.tail), up.roll
     bpy.ops.object.mode_set(mode="OBJECT")
     parts.save(rig, parts.sync_from_bones(rig, parts.load(rig)))
     meshes = skinned_meshes(rig)

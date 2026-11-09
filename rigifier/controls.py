@@ -482,6 +482,15 @@ def _setup_pose(rig, shapes, radii, height):
             d.target, d.subtarget, d.track_axis = rig, tip, "TRACK_Y"
             put(aim, "Mechanism")
             put(tip, "Mechanism")
+        hip = f"thigh_swing.{s}"
+        if hip in pb and f"thigh.{s}" in pb:
+            # Half of the thigh's swing from where it hangs, never its twist. Measured from the
+            # hanging thigh, half a turn is ambiguous only for a thigh pointing straight back up
+            # along itself, into the trunk, so a kick, a split, a sit and a deep squat turn it
+            # smoothly (fit.Skeleton models the same).
+            d = pb[hip].constraints.new("DAMPED_TRACK")
+            d.target, d.subtarget, d.track_axis, d.head_tail = rig, f"thigh.{s}", "TRACK_Y", 1.0
+            d.influence = SWING
         if f"c_eye.{s}" in pb:
             copy(f"eye.{s}", f"c_eye.{s}")
             look(f"c_eye.{s}", "ring", bones[f"eye.{s}"].length * 1.1)

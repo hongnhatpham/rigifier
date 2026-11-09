@@ -76,6 +76,8 @@ class Skeleton:
         self.order = order
         # Shoulder helpers (controls.py): an aim from the pole (skeleton.swing_pole) turns SWING of
         # the way toward the upper arm's tail; the helper points where it carries the halfway tip.
+        # Hip helpers turn SWING of the way from where they hang toward the thigh's tail: the same,
+        # with the pole along the helper itself.
         self.swing = {}
         for r, i in self.role.items():
             if r.startswith("upperarm_swing.") and f"upperarm.{r[-1]}" in self.role:
@@ -83,6 +85,8 @@ class Skeleton:
                 neck = bones[self.role["head"]].head_local if "head" in self.role else None
                 pole = mw[:3, :3] @ np.array(swing_pole(r[-1], rest[:3, 3], neck))
                 self.swing[i] = (self.role[f"upperarm.{r[-1]}"], pole / max(np.linalg.norm(pole), 1e-12))
+            elif r.startswith("thigh_swing.") and f"thigh.{r[-1]}" in self.role:
+                self.swing[i] = (self.role[f"thigh.{r[-1]}"], self.axis(i, 1))
 
     def axis(self, i, k):
         a = self.rest[i, :3, k]
