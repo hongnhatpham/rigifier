@@ -6,7 +6,7 @@
                                           there (ARGS pass through), the headline and the region
                                           summary; --chars A,B scores every case of those characters;
                                           --sentinel scores every case of the sentinel set
-                                          (make_cases.SENTINEL, about 10 minutes): a first filter
+                                          (make_cases.SENTINEL, about 6 minutes): a first filter
     python tools/hp.py regions NAME...|--summary
                                           per-region stretch and folds of measured characters there
                                           (evals/rig/regions.py), this code version

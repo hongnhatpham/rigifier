@@ -135,7 +135,7 @@ POSED_FIXTURES = {"female_blockout_arms_down": ("female_blockout", 75)}
 POSED_POSES = ("arms_up", "reach")
 CHARACTERS.update({n: (f"posed/{n}.blend", False, CHARACTERS[b][2], None) for n, (b, _) in POSED.items()})
 # The sentinel bench (`python tools/hp.py bench --sentinel`): every case of a fixed stratified set,
-# about 10 minutes on the HP against an hour for the suite, as a first filter for a climb's step:
+# about 6 minutes on the HP against 17 for the suite, as a first filter for a climb's step:
 # realistic and stylized arms down (and the new female), Blender Studio's Rain, Quaternius (with a
 # prop), KayKit with shield and cape, a KayKit skeleton, a Kenney mini, a mech, the bartender's gown,
 # the goblin, and two posed copies. Change it only with the lead: steps are compared on it.
