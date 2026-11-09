@@ -144,6 +144,8 @@ class Body:
         self.legs_join = False  # the legs' surfaces really meet where the slices found the crotch
         self.leg_seeds = {"L": [], "R": []}  # surface points of each leg's own curve, up the legs
         self.thighs = None  # each thigh's slice just under the crotch, when found by slicing
+        self.hanging = False  # arms hang beside the body (hands may rest on the thighs)
+        self.leg_track = {}  # side -> [(height, slice curve)] of each leg's curve, followed up from the shins
         self.regions = {}  # surface points known to be an arm or the body (arms hanging close)
         self.arm_levels = {}  # side -> {slice height: index of that arm's curve}
         self.arm_tracks = {}  # side -> (centres, radii) down the arm
@@ -637,6 +639,7 @@ def detect(V, T, fingers=True):
     # with arms held out for now.)
     walks = {s: _walk(b, sign, c, tips[s]) for s, sign in (("L", 1), ("R", -1))}
     hanging = arm_reach < 0.2 * H or min(t for _, t in walks.values()) * vs > 0.4 * H
+    b.hanging = hanging
 
     # Neck: the narrowest row that is narrow against both the head above and the shoulders below.
     n = len(ws)
@@ -1162,6 +1165,8 @@ def _crotch_from_slices(b, cx):
     if skirt:
         b.skirt = np.isin(b.point_pieces(), list(skirt))
     step = 0.5 * b.vs
+    track = ([(z, legs[0])], [(z, legs[1])])
+    b.leg_track = {"L": track[0], "R": track[1]}
     while z < b.zmin + 0.7 * H:
         z += step
         loops = b.loops_at(z, points="id")
@@ -1185,9 +1190,22 @@ def _crotch_from_slices(b, cx):
             # On a body of separate parts the legs only run into a hip piece. (A tight layer over
             # the legs is a piece of its own, and the trace may hop between it and the skin.)
             b.thighs = {"L": legs[0][:2], "R": legs[1][:2]}
+            for i, s in enumerate(("L", "R")):
+                # A thigh widens up to the crotch. A leg whose curve has shrunk to under half its
+                # widest just under there is skin ending inside a garment, its last sliver off to
+                # one side (Phil's legs inside his shorts: taken as the thigh, his hips went out to
+                # the hem, 0.14 of his height from the middle against 0.074). Its middle is the
+                # widest curve's; its size stays the last curve's.
+                def width(lp):
+                    return float(np.ptp(lp[2][1][:, 0]))
+                widest = max((lp for zz, lp in track[i] if zz > z - 0.06 * H), key=width)
+                if width(legs[i]) < 0.5 * width(widest):
+                    b.thighs[s] = (widest[0], legs[i][1])
             b.legs_join = b.piece(loops[near[0]][2][0]) in {b.piece(legs[0][2][0]), b.piece(legs[1][2][0])}
             return z
         legs = [loops[near[0]], loops[near[1]]]
+        track[0].append((z, legs[0]))
+        track[1].append((z, legs[1]))
         # The slice tells skin apart where it touches: these curves are each leg's own.
         b.leg_seeds["L"].append(legs[0][2][1])
         b.leg_seeds["R"].append(legs[1][2][1])
@@ -1293,8 +1311,25 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
 
     hip = centre(hip_z, hip_x, 0.6 * thigh_w)
     hip_y = hip[1] if hip is not None else 0.0
-    if b.thighs and b.legs_join:
-        # The thigh's own slice: hands resting on the thighs would pull the box centre forward.
+    # Front to back, the hip sits in the piece that is deepest there, the body: an open jacket's
+    # front hanging before the hips, or a cape behind them, is a thin shell (a jacket pulled
+    # q_shaun's right hip forward 0.03 of his height, and his thighs lagged sitting).
+    P = b.P
+    m = ((np.abs(P[:, 0] - hip_x) <= 0.6 * thigh_w) & (sign * (P[:, 0] - cx) > 0.25 * vs)
+         & (np.abs(P[:, 2] - hip_z) <= vs))
+    if b.skirt is not None:
+        m &= ~b.skirt
+    if m.sum() >= 3:
+        pp = b.point_pieces()[m]
+        q = P[m]
+        depth = {p: np.ptp(q[pp == p, 1]) for p in np.unique(pp)}
+        q = q[pp == max(depth, key=depth.get)]
+        hip_y = 0.5 * float(q[:, 1].min() + q[:, 1].max())
+    if b.thighs and b.legs_join and (b.hanging or abs(b.thighs["L"][0][1] - b.thighs["R"][0][1]) <= 0.005 * H):
+        # The thigh's own slice: hands resting on the thighs would pull the box centre forward. Not
+        # when the two thighs' slices disagree front to back: the legs were followed up on
+        # different layers (q_shaun's right one on the skin under his shorts, 0.012 of his height
+        # further forward than the left on the shorts).
         hip_y = float(b.thighs[side][0][1])
     hip = np.array([hip_x, hip_y, hip_z])
 
