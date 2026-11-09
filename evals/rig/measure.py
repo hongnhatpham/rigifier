@@ -811,6 +811,7 @@ class Ideal:
 # groin (in front). Helpers count as the bone they help (the forearm twist as the forearm, the
 # shoulder and hip swings as the upper arm and thigh).
 REGION_SHARE, REGION_EACH = 0.8, 0.1
+REGION_EDGES = 20  # outside edges a region needs for a fold share (one edge of a coarse mini read 0 or 1000)
 REGIONS = {"armpit": ("upperarm", ("clavicle", "spine_03")), "shoulder_top": ("upperarm", ("clavicle", "spine_03")),
            "elbow": ("upperarm", ("forearm",)), "wrist": ("forearm", ("hand",)), "seat": ("thigh", ("pelvis",)),
            "groin": ("thigh", ("pelvis",)), "knee": ("thigh", ("shin",))}
@@ -1138,7 +1139,7 @@ def deform(rig, meshes, height, poses=POSES):
         for name, (_, em, fm) in named.items():
             fm = fm & seen if len(grow) else np.zeros(0, bool)
             out["regions"][name] = [round(float(ratio[em].max()), 2) if em.any() else None,
-                                    round(float((grow[fm] > 40).mean() * 1000), 1) if fm.any() else None]
+                                    round(float((grow[fm] > 40).mean() * 1000), 1) if fm.sum() >= REGION_EDGES else None]
         if out["tears"]:
             i = int(np.argmax(np.where(torn, L, 0)))
             out["longest_tear"] = {"at": [round(c / height, 3) for c in P0[E[i, 0]]],
