@@ -41,6 +41,12 @@ One character, one check. A character is measured once per version of the code (
 
 The pass lines were calibrated against renders; the numbers alone miss what pictures show, so every finished climb ends with a council review of `sheets.py` contact sheets.
 
+## Benches
+
+- `python tools/hp.py bench` scores the whole visible suite on the HP (about an hour).
+- `python tools/hp.py bench --sentinel` scores every case of a fixed stratified set (`SENTINEL` in `make_cases.py`: realistic, stylized and female bodies with arms down, Rain, Quaternius with a prop, KayKit with shield and cape, a KayKit skeleton, a Kenney mini, a mech, the bartender's gown, the goblin and two posed copies) in about 10 minutes, with the same headline lines, as a first filter: a step that loses a sentinel character goes no further; one that holds goes to the full bench, which decides.
+- `RIG_HP_REPO=C:/Users/hong/dev/NAME python tools/hp.py ...` works in a checkout of its own on the HP, so a run neither resets the shared checkout nor rewrites the lead's held-out suite.
+
 ## Climbing
 
 The climber changes `rigifier/` only. Never the cases, `hidden.jsonl`, `make_cases.py`, `run.py`, `measure.py` or `tools/bl.py`'s checks; a case that looks wrong goes back to the lead.

@@ -4,7 +4,9 @@
     python tools/hp.py sync               check out this branch there, plus uncommitted changes
     python tools/hp.py bench [ARGS...]    measure four characters at a time, then bench.py on evals/rig
                                           there (ARGS pass through), the headline and the region
-                                          summary; --chars A,B scores every case of those characters
+                                          summary; --chars A,B scores every case of those characters;
+                                          --sentinel scores every case of the sentinel set
+                                          (make_cases.SENTINEL, about 10 minutes): a first filter
     python tools/hp.py regions NAME...|--summary
                                           per-region stretch and folds of measured characters there
                                           (evals/rig/regions.py), this code version
@@ -32,6 +34,9 @@
     python tools/hp.py ps SCRIPT          run a PowerShell script there
 
 Scripts go over SSH base64-encoded (PowerShell would otherwise eat quotes and $).
+
+RIG_HP_REPO names another checkout on the HP to work in (setup makes it from the shared one): runs
+there neither reset the shared checkout other agents use nor rewrite the lead's held-out suite.
 """
 
 import base64
@@ -42,7 +47,8 @@ import sys
 
 HOST = "hp-zbook-personal"
 ROOT = r"C:\Users\hong\dev"
-REPO = ROOT + r"\rigifier"
+SHARED = ROOT + r"\rigifier"
+REPO = os.environ.get("RIG_HP_REPO", SHARED)
 DATA = r"C:\Users\hong\rigifier-testdata"
 BENCH = ROOT + r"\hill-climb\bench.py"
 LOCAL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -73,7 +79,8 @@ def git(*args):
 def setup():
     branch = git("rev-parse", "--abbrev-ref", "HEAD")
     ps(f"""New-Item -ItemType Directory -Force '{ROOT}\\hill-climb','{DATA}' | Out-Null
-if (-not (Test-Path '{REPO}')) {{ git clone -q https://github.com/hongnhatpham/rigifier.git '{REPO}' }}""")
+if (-not (Test-Path '{SHARED}')) {{ git clone -q https://github.com/hongnhatpham/rigifier.git '{SHARED}' }}
+if (-not (Test-Path '{REPO}')) {{ git clone -q '{SHARED}' '{REPO}'; git -C '{REPO}' remote set-url origin https://github.com/hongnhatpham/rigifier.git }}""")
     scp(SKILL_BENCH, ROOT + r"\hill-climb\bench.py")
     for d in ("fixtures", "yardstick", "artists", "new", "posed"):
         print("copying", d, flush=True)
@@ -100,13 +107,19 @@ git checkout -q -B {branch} origin/{branch}""")
         remote = (REPO + "/" + path).replace("\\", "/")
         ps(f"New-Item -ItemType Directory -Force '{os.path.dirname(remote)}' | Out-Null")
         scp(os.path.join(LOCAL, path), remote)
-    ps(f"Set-Location '{REPO}'; python evals/rig/make_cases.py | Out-Null")  # the lead's hidden cases live only there
+    # The lead's hidden cases live only there; a private checkout leaves them alone.
+    lead = "" if REPO == SHARED else "$env:RIG_LEAD='none'; "
+    ps(f"{lead}Set-Location '{REPO}'; python evals/rig/make_cases.py | Out-Null")
     print(f"HP on {branch} at {git('rev-parse', '--short', 'HEAD')}" + (f" plus {len(changed)} changed file(s)" if changed else ""))
 
 
 def bench(args):
     if "--hidden" in args:
         sys.exit("The held-out cases are the lead's alone; the climb scores the visible suite.")
+    if "--sentinel" in args:  # the sentinel set: every case of a few characters of every kind
+        sys.path.insert(0, os.path.join(LOCAL, "evals", "rig"))
+        import make_cases
+        args = [a for a in args if a != "--sentinel"] + ["--chars", ",".join(make_cases.SENTINEL)]
     sync()
     # Measure the characters four at a time first: bench.py's workers take cases in order, so they
     # would all wait on one character's measurement at a time.

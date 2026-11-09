@@ -133,6 +133,14 @@ POSED_FIXTURES = {"female_blockout_arms_down": ("female_blockout", 75)}
 # the ARTIST line). The other poses, controls and export add time and little the originals miss.
 POSED_POSES = ("arms_up", "reach")
 CHARACTERS.update({n: (f"posed/{n}.blend", False, CHARACTERS[b][2], None) for n, (b, _) in POSED.items()})
+# The sentinel bench (`python tools/hp.py bench --sentinel`): every case of a fixed stratified set,
+# about 10 minutes on the HP against an hour for the suite, as a first filter for a climb's step:
+# realistic and stylized arms down (and the new female), Blender Studio's Rain, Quaternius (with a
+# prop), KayKit with shield and cape, a KayKit skeleton, a Kenney mini, a mech, the bartender's gown,
+# the goblin, and two posed copies. Change it only with the lead: steps are compared on it.
+SENTINEL = ["male_realistic_arms_down", "male_stylized_arms_down", "female_blockout_arms_down", "rain",
+            "q_casual_female", "q_lis", "kk_barbarian", "kk_skeleton_rogue", "kenney_male_a", "q_mech_stan",
+            "oga_bartender", "goblin", "q_casual_female_arms70", "kk_mage_arms70"]
 # Artist files whose rest pose lies the character down are no longer stood up here: Rig Character
 # stands a lying character up itself (Hong, 2026-11-05), so brain_stem tests that. A case may still
 # name upright_x (degrees about X) for a file that should not test it.
