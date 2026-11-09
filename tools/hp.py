@@ -3,7 +3,8 @@
     python tools/hp.py setup              clone the checkout there, copy the test data and the scorer
     python tools/hp.py sync               check out this branch there, plus uncommitted changes
     python tools/hp.py bench [ARGS...]    measure four characters at a time, then bench.py on evals/rig
-                                          there (ARGS pass through) and the headline
+                                          there (ARGS pass through) and the headline; --chars A,B
+                                          scores every case of those characters
     python tools/hp.py measure [NAME...]  measure characters ahead (every case's character by default)
     python tools/hp.py sheets NAME... [--base HASH]
                                           render contact sheets there and copy them to out/hp/
@@ -107,11 +108,23 @@ def bench(args):
     # Measure the characters four at a time first: bench.py's workers take cases in order, so they
     # would all wait on one character's measurement at a time.
     only = next((args[i + 1] for i, a in enumerate(args[:-1]) if a == "--only"), None)
-    names = " ".join(sorted({c.split("/")[0] for c in only.split(",")})) if only else ""
+    # --chars A,B: every case of those characters (the ids are listed there: a long --only overflows
+    # the command line sent over SSH)
+    chars = next((args[i + 1] for i, a in enumerate(args[:-1]) if a == "--chars"), None)
+    names = " ".join(sorted({c.split("/")[0] for c in (only or chars).split(",")})) if (only or chars) else ""
+    if chars:
+        i = args.index("--chars")
+        args = args[:i] + args[i + 2:]
     quoted = " ".join(f"'{a}'" for a in args)
+    pick = ""
+    if chars:
+        pick = (f"$names = @({','.join(repr(n) for n in chars.split(','))})\n"
+                "$ids = (Get-Content evals/rig/cases.jsonl | ForEach-Object { $_ | ConvertFrom-Json } | "
+                "Where-Object { $names -contains $_.character } | ForEach-Object { $_.id }) -join ','\n")
+        quoted += " '--only' $ids"
     out = ps(f"""$env:RIGIFIER_TESTDATA='{DATA}'
 Set-Location '{REPO}'
-python evals/rig/run.py --measure {names} | Out-Null
+{pick}python evals/rig/run.py --measure {names} | Out-Null
 python '{BENCH}' evals/rig {quoted}""", capture=True)
     print(out.strip())
     prune()
