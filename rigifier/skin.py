@@ -1014,6 +1014,11 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     # whole blend on one long edge (the seam down the seat between the thighs). A dense body's
     # blends are left to the fit. Before pieces are bound and twins share: easing after them pulled
     # bound points apart again (gaps on a robot's plates).
+    armed = [pc for pc, js in held.items()
+             if any(names[j].partition(".")[0].split("_0")[0] in ARM_BONES for j in js)]
+    slivers = _arm_slivers(W, Vw, piece, ~stiff & ~np.isin(piece, armed), rig, names)
+    if slivers:
+        rep.add(f"{slivers} points of loose pieces let go of an arm they barely touch")
     ease = bending | (body & coarse)
     if ease.any():
         t0 = time.time()
@@ -1694,6 +1699,60 @@ def _near_bones(W, piece, rig, names, stiff, skip, share=0.5):
         tot[lone] = 1.0
         W[m] = sub / tot
         changed += len(m)
+    return changed
+
+
+SLIVER = 0.05  # share of a loose piece's weight under which an arm bone lets go of it
+
+
+def _unit_v(v):
+    n = float(np.linalg.norm(v))
+    return v / n if n > 1e-12 else v
+
+
+def _arm_slivers(W, P, piece, mask, rig, names):
+    """A piece holding no arm bone (`mask`: a cape round the trunk, a scarf, a loose strap) that
+    carries an arm bone at a few points only (under SLIVER of its weight) lets go of that bone.
+    Those points lie nearest the arm (a cape's top corner just under a skeleton mini's upper arm
+    took 0.8 of it) and, raising the arm, tore away from the rest of the piece riding the trunk. A
+    point weighted to the arm alone goes to the arm's root (its clavicle). Not where those points
+    wrap round the bone (in six of eight directions about it): a garment's armhole follows the arm.
+    Returns how many points changed."""
+    arm = np.array([n.partition(".")[0].split("_0")[0] in ARM_BONES for n in names])
+    col = {n: j for j, n in enumerate(names)}
+    mw = rig.matrix_world
+    changed = 0
+    for pc in np.unique(piece[mask]):
+        m = np.flatnonzero(mask & (piece == pc))
+        S = W[m].sum(0)
+        drop = arm & (S > 0) & (S < SLIVER * S.sum())
+        for j in np.flatnonzero(drop):
+            b = rig.data.bones[names[j]]
+            h, t = np.array(mw @ b.head_local), np.array(mw @ b.tail_local)
+            ax = _unit_v(t - h)
+            q = P[m[W[m, j] > 0.25]] - h  # where the arm carries them, not a smoothed fringe
+            s = q @ ax
+            q = (q - np.outer(s, ax))[(s >= 0) & (s <= float(np.linalg.norm(t - h)))]  # alongside the bone
+            e1 = _unit_v(np.cross(ax, [0.0, 0.0, 1.0]) if abs(ax[2]) < 0.9 else np.cross(ax, [1.0, 0.0, 0.0]))
+            ang = np.arctan2(q @ np.cross(ax, e1), q @ e1)
+            if len(np.unique(np.floor((ang + np.pi) / (np.pi / 4)).astype(int) % 8)) >= 6:
+                drop[j] = False
+        if not drop.any():
+            continue
+        sub = W[m]
+        hit = (sub[:, drop] > 0).any(1)
+        lone = hit & (sub[:, ~drop].sum(1) <= 0)
+        for j in np.flatnonzero(drop):  # a point on the arm alone: to the first bone up its chain off the arm
+            b = rig.data.bones[names[j]].parent
+            while b is not None and (b.name not in col or arm[col[b.name]]):
+                b = b.parent
+            if b is not None:
+                sub[lone, col[b.name]] += sub[lone, j]
+        sub[:, drop] = 0.0
+        tot = sub.sum(1)
+        ok = hit & (tot > 0)
+        W[m[ok]] = sub[ok] / tot[ok, None]
+        changed += int(ok.sum())
     return changed
 
 
