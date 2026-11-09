@@ -1448,6 +1448,11 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
             "_foot_long": bool(h[1] - t[1] > 0.8 * shin_d)}
 
 
+# How far up from the armpit to the shoulder's top a hanging arm's shoulder sits: 0.45 put every
+# base mesh's 0.015 to 0.04 of the height high (the realistic, stylized and blockout bodies with their
+# arms down, true joints kept); 0.2 brings each within 0.03.
+HANG_SHOULDER = 0.2
+FOREARM = 0.8  # least forearm and hand, against the upper arm, beyond a hanging arm's elbow bend
 PIECE_IN = 0.05  # how far (share of height) an arm piece's inner end may pull the shoulder in
 BLOCK_ARM = 0.11  # how thick (share of height) an arm piece's box is for a game mini's block arm
 
@@ -2201,7 +2206,7 @@ def _arm_hanging(b, side, sign, cx, c, neck_base_z, want_fingers, crotch_z):
     rows = np.flatnonzero(b.F[max(col - 1, 0):col + 2].any(0))
     acromion = b.z(int(rows.max())) if len(rows) else armpit + 0.05 * H
     acromion = min(acromion, neck_base_z)
-    sz = armpit + 0.45 * (acromion - armpit)
+    sz = armpit + HANG_SHOULDER * (acromion - armpit)
     t = (sz - lc[2]) / ld[2] if abs(ld[2]) > 1e-6 else 0.0
     S = lc + t * ld
     S[0] = cx + sign * max((S[0] - cx) * sign, 0.5 * (abs(top[0][0] - cx)))
@@ -2215,12 +2220,18 @@ def _arm_hanging(b, side, sign, cx, c, neck_base_z, want_fingers, crotch_z):
         _, _, e2 = _fit_line(P[i:])
         if e1 + e2 < best:
             best, bi = e1 + e2, i
-    elbow = None
+    elbow, bent_wrist = None, None
     if bi is not None:
         _, d1, _ = _fit_line(np.vstack([S, P[:bi]]))
         _, d2, _ = _fit_line(P[bi:])
+        # A bend with less arm beyond it than FOREARM of the arm before it is the wrist's (a hand
+        # turned back from a forearm reaching forward: a woman's base mesh, arms 75 degrees down, had
+        # its elbow put there; its wrist is there): forearm and hand are longer than the upper arm on any body.
         if math.degrees(math.acos(min(1.0, abs(float(d1 @ d2))))) > 12:
-            elbow = P[bi].copy()
+            if total - arc[bi] > FOREARM * (arc[bi] + float(np.linalg.norm(P[0] - S))):
+                elbow = P[bi].copy()
+            else:
+                bent_wrist = bi
 
     def girth(i):
         d = _unit(P[min(i + 2, len(P) - 1)] - P[max(i - 2, 0)])
@@ -2243,6 +2254,8 @@ def _arm_hanging(b, side, sign, cx, c, neck_base_z, want_fingers, crotch_z):
         wi = int(window[np.argmin(_smooth(g, 5))])
     else:
         wi = int(window[len(window) // 2])
+    if bent_wrist is not None:
+        wi = bent_wrist  # the bend too near the hand to be the elbow is where the hand turns: the wrist
     wrist = P[wi].copy()
     if elbow is None:
         L = np.linalg.norm(wrist - S)
