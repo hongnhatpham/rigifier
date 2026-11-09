@@ -2,6 +2,8 @@
 
     python tools/dev.py fixtures            build test characters from the downloaded bundles
     python tools/dev.py variants [NAME ...] T-pose, tiny and backwards copies of rigged fixtures
+    python tools/dev.py posed [NAME ...]    arms-down and A-pose copies of artist-rigged suite characters,
+                                            posed by their own rigs, into RIGIFIER_TESTDATA/posed/
     python tools/dev.py rig [NAME ...] [--method voxel]  rig fixtures (voxel results go to out/NAME_voxel) -> out/NAME/{rigged.blend, joints.png, poses.png, report.json}
     python tools/dev.py joints [NAME ...]    joint error against the true joints stored in variant fixtures
     python tools/dev.py yardstick [NAME ...] score heat and voxel weights against artist-weighted characters
@@ -254,7 +256,7 @@ def names(given):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["fixtures", "variants", "rig", "parts", "workflow", "yardstick", "joints", "export", "build", "ui",
-                                            "picker", "orient", "repeat", "list"])
+                                            "picker", "orient", "repeat", "posed", "list"])
     ap.add_argument("--processes", action="store_true", help="repeat: rig in two Blender processes, not one session")
     ap.add_argument("--jobs", type=int, default=4, help="orient: Blender processes at a time")
     ap.add_argument("--shots", action="store_true", help="orient: pictures of the edited bodies in out/orient/")
@@ -283,6 +285,21 @@ def main():
             bad |= blender("variants", {"rigged": os.path.join(OUT, n, "rigged.blend"), "name": n, "out": FIXTURES,
                                         **({"kinds": a.kinds.split(",")} if a.kinds else {})})
         sys.exit(bad)
+    elif a.command == "posed":
+        # Posed copies of artist-rigged suite characters, posed by their own rigs (evals/rig/posed.py).
+        sys.path.insert(0, os.path.join(REPO, "evals", "rig"))
+        import make_cases
+        given = a.names or list(make_cases.POSED)
+        if set(given) - set(make_cases.POSED):
+            sys.exit(f"not a posed copy: {sorted(set(given) - set(make_cases.POSED))}")
+        p = subprocess.run([BLENDER, "-b", "--factory-startup", "--disable-autoexec", "--python",
+                            os.path.join(REPO, "evals", "rig", "posed.py"), "--",
+                            json.dumps({"names": given, "data": DATA, "out": os.path.join(DATA, "posed"),
+                                        "shots": not a.no_render})],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+        print("\n".join(ln for ln in (p.stdout + p.stderr).splitlines()
+                        if ln.startswith("[posed]") or "Error" in ln or "Traceback" in ln or ln.startswith("  File")))
+        sys.exit(p.returncode)
     elif a.command == "joints":
         # Fixtures that carry the true joints (variants): detection error per joint, share of height.
         sys.exit(blender("joints", {"fixtures": [os.path.join(FIXTURES, n + ".blend") for n in names(a.names)]}))

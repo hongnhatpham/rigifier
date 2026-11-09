@@ -60,11 +60,17 @@ def code_hash():
     return h.hexdigest()[:12]
 
 
+# What a case may ask measure.py to skip: the poses to measure (posed copies take the arm poses only),
+# and whether to run the controls check and the export round trip.
+MEASURE_ARGS = ("poses", "animator", "export")
+
+
 def measured(case):
     """The character's measurement, made now or waited for if another case is making it."""
     src = os.path.join(DATA, case["source"])
     stamp = hashlib.sha1(json.dumps([DATA, case["source"], os.path.getsize(src), os.path.getmtime(src),
-                                     case.get("props"), case.get("upright_x")]).encode()).hexdigest()[:8]  # the test file itself
+                                     case.get("props"), case.get("upright_x")]
+                                    + [case[k] for k in MEASURE_ARGS if k in case]).encode()).hexdigest()[:8]  # the test file itself
     out = os.path.join(CACHE, code_hash(), f"{case['character']}-{stamp}")
     result = os.path.join(out, "result.json")
     lock = os.path.join(out, ".lock")
@@ -80,7 +86,8 @@ def measured(case):
         try:
             args = {"source": os.path.join(DATA, case["source"]), "out": out, "artist": case.get("artist", False),
                     **({"props": case["props"]} if "props" in case else {}),
-                    **({"upright_x": case["upright_x"]} if "upright_x" in case else {})}
+                    **({"upright_x": case["upright_x"]} if "upright_x" in case else {}),
+                    **{k: case[k] for k in MEASURE_ARGS if k in case}}
             p = subprocess.run([BLENDER, "-b", "--factory-startup", "--disable-autoexec", "--python",
                                 os.path.join(HERE, "measure.py"), "--", json.dumps(args)],
                                capture_output=True, text=True, encoding="utf-8", errors="replace")

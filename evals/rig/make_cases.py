@@ -101,6 +101,33 @@ CHARACTERS = {
     "kenney_female_b": ("artists/kenney_female_b/model.glb", True, "ARTIST", None),
     "kenney_male_e": ("artists/kenney_male_e/model.glb", True, "ARTIST", None),
 }
+# Posed copies of artist-rigged characters (added 2026-11-09, key 18): the held-out set fails mostly
+# on arms hanging or in an A pose, and the visible set was mostly T poses. Each copy is posed with the
+# artist's own rig and weights, upper arms turned to DEGREES below level (from a T pose to 45 and 70;
+# from an A pose to 70 only), and the pose applied, so its rest mesh is the posed mesh; its answer is
+# the posed artist joints. Made by `python tools/dev.py posed` (evals/rig/posed.py) into
+# RIGIFIER_TESTDATA/posed/. name: (the character it is a copy of, degrees below level)
+POSED = {
+    "q_casual_female_arms45": ("q_casual_female", 45),
+    "q_casual_female_arms70": ("q_casual_female", 70),
+    "q_knight_male_arms70": ("q_knight_male", 70),
+    "q_soldier_male_arms45": ("q_soldier_male", 45),
+    "kk_barbarian_arms45": ("kk_barbarian", 45),
+    "kk_mage_arms70": ("kk_mage", 70),
+    "kk_skeleton_warrior_arms70": ("kk_skeleton_warrior", 70),
+    "kk_skeleton_rogue_arms45": ("kk_skeleton_rogue", 45),
+    "kenney_female_a_arms70": ("kenney_female_a", 70),
+    "kenney_male_a_arms45": ("kenney_male_a", 45),
+    "cesium_man_arms70": ("cesium_man", 70),
+    "q_knight_golden_female_arms70": ("q_knight_golden_female", 70),
+    "oga_knight_mid_arms70": ("oga_knight_mid", 70),
+    "oga_bartender_arms70": ("oga_bartender", 70),
+    "q_mech_george_arms70": ("q_mech_george", 70),
+}
+# Their cases: rigs, the two arm poses, interpenetration, weights and joints (another rigger's joints:
+# the ARTIST line). The other poses, controls and export add time and little the originals miss.
+POSED_POSES = ("arms_up", "reach")
+CHARACTERS.update({n: (f"posed/{n}.blend", False, CHARACTERS[b][2], None) for n, (b, _) in POSED.items()})
 # Artist files whose rest pose lies the character down are no longer stood up here: Rig Character
 # stands a lying character up itself (Hong, 2026-11-05), so brain_stem tests that. A case may still
 # name upright_x (degrees about X) for a file that should not test it.
@@ -142,15 +169,18 @@ def crumple_refs(path):
             for c, poses in d["characters"].items()}
 
 
-def rows(name, source, artist, joints, props, crumple=None):
+def rows(name, source, artist, joints, props, crumple=None, posed=False):
+    """A character's cases. posed: a posed copy (POSED), measured in the arm poses only, with no
+    controls or export."""
     base = {"character": name, "source": source, **({"artist": True} if artist else {}),
-            **({"props": props} if props else {}), **({"upright_x": UPRIGHT[name]} if name in UPRIGHT else {})}
+            **({"props": props} if props else {}), **({"upright_x": UPRIGHT[name]} if name in UPRIGHT else {}),
+            **({"poses": list(POSED_POSES), "animator": False, "export": False} if posed else {})}
     out = [{"id": f"{name}/rigs", **base, "check": "rigs"}]
-    out += [{"id": f"{name}/{p}", **base, "check": "pose", "pose": p, **POSE_LINES} for p in POSES]
-    if crumple:  # its own case, so a pose that already fails cannot crumple more unseen
+    out += [{"id": f"{name}/{p}", **base, "check": "pose", "pose": p, **POSE_LINES} for p in base.get("poses", POSES)]
+    if crumple and not posed:  # its own case, so a pose that already fails cannot crumple more unseen
         out.append({"id": f"{name}/crumple", **base, "check": "crumple", "ref": crumple[0], "total": CRUMPLE_TOTAL,
                     "pose_growth": CRUMPLE_POSE, "floor": crumple[1]})
-    out += [{"id": f"{name}/{c}", **base, "check": c} for c in ("weights", "controls", "export")]
+    out += [{"id": f"{name}/{c}", **base, "check": c} for c in (("weights",) if posed else ("weights", "controls", "export"))]
     if joints:
         # The stylized bodies' variants took their answer from an old Rigifier rig that set the hips
         # 4% of height below where the legs join the body (the realistic answers sit at the join,
@@ -168,7 +198,7 @@ def rows(name, source, artist, joints, props, crumple=None):
 
 if __name__ == "__main__":
     crumple = crumple_refs(os.path.join(HERE, "reference.json"))
-    visible = [r for name, spec in CHARACTERS.items() for r in rows(name, *spec, crumple.get(name))]
+    visible = [r for name, spec in CHARACTERS.items() for r in rows(name, *spec, crumple.get(name), posed=name in POSED)]
     with open(os.path.join(HERE, "cases.jsonl"), "w", encoding="utf-8") as f:
         f.write("".join(json.dumps(r) + "\n" for r in visible))
     print(len(visible), "visible cases,", len(CHARACTERS), "characters")

@@ -72,7 +72,7 @@ def setup():
     ps(f"""New-Item -ItemType Directory -Force '{ROOT}\\hill-climb','{DATA}' | Out-Null
 if (-not (Test-Path '{REPO}')) {{ git clone -q https://github.com/hongnhatpham/rigifier.git '{REPO}' }}""")
     scp(SKILL_BENCH, ROOT + r"\hill-climb\bench.py")
-    for d in ("fixtures", "yardstick", "artists"):
+    for d in ("fixtures", "yardstick", "artists", "new", "posed"):
         print("copying", d, flush=True)
         scp(os.path.join(LOCAL_DATA, d), DATA.replace("\\", "/") + "/", recursive=True)
     sync()

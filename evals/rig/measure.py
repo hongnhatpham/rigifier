@@ -768,8 +768,8 @@ class Ideal:
         return np.minimum(out, IDEAL_CAP)
 
 
-def deform(rig, meshes, height):
-    """Per pose: tears along edges, gaps between pieces that touched at rest, small rigid pieces that
+def deform(rig, meshes, height, poses=POSES):
+    """Per pose (`poses`, all of them by default): tears along edges, gaps between pieces that touched at rest, small rigid pieces that
     bend, and surface area that collapses or smears; plus whether the pose was reached."""
     from mathutils.kdtree import KDTree
     ctx = bpy.context
@@ -964,7 +964,7 @@ def deform(rig, meshes, height):
                        "fold_edges": int(edge_out.sum()),  # how many edges the per mille counts are over
                        "pinned": round(float(ideal.pinned.mean()), 3), "ideal_points": len(ideal.X)},
            "timing": clock}
-    for kind in POSES:
+    for kind in poses:
         missing = apply_pose(rig, kind)
         got, short = reached(rig, kind, rest_hips)
         P, _, _, B1, B2, _, _, _ = geometry()
@@ -1328,8 +1328,9 @@ def main():
                     md.use_deform_preserve_volume = False
                 elif md.name not in mods[o.name]:
                     md.show_viewport = False
-        res["stretch"] = deform(rig, meshes, height)
-        res["animator"] = bl.animator_check(rig)
+        res["stretch"] = deform(rig, meshes, height, a.get("poses", POSES))
+        if a.get("animator", True):
+            res["animator"] = bl.animator_check(rig)
         if artist:
             res["artist_weights"] = weight_agreement(rig, meshes, artist)
         blend = os.path.join(out, "rigged.blend")
