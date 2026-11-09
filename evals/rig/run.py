@@ -19,6 +19,10 @@ Checks (millimetre lines scale with the character's height, measured from its me
              surface, on outside surfaces only (not a lining or skin under clothes; measure.py's
              outside), against the accepted version's (reference.json): over all poses at most 25%
              more (or 1 per mille a pose), and no pose over twice its reference plus 1 per mille
+  interpenetration  points of one piece pushed inside another (closed) piece that were not inside it
+             at rest, as per mille of points and the deepest as a share of height (measure.py's
+             Pierce), against the accepted version's (reference.json): as crumple, over all poses
+             at most 25% more and no pose over twice its reference, plus `floor`
   weights    every vertex weighted by the rig's deform bones, at most 4 each, adding up to one
   controls   rest drift, IK/FK snap and space switch jumps under 0.1 mm per metre; an IK hand
              control stays put in Root space and follows in Chest space; the foot rolls on its
@@ -144,24 +148,40 @@ def judge(case, m):
         info = (f"crumpled {s['folds_permille']}, collapsed {s['collapsed_permille']}, smeared {s['smeared_permille']} "
                 f"per mille; worst stretch {s['worst']}x")
         return not bad, "; ".join(bad + where + [info])
-    if check == "crumple":
-        names = ("folds", "collapsed", "creases")
+    if check in ("crumple", "interpenetration"):
+        if check == "crumple":
+            names = ("folds", "collapsed", "creases")
+            floors = [case["floor"]] * 3
+
+            def values(st):
+                return [st["folds_permille"], st["collapsed_permille"], st.get("creases_permille", 0.0)]
+        else:
+            names = ("per mille of points inside another piece", "deepest (share of height)")
+            floors = case["floor"]
+
+            def values(st):
+                return [st["interpenetration"]["permille"], st["interpenetration"]["depth"]]
         now, bad = {}, []
         for pose, ref in case["ref"].items():
             st = m["stretch"].get(pose, {})
             if "error" in st:
                 bad.append(f"{pose}: {st['error']}")
                 continue
-            now[pose] = [st["folds_permille"], st["collapsed_permille"], st.get("creases_permille", 0.0)]
+            now[pose] = values(st)
             for k, (v, r) in enumerate(zip(now[pose], ref)):
-                if v > case["pose_growth"] * r + case["floor"]:
+                if v > case["pose_growth"] * r + floors[k]:
                     bad.append(f"{pose} {names[k]} {v} (reference {r})")
         for k, n in enumerate(names):
             ref = sum(r[k] for p, r in case["ref"].items() if p in now)
             got = sum(v[k] for v in now.values())
-            if got > max(case["total"] * ref, ref + case["floor"] * len(now)):
-                bad.append(f"{n} over all poses {round(got, 2)} (reference {round(ref, 2)})")
-        return not bad, ("crumples more than the accepted version: " + "; ".join(bad)) if bad else "no more crumpling"
+            if got > max(case["total"] * ref, ref + floors[k] * len(now)):
+                bad.append(f"{n} over all poses {round(got, 4)} (reference {round(ref, 4)})")
+        if check == "crumple":
+            return not bad, ("crumples more than the accepted version: " + "; ".join(bad)) if bad else "no more crumpling"
+        worst = max(((p, m["stretch"][p]["interpenetration"]) for p in now), key=lambda kv: kv[1]["depth"], default=None)
+        where = f"; deepest in {worst[0]} at {worst[1]['at']} ({worst[1]['meshes']})" if worst and "at" in worst[1] else ""
+        return not bad, (("passes into itself more than the accepted version: " + "; ".join(bad)) if bad
+                         else "no more interpenetration") + where
     if check == "weights":
         w = m["weights"]
         return w["unweighted"] == 0 and w["max_influences"] <= 4 and w["bad_sum"] == 0, json.dumps(w)

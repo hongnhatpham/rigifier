@@ -463,6 +463,111 @@ def outside(P0, F, lab, height, posed=()):
     return out[group]
 
 
+# Interpenetration: surface of one piece that a pose pushes inside another (a body poking through a
+# sleeve is the sleeve sinking into the arm; a skirt passing into the thighs; a hand into the hip),
+# which skin rules that let go of weights cause and tears never show. Pieces are the welded islands.
+# A point counts in a pose when it lies behind the other piece's nearest face by more than
+# PIERCE_FLOOR of the height and that piece closes round it (fewer than OPEN_RAYS of the 32 rays
+# escape it, as outside() asks), and at rest it was near that piece (within PIERCE_NEAR of the
+# height) but not inside it. So:
+# - only neighbours count, whose motion against each other the weights decide (a sleeve and its
+#   arm, a skirt and the thighs, a cape and the back): parts far apart at rest that a pose drives
+#   together (a chibi's raised arms into its big head, 28% of its points) are the pose's doing;
+# - layered clothes touching at rest, a hand in a pocket, a prop sunk in a hand, a head set into a
+#   collar: points already inside at rest (with a looser ray count) never count;
+# - an open shell (a cape, a skirt, hair cards, a sleeve) closes round nothing: rays escape past its
+#   edges, so a point behind it is not inside it;
+# - pieces under PIERCE_PIECE of the height across (an eye, a button) swallow nothing worth seeing;
+# - what a pose makes inevitable (a cape behind a sitting seat, a hand at a raised thigh) is held to
+#   the accepted version, as crumpling is, not to zero.
+# Skin passing into skin of the same piece (an arm into its own torso) is not measured: a fold
+# closes round a point without anything passing through.
+PIERCE_FLOOR = 0.002
+PIERCE_PIECE = 0.02
+PIERCE_NEAR = 0.02
+
+
+class Pierce:
+    """Per pose: points of one piece inside another that were not at rest."""
+
+    def __init__(self, P0, F, lab, height):
+        self.P0, self.lab, self.H = P0, lab, height
+        self.dirs = sky().tolist()
+        tri_piece = lab[F[:, 0]]
+        self.pieces = {}
+        for k in np.unique(tri_piece):
+            T = F[tri_piece == k]
+            v, t = np.unique(T, return_inverse=True)
+            lo, hi = P0[v].min(0), P0[v].max(0)
+            if len(T) < 4 or np.linalg.norm(hi - lo) < PIERCE_PIECE * height:
+                continue
+            t = t.reshape(-1, 3)
+            # Which way its faces point: a piece with inward faces (a mirrored object) flips the sign.
+            a, b, c = P0[v][t[:, 0]], P0[v][t[:, 1]], P0[v][t[:, 2]]
+            vol = float(np.einsum("ij,ij->i", a, np.cross(b, c)).sum())
+            self.pieces[int(k)] = (v, t.tolist(), -1.0 if vol < 0 else 1.0)
+        self.rest = {}  # (point, piece) -> not to count: far from the piece at rest, or inside it
+        self.rest_bvh = {}
+
+    def _bvh(self, P, k):
+        from mathutils.bvhtree import BVHTree
+        v, t, _ = self.pieces[k]
+        return BVHTree.FromPolygons(P[v].tolist(), t, all_triangles=True)
+
+    def _inside(self, bvh, p, flip, deep):
+        """Depth when p is behind the nearest face by more than `deep` and the piece closes round
+        it; else None."""
+        hit = bvh.find_nearest(p, 0.25 * self.H)
+        if hit[0] is None:
+            return None
+        loc, nrm, _, dist = hit
+        if flip * ((p[0] - loc[0]) * nrm[0] + (p[1] - loc[1]) * nrm[1] + (p[2] - loc[2]) * nrm[2]) >= -deep:
+            return None
+        return dist
+
+    def _closed(self, bvh, p, most):
+        esc = 0
+        for d in self.dirs:
+            if bvh.ray_cast(p, d)[0] is None:
+                esc += 1
+                if esc >= most:
+                    return False
+        return True
+
+    def pose(self, P):
+        """(per mille of points inside another piece, deepest as a share of height, where, which pieces)."""
+        floor = PIERCE_FLOOR * self.H
+        inside = np.zeros(len(P), bool)
+        worst = (0.0, None, None)
+        for k, (v, _, flip) in self.pieces.items():
+            lo, hi = P[v].min(0), P[v].max(0)
+            cand = np.flatnonzero((P >= lo).all(1) & (P <= hi).all(1) & (self.lab != k))
+            if not len(cand):
+                continue
+            bvh = None
+            for i in cand.tolist():
+                if bvh is None:
+                    bvh = self._bvh(P, k)
+                p = P[i].tolist()
+                depth = self._inside(bvh, p, flip, floor)
+                if depth is None or not self._closed(bvh, p, OPEN_RAYS):
+                    continue
+                key = (i, k)
+                if key not in self.rest:  # inside at rest: on the inner side and mostly closed round
+                    if k not in self.rest_bvh:
+                        self.rest_bvh[k] = self._bvh(self.P0, k)
+                    q = self.P0[i].tolist()
+                    self.rest[key] = (self.rest_bvh[k].find_nearest(q, PIERCE_NEAR * self.H)[0] is None
+                                      or (self._inside(self.rest_bvh[k], q, flip, 0.0) is not None
+                                          and self._closed(self.rest_bvh[k], q, 2 * OPEN_RAYS)))
+                if self.rest[key]:
+                    continue
+                inside[i] = True
+                if depth > worst[0]:
+                    worst = (depth, i, k)
+        return inside, worst
+
+
 # The fair tear line (Hong, 2026-11-05: a raised arm on an arms-down model is judged against the
 # stretch an ideal bend of that pose needs). The ideal bend ignores the rig's weights: skin far from
 # any joint turns rigidly with its bone, and the rest settles as rigidly as it can (as-rigid-as-
@@ -959,10 +1064,13 @@ def deform(rig, meshes, height, poses=POSES):
     ideal = Ideal(rig, meshes, height)
     clock["ideal_setup"] = round(time.time() - t0, 1)
     clock["ideal_poses"] = 0.0
+    pierce = Pierce(P0, F, lab, height)
+    clock["interpenetration"] = 0.0
     res = {"outside": {"area": round(float(S0[tri_out].sum() / total), 4),
                        "edges": round(float(edge_out.mean()), 4) if len(edge_out) else 1.0,
                        "fold_edges": int(edge_out.sum()),  # how many edges the per mille counts are over
                        "pinned": round(float(ideal.pinned.mean()), 3), "ideal_points": len(ideal.X)},
+           "points": len(P0),  # how many points the interpenetration per mille counts are over
            "timing": clock}
     for kind in poses:
         missing = apply_pose(rig, kind)
@@ -1035,6 +1143,13 @@ def deform(rig, meshes, height, poses=POSES):
             i = int(np.argmax(D))
             out["widest_gap"] = {"at": [round(c / height, 3) for c in P0[pa[i]]], "width": round(float(D[i] / height), 4),
                                  "meshes": [meshes[owner[pa[i]]].name, meshes[owner[pb_[i]]].name]}
+        t0 = time.time()
+        inside, (depth, i, k) = pierce.pose(P)
+        out["interpenetration"] = {"permille": round(float(inside.mean() * 1000), 2), "depth": round(float(depth / height), 4)}
+        if i is not None:
+            out["interpenetration"].update(at=[round(c / height, 3) for c in P0[i]],
+                                           meshes=[meshes[owner[i]].name, meshes[owner[pierce.pieces[k][0][0]]].name])
+        clock["interpenetration"] = round(clock["interpenetration"] + time.time() - t0, 1)
         res[kind] = out
     apply_pose(rig, "rest")
     for md in hidden:

@@ -162,6 +162,24 @@ POSE_LINES = {
 CRUMPLE_TOTAL, CRUMPLE_POSE, CRUMPLE_FLOOR = 1.25, 2.0, 1.0
 
 
+# Interpenetration against the accepted version (reference.json's "interpenetration"), per character,
+# as crumpling: over the poses measured the share of points inside another piece and the deepest may
+# grow 25%, and no pose may double, plus a floor (1 per mille or two points' worth on a coarse mesh;
+# 0.5% of height deep). Added 2026-11-09 (key 18): no check saw clothing and body pass through each
+# other, so skin rules that let go of weights were graded only on tears.
+PIERCE_TOTAL, PIERCE_POSE, PIERCE_FLOOR, PIERCE_DEPTH_FLOOR = 1.25, 2.0, 1.0, 0.005
+
+
+def pierce_refs(path):
+    """{character: ({pose: [per mille, depth]}, [floor per mille, floor depth])} from a reference.py file."""
+    if not os.path.exists(path):
+        return {}
+    d = json.load(open(path, encoding="utf-8"))
+    n = d.get("points", {})
+    return {c: (poses, [max(PIERCE_FLOOR, round(2000.0 / n[c], 2)) if n.get(c) else PIERCE_FLOOR, PIERCE_DEPTH_FLOOR])
+            for c, poses in d.get("interpenetration", {}).items()}
+
+
 def crumple_refs(path):
     """{character: ({pose: [folds, collapsed, creases]}, floor)} from a reference.py file. The floor
     is CRUMPLE_FLOOR per mille, or two edges' worth on a mesh so coarse that one folded edge is more
@@ -174,7 +192,7 @@ def crumple_refs(path):
             for c, poses in d["characters"].items()}
 
 
-def rows(name, source, artist, joints, props, crumple=None, posed=False):
+def rows(name, source, artist, joints, props, crumple=None, posed=False, pierce=None):
     """A character's cases. posed: a posed copy (POSED), measured in the arm poses only, with no
     controls or export."""
     base = {"character": name, "source": source, **({"artist": True} if artist else {}),
@@ -185,6 +203,9 @@ def rows(name, source, artist, joints, props, crumple=None, posed=False):
     if crumple and not posed:  # its own case, so a pose that already fails cannot crumple more unseen
         out.append({"id": f"{name}/crumple", **base, "check": "crumple", "ref": crumple[0], "total": CRUMPLE_TOTAL,
                     "pose_growth": CRUMPLE_POSE, "floor": crumple[1]})
+    if pierce:
+        out.append({"id": f"{name}/interpenetration", **base, "check": "interpenetration", "ref": pierce[0],
+                    "total": PIERCE_TOTAL, "pose_growth": PIERCE_POSE, "floor": pierce[1]})
     out += [{"id": f"{name}/{c}", **base, "check": c} for c in (("weights",) if posed else ("weights", "controls", "export"))]
     if joints:
         # The stylized bodies' variants took their answer from an old Rigifier rig that set the hips
@@ -203,7 +224,9 @@ def rows(name, source, artist, joints, props, crumple=None, posed=False):
 
 if __name__ == "__main__":
     crumple = crumple_refs(os.path.join(HERE, "reference.json"))
-    visible = [r for name, spec in CHARACTERS.items() for r in rows(name, *spec, crumple.get(name), posed=name in POSED)]
+    pierce = pierce_refs(os.path.join(HERE, "reference.json"))
+    visible = [r for name, spec in CHARACTERS.items()
+               for r in rows(name, *spec, crumple.get(name), posed=name in POSED, pierce=pierce.get(name))]
     with open(os.path.join(HERE, "cases.jsonl"), "w", encoding="utf-8") as f:
         f.write("".join(json.dumps(r) + "\n" for r in visible))
     print(len(visible), "visible cases,", len(CHARACTERS), "characters")
@@ -212,8 +235,10 @@ if __name__ == "__main__":
         import shutil
         held = json.load(open(lead, encoding="utf-8"))
         held_crumple = crumple_refs(os.path.join(LEAD, "reference.json"))  # the held-out lines stay there too
+        held_pierce = pierce_refs(os.path.join(LEAD, "reference.json"))
         hidden = [r for name, (src, artist, joints, props) in held.items()
-                  for r in rows(name, os.path.join(LEAD, "data", src), artist, joints, props, held_crumple.get(name))]
+                  for r in rows(name, os.path.join(LEAD, "data", src), artist, joints, props, held_crumple.get(name),
+                                pierce=held_pierce.get(name))]
         suite = os.path.join(LEAD, "suite")
         os.makedirs(suite, exist_ok=True)
         shutil.copy(os.path.join(HERE, "cases.jsonl"), suite)

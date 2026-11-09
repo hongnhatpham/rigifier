@@ -209,7 +209,7 @@ new = json.loads(json.dumps(new, default=float))  # plain numbers, as result.jso
 name = os.path.basename(src).rsplit("-", 1)[0]
 tally = []
 for c in (json.loads(l) for l in open(os.path.join(repo, "evals", "rig", "cases.jsonl"), encoding="utf-8") if l.strip()):
-    if c["character"] != name or c["check"] not in ("pose", "weights", "crumple"):
+    if c["character"] != name or c["check"] not in ("pose", "weights", "crumple", "interpenetration"):
         continue
     ok, detail = run.judge(c, new)
     was = run.judge(c, old)[0]
@@ -269,7 +269,7 @@ new["animator"] = bl.animator_check(rig)
 os.makedirs(out, exist_ok=True)
 blend = os.path.join(out, "rigged.blend")
 bpy.ops.wm.save_as_mainfile(filepath=blend)
-checks = ("pose", "weights", "crumple", "controls")
+checks = ("pose", "weights", "crumple", "interpenetration", "controls")
 if os.environ.get("RF_EXPORT"):
     bl.do_export({"blend": blend, "out": out, "engines": ["UNITY", "UNREAL", "GODOT"], "keyer": measure.key_poses})
     ex = json.load(open(os.path.join(out, "export.json")))
