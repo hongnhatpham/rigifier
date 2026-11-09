@@ -873,6 +873,73 @@ class Ideal:
         return np.minimum(out, IDEAL_CAP)
 
 
+# Named regions, for continuous per-region numbers the climb can follow (no case judges them): each
+# is the skin weighted mostly to a pair of the rig's own bones that meet at a joint (together at
+# least REGION_SHARE, each at least REGION_EACH), so it is wherever this rig blends that joint.
+# Shoulder skin is split at the shoulder joint into the armpit (the side the arm folds toward:
+# below a level arm, inside a hanging one) and the top; hip skin into the seat (behind) and the
+# groin (in front). Helpers count as the bone they help (the forearm twist as the forearm, the
+# shoulder and hip swings as the upper arm and thigh).
+REGION_SHARE, REGION_EACH = 0.8, 0.1
+REGIONS = {"armpit": ("upperarm", ("clavicle", "spine_03")), "shoulder_top": ("upperarm", ("clavicle", "spine_03")),
+           "elbow": ("upperarm", ("forearm",)), "wrist": ("forearm", ("hand",)), "seat": ("thigh", ("pelvis",)),
+           "groin": ("thigh", ("pelvis",)), "knee": ("thigh", ("shin",))}
+HELPS = {"forearm_twist": "forearm", "upperarm_swing": "upperarm", "thigh_swing": "thigh"}
+
+
+def regions(rig, meshes, P0, F, TF, EF, E):
+    """{region.side: (its points, its edges (both ends in it), its two-face edges (both faces in it))}."""
+    mw = rig.matrix_world
+    role = {}
+    for b in rig.data.bones:
+        if b.use_deform and b.get("rf_role"):
+            base, _, side = b["rf_role"].partition(".")
+            role[b.name] = (HELPS.get(base, base), side)
+    W = {}  # (base role, side) -> weight per point
+    off = 0
+    for m in meshes:
+        n = len(m.data.vertices)
+        gi = {g.index: role[g.name] for g in m.vertex_groups if g.name in role}
+        for v in m.data.vertices:
+            for g in v.groups:
+                key = gi.get(g.group)
+                if key is not None:
+                    W.setdefault(key, np.zeros(len(P0)))[off + v.index] += g.weight
+        off += n
+    tot = sum(W.values()) if W else np.zeros(len(P0))
+    W = {k: np.divide(w, tot, out=np.zeros_like(w), where=tot > 0) for k, w in W.items()}
+    zero = np.zeros(len(P0))
+    out = {}
+    for s in "LR":
+        arm = rig.data.bones.get(f"upperarm.{s}")
+        thigh = rig.data.bones.get(f"thigh.{s}")
+        if arm is None or thigh is None:
+            continue
+        S, T = np.array(mw @ arm.head_local), np.array(mw @ arm.tail_local)
+        d = (T - S) / max(np.linalg.norm(T - S), 1e-12)
+        up = np.array((0, 0, 1.0)) - d[2] * d  # toward the top of the shoulder, square to the arm
+        up /= max(np.linalg.norm(up), 1e-12)
+        hip_y = (mw @ thigh.head_local).y
+        for name, (a, bs) in REGIONS.items():
+            wa = W.get((a, s), zero)
+            wb = sum((W.get((b, s), zero) + W.get((b, ""), zero) for b in bs), zero)
+            inside = (wa + wb >= REGION_SHARE) & (np.minimum(wa, wb) >= REGION_EACH)
+            if name == "armpit":
+                inside &= (P0 - S) @ up < 0
+            elif name == "shoulder_top":
+                inside &= (P0 - S) @ up >= 0
+            elif name == "seat":
+                inside &= P0[:, 1] > hip_y
+            elif name == "groin":
+                inside &= P0[:, 1] <= hip_y
+            tri_in = inside[F].all(1)
+            face_in = np.ones(int(TF.max()) + 1 if len(TF) else 0, bool)
+            np.logical_and.at(face_in, TF, tri_in)
+            out[f"{name}.{s}"] = (inside, inside[E[:, 0]] & inside[E[:, 1]] if len(E) else np.zeros(0, bool),
+                                  face_in[EF[:, 0]] & face_in[EF[:, 1]] if len(EF) else np.zeros(0, bool))
+    return out
+
+
 def deform(rig, meshes, height, poses=POSES):
     """Per pose (`poses`, all of them by default): tears along edges, gaps between pieces that touched at rest, small rigid pieces that
     bend, and surface area that collapses or smears; plus whether the pose was reached."""
@@ -1066,6 +1133,7 @@ def deform(rig, meshes, height, poses=POSES):
     clock["ideal_poses"] = 0.0
     pierce = Pierce(P0, F, lab, height)
     clock["interpenetration"] = 0.0
+    named = regions(rig, meshes, P0, F, TF, EF, E)
     res = {"outside": {"area": round(float(S0[tri_out].sum() / total), 4),
                        "edges": round(float(edge_out.mean()), 4) if len(edge_out) else 1.0,
                        "fold_edges": int(edge_out.sum()),  # how many edges the per mille counts are over
@@ -1134,6 +1202,13 @@ def deform(rig, meshes, height, poses=POSES):
         # Gentler bends too: a belly rippling under the hands bends its edges 15 to 40 degrees and
         # passed every other check.
         out["creases_permille"] = round(float((grow[seen] > 15).mean() * 1000), 2) if seen.any() else 0.0
+        # Per region: the worst stretch of its edges, and the per mille of its outside edges folded
+        # past 40 degrees (null where it has none).
+        out["regions"] = {}
+        for name, (_, em, fm) in named.items():
+            fm = fm & seen if len(grow) else np.zeros(0, bool)
+            out["regions"][name] = [round(float(ratio[em].max()), 2) if em.any() else None,
+                                    round(float((grow[fm] > 40).mean() * 1000), 1) if fm.any() else None]
         if out["tears"]:
             i = int(np.argmax(np.where(torn, L, 0)))
             out["longest_tear"] = {"at": [round(c / height, 3) for c in P0[E[i, 0]]],
@@ -1155,6 +1230,7 @@ def deform(rig, meshes, height, poses=POSES):
     for md in hidden:
         md.show_viewport = True
     res["riders"] = {n: len(idx) for n, idx in riders.items()}  # points each limb bone's skin check watches
+    res["regions"] = {n: int(pts.sum()) for n, (pts, _, _) in named.items()}  # points in each named region
     return res
 
 

@@ -3,8 +3,11 @@
     python tools/hp.py setup              clone the checkout there, copy the test data and the scorer
     python tools/hp.py sync               check out this branch there, plus uncommitted changes
     python tools/hp.py bench [ARGS...]    measure four characters at a time, then bench.py on evals/rig
-                                          there (ARGS pass through) and the headline; --chars A,B
-                                          scores every case of those characters
+                                          there (ARGS pass through), the headline and the region
+                                          summary; --chars A,B scores every case of those characters
+    python tools/hp.py regions NAME...|--summary
+                                          per-region stretch and folds of measured characters there
+                                          (evals/rig/regions.py), this code version
     python tools/hp.py measure [NAME...]  measure characters ahead (every case's character by default)
     python tools/hp.py sheets NAME... [--base HASH]
                                           render contact sheets there and copy them to out/hp/
@@ -134,6 +137,17 @@ python '{BENCH}' evals/rig {quoted}""", capture=True)
         print(p.stdout.strip())
     except IndexError:
         pass
+    regions(names.split() + ["--summary"])
+
+
+def regions(args):
+    """evals/rig/regions.py on this code version's measured characters there."""
+    names = [a for a in args if not a.startswith("--")]
+    visible = {json.loads(line)["character"] for line in open(os.path.join(LOCAL, "evals", "rig", "cases.jsonl"))}
+    if set(names) - visible:
+        sys.exit(f"Not in the visible suite: {sorted(set(names) - visible)}")
+    print(ps(f"""Set-Location '{REPO}'
+python evals/rig/regions.py 'evals/rig/.cache/{_cache()}' {' '.join(args)}""", capture=True).strip())
 
 
 KEEP = 4  # code versions whose rigged characters stay whole (for exp, blend and sheets)
@@ -416,6 +430,8 @@ if __name__ == "__main__":
         exp(rest, RERIG)
     elif cmd == "blend":
         blend(rest)
+    elif cmd == "regions":
+        regions(rest)
     elif cmd == "prune":
         prune()
     elif cmd == "ps":
