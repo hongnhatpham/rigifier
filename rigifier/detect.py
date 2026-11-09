@@ -1266,6 +1266,24 @@ def _leg_piece_top(b, sign, cx, hip_x, crotch_z):
     return min(float(lo[mid, 2].max()), float(hi[k, 2]))
 
 
+def _own_legs(b, cx):
+    """{side: piece} when both legs' curves, followed up to the crotch, end on pieces of their own,
+    each wholly on its side of the middle (not the body, nor one leg on a garment and the other on
+    the skin under it); else None."""
+    out = {}
+    pp = b.point_pieces()
+    for side, sign in (("L", 1), ("R", -1)):
+        track = b.leg_track.get(side)
+        if not track:
+            return None
+        pc = b.piece(track[-1][1][2][0])
+        x = b.P[pp == pc, 0]
+        if not len(x) or (sign * (x - cx)).min() < -0.25 * b.vs:
+            return None
+        out[side] = pc
+    return out
+
+
 def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
     H, vs = b.H, b.vs
     crotch_z = b.z(crotch_k)
@@ -1323,14 +1341,25 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
         pp = b.point_pieces()[m]
         q = P[m]
         depth = {p: np.ptp(q[pp == p, 1]) for p in np.unique(pp)}
-        # A leg that is its own piece and reaches up to the hip (a skeleton's leg bone, a mini's
-        # block leg pushed into its trunk) keeps the hip on its own line: the trunk around it is
-        # deeper but not the leg (a skeleton's hip went 2% of its height forward onto its pelvis,
-        # its thigh bone left its leg piece, and the whole leg rode the shin).
+        # A leg that is its own piece and reaches up to the hip (a mini's block leg pushed into its
+        # trunk) keeps the hip on its own line: the trunk around it is deeper but not the leg.
         track = b.leg_track.get(side)
         leg = b.piece(track[-1][1][2][0]) if track else None
         q = q[pp == (leg if leg in depth and (pp == leg).sum() >= 3 else max(depth, key=depth.get))]
         hip_y = 0.5 * float(q[:, 1].min() + q[:, 1].max())
+        legs = _own_legs(b, cx)
+        if legs and not (pp == legs[side]).any():
+            # Both legs are pieces of their own that stop just under the hip, inside a shell of
+            # the trunk wrapped round their tops (a skeleton mini's leg piece of foot, shin and
+            # lower thigh): the hip is on the leg's line, its top's middle. The deeper trunk there
+            # put a held-out skeleton's hip 2% of its height forward of its legs, and their skin
+            # above the knee rode the shin, lagging the thigh 0.098 of its height sitting.
+            lp = P[b.point_pieces() == legs[side]]
+            top = float(lp[:, 2].max())
+            if hip_z - 0.05 * H <= top:
+                band = lp[(lp[:, 2] > top - 0.02 * H) & (np.abs(lp[:, 0] - hip_x) <= 0.6 * thigh_w)]
+                if len(band) >= 3:
+                    hip_y = 0.5 * float(band[:, 1].min() + band[:, 1].max())
     if b.thighs and b.legs_join and (b.hanging or abs(b.thighs["L"][0][1] - b.thighs["R"][0][1]) <= 0.005 * H):
         # The thigh's own slice: hands resting on the thighs would pull the box centre forward. Not
         # when the two thighs' slices disagree front to back: the legs were followed up on
