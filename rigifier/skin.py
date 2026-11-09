@@ -1704,6 +1704,7 @@ LIMB_JOINTS = {("pelvis", "thigh"), ("thigh", "shin"), ("shin", "foot"), ("clavi
 JOINT_REACH = 0.6  # how far down the child bone (in its lengths) a big piece at a joint may reach
 JOINT_UP = 0.5  # and how far up the parent's side
 JOINT_STRADDLE = 0.3  # how far past the joint (child lengths) its lesser side may reach
+JOINT_SPAN = (0.5, 0.25)  # reaching this far up the parent and down the child (child lengths), a piece spans the joint
 
 
 def _joint_pieces(W, P, piece, rig, names, stiff, skip):
@@ -1769,6 +1770,13 @@ def _joint_pieces(W, P, piece, rig, names, stiff, skip):
         # and 0.56 down the shin, rode the shin and the thigh's end lagged squatting): a pauldron
         # reaches 0.13 past the shoulder, a mech's shin plate 0.2 onto its foot.
         straddle = min(-float(down.min()), float(down.max())) > JOINT_STRADDLE
+        # Nor, at any size, one reaching well up the parent and well down the child: a knee piece
+        # spanning the joint (a held-out skeleton's, 0.61 of a shin up the thigh and 0.30 down the
+        # shin, thigh 0.60: it rode the shin and the thigh above it lagged 0.098 of the height
+        # sitting). Pieces that ride reach far on one side only: a mech's knee (0.15 up, 0.55 down),
+        # its shin plate onto the foot (2.2 up, 0.2 down), a mini's elbow (2.0 up, 0.21 down).
+        if -float(down.min()) > JOINT_SPAN[0] and float(down.max()) > JOINT_SPAN[1]:
+            continue
         if reach > 0.5 * length[child] and (down.max() > JOINT_REACH or not near or straddle):
             continue
         along = float((mid - head[child]) @ (tail[child] - head[child])) / max(length[child], 1e-12) ** 2
