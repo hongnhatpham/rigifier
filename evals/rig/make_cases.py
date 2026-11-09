@@ -79,6 +79,10 @@ CHARACTERS = {
     # separate pieces under a big skull. Added 2026-11-09 from the held-out set, whose skeletons
     # lost poses when the minis' joint rules landed and no visible body showed why.
     "kk_skeleton_warrior": ("new/kk_skeleton_warrior.glb", True, "ARTIST", None),
+    # Same pack: the rogue, whose knee pieces (thigh-bone end and knee ball, apart from the shin) climb
+    # 15 was shown to fix a lag; moved from the held-out set 2026-11-09. Its shoulders sit 10% of
+    # height off, a class no other visible character shows.
+    "kk_skeleton_rogue": ("new/kk_skeleton_rogue.glb", True, "ARTIST", None),
     # OpenGameArt, CC0: Bartender (CDmir and TinyWorlds), a low-poly villager woman in a floor-length
     # gown, arms angled down, forearms and hands as their own pieces. Added 2026-11-09 from the
     # held-out set, after climb 13 was shown its build.
