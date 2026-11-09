@@ -144,6 +144,7 @@ class Body:
         self.legs_join = False  # the legs' surfaces really meet where the slices found the crotch
         self.leg_seeds = {"L": [], "R": []}  # surface points of each leg's own curve, up the legs
         self.thighs = None  # each thigh's slice just under the crotch, when found by slicing
+        self.leg_track = {}  # side -> [(height, slice curve)] of each leg's curve, followed up from the shins
         self.regions = {}  # surface points known to be an arm or the body (arms hanging close)
         self.arm_levels = {}  # side -> {slice height: index of that arm's curve}
         self.arm_tracks = {}  # side -> (centres, radii) down the arm
@@ -1162,6 +1163,8 @@ def _crotch_from_slices(b, cx):
     if skirt:
         b.skirt = np.isin(b.point_pieces(), list(skirt))
     step = 0.5 * b.vs
+    track = ([(z, legs[0])], [(z, legs[1])])
+    b.leg_track = {"L": track[0], "R": track[1]}
     while z < b.zmin + 0.7 * H:
         z += step
         loops = b.loops_at(z, points="id")
@@ -1185,9 +1188,22 @@ def _crotch_from_slices(b, cx):
             # On a body of separate parts the legs only run into a hip piece. (A tight layer over
             # the legs is a piece of its own, and the trace may hop between it and the skin.)
             b.thighs = {"L": legs[0][:2], "R": legs[1][:2]}
+            for i, s in enumerate(("L", "R")):
+                # A thigh widens up to the crotch. A leg whose curve has shrunk to under half its
+                # widest just under there is skin ending inside a garment, its last sliver off to
+                # one side (Phil's legs inside his shorts: taken as the thigh, his hips went out to
+                # the hem, 0.14 of his height from the middle against 0.074). Its middle is the
+                # widest curve's; its size stays the last curve's.
+                def width(lp):
+                    return float(np.ptp(lp[2][1][:, 0]))
+                widest = max((lp for zz, lp in track[i] if zz > z - 0.06 * H), key=width)
+                if width(legs[i]) < 0.5 * width(widest):
+                    b.thighs[s] = (widest[0], legs[i][1])
             b.legs_join = b.piece(loops[near[0]][2][0]) in {b.piece(legs[0][2][0]), b.piece(legs[1][2][0])}
             return z
         legs = [loops[near[0]], loops[near[1]]]
+        track[0].append((z, legs[0]))
+        track[1].append((z, legs[1]))
         # The slice tells skin apart where it touches: these curves are each leg's own.
         b.leg_seeds["L"].append(legs[0][2][1])
         b.leg_seeds["R"].append(legs[1][2][1])
