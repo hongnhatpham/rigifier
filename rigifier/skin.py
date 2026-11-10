@@ -1053,6 +1053,9 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     _trace("trim, plates, binding, twins", W)
 
     # 5. Clean, and give any vertex left without weights its nearest bone.
+    parted = _hands_off_legs(W, names)
+    if parted:
+        rep.add(f"{parted} points let go of a hand or a leg they lay against")
     W = clean(W, max_influences)
     empty = W.sum(1) == 0
     if empty.any():
@@ -1067,7 +1070,9 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         if len(ob.data.vertices) == count:
             Wo = W[inv[off:off + count]]
         else:
-            Wo = clean(transfer(Vw, Tw[tri_obj == i], W, _original_verts(ob)), max_influences)
+            Wo = transfer(Vw, Tw[tri_obj == i], W, _original_verts(ob))
+            _hands_off_legs(Wo, names)
+            Wo = clean(Wo, max_influences)
         keep = None
         if only_near:
             cols = [j for j, nm in enumerate(names) if nm in only_near]
@@ -1404,6 +1409,41 @@ def _keep_apart(W, P, T, rig, names, height, rep, systems):
         W[:] = fade * W + (1.0 - fade) * original
     if fixed and rep is not None:
         rep.add(f"kept touching limbs' skin apart on {fixed} points")
+
+
+HAND_BONES = ARM_BONES[4:]  # the hand and its fingers
+FOREARM_DOWN = ("forearm", "forearm_twist") + HAND_BONES
+
+
+def _hands_off_legs(W, names):
+    """No point is skinned to a hand and a leg at once, whatever the steps before left: a hand
+    resting on a thigh or in front of the groin shares no joint with it, and the least leg weight
+    on a fingertip holds it back when the arm lifts (a tear from the finger to the hip). The side
+    with less weight lets go: forearm and hand against the leg bones, then hand and fingers against
+    the pelvis and spine too. Keeping touching limbs apart (_keep_apart) does this where detection
+    sliced them; this holds without its marks, and after the steps that share weights between
+    points. Returns the number of points changed."""
+    base = [n.partition(".")[0].split("_0")[0] for n in names]
+
+    def cols(group):
+        return np.array([b in group for b in base])
+
+    changed = np.zeros(len(W), bool)
+    for near, far in ((cols(FOREARM_DOWN), cols(LEG_BONES)),
+                      (cols(HAND_BONES), cols(LEG_BONES + ("pelvis", "spine")))):
+        if not near.any() or not far.any():
+            continue
+        a, b = W[:, near].sum(1), W[:, far].sum(1)
+        both = (a > 0) & (b > 0)
+        if not both.any():
+            continue
+        total = W[both].sum(1)
+        rows = W[both]
+        rows[np.ix_(a[both] >= b[both], far)] = 0.0
+        rows[np.ix_(a[both] < b[both], near)] = 0.0
+        W[both] = rows * (total / np.maximum(rows.sum(1), 1e-12))[:, None]
+        changed |= both
+    return int(changed.sum())
 
 
 def _fill(W, T, holes, passes=4):
