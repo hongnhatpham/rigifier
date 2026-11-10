@@ -1034,7 +1034,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         # the armpit it lies nearer the upper arm, and taken for arm skin its edge followed the arm.
         armless = [pc for pc in layers if not any(names[j].partition(".")[0].split("_0")[0] in ARM_BONES for j in held[pc])]
         _limb_roots(W, Vw, rig, names, np.isin(piece, armless))
-        _hip_tops(W, Vw, rig, names)
+        _hip_tops(W, Vw, rig, names, piece)
     _crotch(W, Vw, Tw, names, height, piece)
     _trace("roots and crotch", W)
     # Arms' middles may follow them on coarse meshes, on the arm's own skin only: pieces holding
@@ -2105,18 +2105,28 @@ def _groups(n, E):
             parent = jumped
 
 
-HIP_FADE = 0.3  # share of a thigh's length above the hip joint by which the torso's skin lets go of it
+HIP_FADE = 0.3  # share of a thigh's length above where the leg leaves the trunk by which the torso's skin lets go of it
 
 
-def _hip_tops(W, P, rig, names):
-    """Torso skin above a hip joint (the buttock, the belly's sides) lets go of the thigh by
-    HIP_FADE of the thigh's length above the joint, so the blend sits near the pivot: on a coarse
-    mesh bone heat left the buttock following the thigh, and a sat-down thigh swung it forward."""
+def _hip_tops(W, P, rig, names, piece):
+    """Torso skin above where a leg leaves the trunk (the buttock, the belly's sides) lets go of the
+    thigh by HIP_FADE of the thigh's length above it, so the blend sits at the leg's root: on a
+    coarse mesh bone heat left the buttock following the thigh, and a sat-down thigh swung it
+    forward. The leg leaves the trunk at the hip joint or, when the joint lies higher inside the
+    trunk, at the height of the pelvis bone's base (as _legs_from_trunk has it for dense meshes):
+    measured from a joint found 5% of the height up, the thighs held 0.8 of the seat and belly
+    between the two, and a low-poly woman's sit collapsed that skin. Only on a piece (label per
+    point in `piece`) that runs on up the trunk: a leg piece pushed up into a trunk piece turns
+    about the joint whole, and faded from lower down its top tore (a game mini, 40 tears over
+    the leg poses)."""
     col = {n: j for j, n in enumerate(names)}
     mw = rig.matrix_world
     torso = np.array([n.partition(".")[0].split("_0")[0] not in LEG_BONES + ARM_BONES for n in names])
     if not torso.any():
         return
+    base = (mw @ rig.data.bones["pelvis"].head_local)[2] if "pelvis" in rig.data.bones else None
+    top = np.full(int(piece.max()) + 1, -np.inf)
+    np.maximum.at(top, piece, P[:, 2])
     for s in ("L", "R"):
         j = col.get(f"thigh.{s}")
         if j is None:
@@ -2125,6 +2135,8 @@ def _hip_tops(W, P, rig, names):
         h, t = np.array(mw @ b.head_local), np.array(mw @ b.tail_local)
         d = t - h
         u = ((P - h) @ d) / max(d @ d, 1e-12)
+        if base is not None and h[2] - base > 0 and h[2] > t[2]:
+            u -= min((h[2] - base) / (h[2] - t[2]), 0.5) * (top[piece] > h[2] + HIP_FADE * (h[2] - t[2]))
         m = (u < 0) & (W[:, j] > 0) & (W[:, torso].sum(1) > 0)
         if not m.any():
             continue
