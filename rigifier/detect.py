@@ -1378,6 +1378,17 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
     runs = [r for r in _runs(b.F[:, k_t]) if (r[0] > c if sign > 0 else r[1] < c)]
     if runs and legs_apart:
         s, e = min(runs, key=lambda r: abs(0.5 * (r[0] + r[1]) - c))
+        # An arm posed down onto the hip (a block-armed mini's) runs into the thigh's silhouette
+        # just under the crotch: lower down, where the two part, the thigh's run is its own, and
+        # its outer edge steps in by over half its width.
+        for k in range(k_t - 1, max(k_t - int(0.1 * H / vs), 0), -1):
+            lower = [r for r in _runs(b.F[:, k]) if (r[0] > c if sign > 0 else r[1] < c)]
+            if not lower:
+                break
+            s2, e2 = min(lower, key=lambda r: abs(0.5 * (r[0] + r[1]) - c))
+            if ((e - e2) if sign > 0 else (s2 - s)) > 0.5 * (e2 - s2 + 1):
+                s, e = s2, e2
+                break
         thigh_w = (e - s + 1) * vs
         hip_x = b.x(0.5 * (s + e))
         hip_z = crotch_z + 0.45 * thigh_w
@@ -1498,8 +1509,24 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
     ball = heel + 0.72 * (toe - heel)
     ball[2] = b.zmin + 0.3 * (ankle_z - b.zmin)
 
-    # Knee halfway down the leg, at the leg's own centre there.
-    knee_z = ankle_z + 0.5 * (hip_z - ankle_z)
+    # Knee where the leg narrows above the calf; a leg that shows none (a block or an armoured
+    # leg, a leg of pieces) has it halfway down. Halfway alone followed a hip raised above pressed
+    # thighs and put the bend into the calf.
+    knee_z = _knee_from_shape(leg_points, hip, ankle, H, DEBUG if "knee" in DEBUG else None)
+    if knee_z is not None:
+        # A leg of parts (a blockout's thigh and shin pieces meeting at a knee ball, an armoured
+        # leg) narrows at the parts' seam: its knee stays halfway, as its parts' skin expects
+        # (moved onto a blockout's knee ball, its thighs' tops crumpled raised to the side).
+        P, pp = b.P, b.point_pieces()
+        xm = 0.5 * (hip[0] + ankle[0])
+        m = (np.abs(P[:, 2] - knee_z) < 0.01 * H) & (np.abs(P[:, 0] - xm) < 0.08 * H) & (sign * (P[:, 0] - cx) > 0)
+        for pc in np.unique(pp[m]):
+            z = P[pp == pc, 2]
+            if min(abs(z.min() - knee_z), abs(z.max() - knee_z)) < 0.04 * H:
+                knee_z = None
+                break
+    if knee_z is None:
+        knee_z = ankle_z + 0.5 * (hip_z - ankle_z)
     xm = 0.5 * (hip[0] + ankle[0])
     knee = centre(knee_z, xm, 0.6 * thigh_w)
     if knee is None:
@@ -1509,6 +1536,81 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
     shin_y = float(np.median(mids)) if mids else float(ankle[1])
     return {"hip": hip, "knee": knee, "ankle": ankle, "ball": ball, "toe": toe, "heel": heel, "_shin_y": shin_y,
             "_foot_long": bool(h[1] - t[1] > 0.8 * shin_d), "_trunk_z": trunk_z}
+
+
+def _gap_run(v, at, gap):
+    """Mask of the values in v that form one run with no gap over `gap`, the run nearest `at`."""
+    o = np.sort(v)
+    cuts = np.flatnonzero(np.diff(o) > gap)
+    lo = np.concatenate([[o[0]], o[cuts + 1]])
+    hi = np.concatenate([o[cuts], [o[-1]]])
+    i = int(np.argmin(np.maximum(lo - at, 0) + np.maximum(at - hi, 0)))
+    return (v >= lo[i]) & (v <= hi[i])
+
+
+KNEE_DIP = 0.93  # how much narrower than the calf's widest a leg must get to show its knee
+
+
+def _knee_from_shape(leg_points, hip, ankle, H, dbg=None):
+    """Knee height where the leg bends, from its own shape, or None: the narrowest the leg gets
+    above the calf's widest, below the thigh (or a garment's hem: a sudden widening ends the
+    search). None when the leg shows no calf narrowing into a knee (a straight block leg)."""
+    L = hip[2] - ankle[2]
+    step = 0.005 * H
+    zs = np.arange(ankle[2] + 0.25 * L, ankle[2] + 0.75 * L, step)
+    g = []
+    for z in zs:
+        t = (z - ankle[2]) / L
+        xm = ankle[0] + t * (hip[0] - ankle[0])
+        q = leg_points(z - step, z + step, xm, 0.08 * H)
+        if len(q) < 6:
+            g.append(np.nan)
+            continue
+        q = q[_gap_run(q[:, 0], xm, 0.01 * H)]
+        q = q[_gap_run(q[:, 1], float(np.median(q[:, 1])), 0.01 * H)]
+        g.append(float(np.ptp(q[:, 0])) if len(q) >= 6 else np.nan)
+    g = np.array(g)
+    if dbg is not None:
+        dbg.setdefault("knee", []).append(((zs - ankle[2]) / L, g))
+    if np.isnan(g).mean() > 0.2:
+        return None
+    g = np.where(np.isnan(g), np.nanmedian(g), g)
+    g = _smooth(g, 3)
+    t = (zs - ankle[2]) / L
+    # The calf bulges out of the shin in the leg's lower half; a knee guard's or a boot top's
+    # bulge higher up, or a block leg as wide at the shin, is no calf.
+    lower = t <= 0.5
+    i_calf = int(np.argmax(np.where(lower, g, -np.inf)))
+    if g[i_calf] < 1.1 * g[0]:
+        return None
+    end = len(g)
+    for i in range(i_calf + 1, len(g)):
+        if g[i] > 1.3 * g[i - 1]:  # a hem: the knee is under it
+            end = i
+            break
+    if end - i_calf < 2:
+        return None
+    i_k = i_calf + int(np.argmin(g[i_calf:end]))
+    if g[i_k] > KNEE_DIP * g[i_calf] or t[i_k] < 0.4:
+        return None
+    # A leg of pieces (a rod shin into a knee ball, a gap between parts) jumps in girth below the
+    # knee: the narrowest there is a gap, not where the leg bends.
+    r = g[1:i_k + 1] / np.maximum(g[:i_k], 1e-12)
+    if (r > 1.3).any() or (r < 1 / 1.3).any():
+        return None
+    # The thigh widens again above it (or a hem covers it).
+    up = g[i_k:min(end, i_k + int(0.15 * L / step)) + 1]
+    if end == len(g) and up.max() < (2 - KNEE_DIP) * g[i_k]:
+        return None
+    # The middle of the narrow band, not its narrowest slice: a realistic leg is narrowest in
+    # front just under the kneecap, with the joint above it.
+    narrow = g <= g[i_k] + 0.25 * (g[i_calf] - g[i_k])
+    lo = hi = i_k
+    while lo - 1 > i_calf and narrow[lo - 1]:
+        lo -= 1
+    while hi + 1 < end and narrow[hi + 1]:
+        hi += 1
+    return float(0.5 * (zs[lo] + zs[hi]))
 
 
 # How far up from the armpit to the shoulder's top a hanging arm's shoulder sits: 0.45 put every
