@@ -17,6 +17,11 @@ import numpy as np
 
 FINGERS = ("thumb", "index", "middle", "ring", "pinky")
 JOIN_DROP = 0.04  # how far (share of height) the hip may sit under where the legs' surfaces join
+THIGH_GAP = 0.04  # widest gap (share of height) between thighs that still count as touching
+# How far above the legs' join the hip sits, in widths of the thigh's own curve just under it. The
+# middle of where three artists put it (their hips sit 1.6% of the height above to 1.0% below it);
+# 0.4, nearer the bone's real head, sat above all three.
+HIP_RISE = 0.2
 DEBUG: dict = {}  # tools/ fill this to inspect the hand pictures
 
 
@@ -826,7 +831,7 @@ def detect(V, T, fingers=True):
         J[k + ".R"] = J[k + ".L"] * np.array([-1.0, 1.0, 1.0])
 
     # Spine, from the hips to the base of the neck.
-    hip_z = 0.5 * (J["hip.L"][2] + J["hip.R"][2])
+    hip_z = float(np.mean([side_joints[s].get("_trunk_z", J["hip." + s][2]) for s in ("L", "R")]))
     spine = {"hips": 0.0, "spine1": 0.22, "spine2": 0.45, "spine3": 0.7, "neck": 1.0}
     lean = math.tan(math.radians(25))
     for name, f in spine.items():
@@ -1207,8 +1212,15 @@ def _crotch_from_slices(b, cx):
             loops = [lp for lp in loops if b.piece(lp[2][0]) not in skirt]
         if not loops:
             return None
-        near = [min(range(len(loops)), key=lambda i: np.linalg.norm(loops[i][0][[0, 1]] - lp[0][[0, 1]]))
-                for lp in legs]
+        # Each leg's curve here is the nearest one, among those around its middle if any are: where
+        # the legs join, a hand hanging by the thigh lay nearer than the pelvis's curve, the trace
+        # went up the arm and the join was never found.
+        def nearest(lp):
+            c = lp[0][[0, 1]]
+            box = [i for i, o in enumerate(loops)
+                   if (o[2][1][:, :2].min(0) < c).all() and (o[2][1][:, :2].max(0) > c).all()]
+            return min(box or range(len(loops)), key=lambda i: np.linalg.norm(loops[i][0][[0, 1]] - c))
+        near = [nearest(lp) for lp in legs]
         # A leg modelled as its own piece (a skeleton's thigh bone) ends inside a pelvis piece: its
         # piece has no curve left at this height, and its curve hops into one that spans the middle
         # and holds the leg's whole curve. It has joined the body there; following the other leg on
@@ -1218,7 +1230,13 @@ def _crotch_from_slices(b, cx):
         hop = any(b.piece(lp[2][0]) not in here and abs(loops[k][0][0] - cx) < loops[k][1]
                   and np.linalg.norm(loops[k][0][[0, 1]] - lp[0][[0, 1]]) + lp[1] < loops[k][1]
                   for k, lp in zip(near, legs))
-        if near[0] == near[1] or hop:
+        # One leg's nearest curve reaching past the other leg's middle is the pelvis's too: the legs
+        # were followed up on different layers (Rain's left on her skin, her right on her trousers),
+        # each already the whole pelvis, and the join was found 0.02 of her height late.
+        xs = [loops[k][2][1][:, 0] for k in near]
+        wrap = (xs[0].min() < legs[1][0][0] and xs[1].max() > legs[0][0][0]
+                and abs(legs[0][2][1][:, 0].min() - legs[1][2][1][:, 0].max()) < THIGH_GAP * H)
+        if near[0] == near[1] or hop or wrap:
             # Both legs' nearest curve is the same one: they have joined. Keep where each thigh was.
             # On a body of separate parts the legs only run into a hip piece. (A tight layer over
             # the legs is a piece of its own, and the trace may hop between it and the skin.)
@@ -1237,7 +1255,8 @@ def _crotch_from_slices(b, cx):
                 widest = max((lp for zz, lp in track[i] if zz > z - 0.06 * H), key=width)
                 if width(legs[i]) < 0.5 * width(widest):
                     b.thighs[s] = (widest[0], legs[i][1], widest[1])
-            b.legs_join = b.piece(loops[near[0]][2][0]) in {b.piece(legs[0][2][0]), b.piece(legs[1][2][0])}
+            b.legs_join = bool({b.piece(loops[k][2][0]) for k in near}
+                               & {b.piece(legs[0][2][0]), b.piece(legs[1][2][0])})
             return z
         legs = [loops[near[0]], loops[near[1]]]
         track[0].append((z, legs[0]))
@@ -1320,6 +1339,37 @@ def _own_legs(b, cx):
     return out
 
 
+def _hip_above_join(b, side, crotch_z, join_z):
+    """Hip height from where the legs' surfaces join, for thighs that touch below the crotch, or
+    None. Inner thighs touching (or overlapping in the front view) close the silhouette's centre
+    well under the real crotch, and a hip measured up from there sits mid-thigh. Where the two
+    legs' own curves lie side by side all the way from the silhouette's closing up to their join,
+    the hip is HIP_RISE of the thigh's own width above the join. Something else filling the gap between legs still apart (a
+    mech's pelvis block, a cloth between the legs) is not thighs touching."""
+    H = b.H
+    tl, tr = b.leg_track.get("L"), b.leg_track.get("R")
+    if not tl or not tr or len(tl) != len(tr) or not b.legs_join:  # a body of separate parts has no crotch
+        return None
+    if join_z - crotch_z < 0.02 * H:  # the silhouette shows the crotch
+        return None
+    gaps = [float(l[2][1][:, 0].min() - r[2][1][:, 0].max())
+            for (z, l), (_, r) in zip(tl, tr) if crotch_z <= z <= join_z]
+    if not gaps or max(gaps) > THIGH_GAP * H:
+        return None
+    # A flap hanging between the legs' middles (an apron over trousers) closes the silhouette
+    # too: the crotch is hidden, not shut by thighs, and the hip stays where it was.
+    for (z, l), (_, r) in zip(tl, tr):
+        if crotch_z <= z <= join_z - 0.01 * H:
+            lo, hi = sorted((float(r[0][0]), float(l[0][0])))
+            pad = 0.25 * (hi - lo)
+            if any(lo + pad < lp[0][0] < hi - pad and lp[1] > 0.02 * H for lp in b.loops_at(z)):
+                return None
+    track = b.leg_track[side]
+    z_t = join_z - 0.03 * H
+    lp = min(track, key=lambda e: abs(e[0] - z_t))[1]
+    return join_z + HIP_RISE * float(np.ptp(lp[2][1][:, 0]))
+
+
 def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
     H, vs = b.H, b.vs
     crotch_z = b.z(crotch_k)
@@ -1349,10 +1399,19 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
     if join_z is not None:
         # The hip is never far under where the legs' surfaces join, wherever the silhouette closes.
         hip_z = max(hip_z, join_z - JOIN_DROP * H)
+    trunk_z = hip_z
+    if join_z is not None:
+        above = _hip_above_join(b, side, crotch_z, join_z)
+        if above is not None:
+            hip_z = max(hip_z, above)
     top = _leg_piece_top(b, sign, cx, hip_x, crotch_z)
     if top is not None:
         hip_z = min(hip_z, top)
-    leg_len = hip_z - b.zmin
+    # The trunk's bones start where they did, under hips raised above pressed thighs: starting at
+    # the raised hips, the pelvis left the groin and seat to the thighs and every spine joint moved.
+    # The foot is looked for by the same measure too (a longer leg moved a clean ankle down its boot).
+    trunk_z = min(trunk_z, hip_z)
+    leg_len = trunk_z - b.zmin
 
     def leg_points(z0, z1, xc=None, half=None):
         if sign > 0:
@@ -1449,7 +1508,7 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
     # The shin's centre, front to back, for the facing test: a shoe is long at ankle height.
     shin_y = float(np.median(mids)) if mids else float(ankle[1])
     return {"hip": hip, "knee": knee, "ankle": ankle, "ball": ball, "toe": toe, "heel": heel, "_shin_y": shin_y,
-            "_foot_long": bool(h[1] - t[1] > 0.8 * shin_d)}
+            "_foot_long": bool(h[1] - t[1] > 0.8 * shin_d), "_trunk_z": trunk_z}
 
 
 # How far up from the armpit to the shoulder's top a hanging arm's shoulder sits: 0.45 put every

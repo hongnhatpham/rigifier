@@ -43,6 +43,7 @@ ARAP_ITERS = 4  # local-global rounds for the target shapes
 CG_FIRST, CG_NEXT = 60, 20  # conjugate gradient steps in the first round and the next ones
 SOLVE_ITERS = 4  # rounds of the weight solve (each refreshes the neighbours' pull)
 GUARD_RINGS = 2  # rings over which bone heat's weights blend back in where the fit creased more
+SHORT = 0.4  # an edge under this share of the mean length of the edges around it is two points on one spot
 
 
 # --- the skeleton ------------------------------------------------------------------------------
@@ -533,7 +534,10 @@ def fit(V, T, W, rig, names, height, report=None):
         # couple of rings, so the two meet without a seam). Collapse is left to the fit: guarding
         # it too undid the hips' gains (generated_tnc's seat tore again).
         new, old = _creases(Va, Ta, (cur, Ca), Sg)
-        worse = new > old
+        # One point creasing more amid neighbours that crease less is no worse a blend: kept as it
+        # was among refitted neighbours, it stood out as a step that tore the seat in sit.
+        ring = _neighbour_mean(np.c_[new, old], ea)
+        worse = (new > old) & (ring[:, 0] >= ring[:, 1])
         keep = worse.astype(float)
         for _ in range(GUARD_RINGS):
             keep = np.maximum(keep, _neighbour_mean(keep[:, None], ea)[:, 0])
@@ -555,6 +559,20 @@ def fit(V, T, W, rig, names, height, report=None):
     newW = cur[zi][:, cls] * prop
     out = W.copy()
     out[ai[zi]] = newW / np.maximum(newW.sum(1, keepdims=True), 1e-12)
+    # An edge far shorter than those around it cannot carry a blend (two points almost on each other
+    # belong to different rings, and their weights part by a ring's worth): its ends share theirs.
+    L = np.linalg.norm(Va[ea[:, 0]] - Va[ea[:, 1]], axis=1)
+    src = np.r_[ea[:, 0], ea[:, 1]]
+    around = np.bincount(src, weights=np.r_[L, L], minlength=len(ai)) / np.maximum(np.bincount(src, minlength=len(ai)), 1)
+    short = ea[(L < SHORT * np.minimum(around[ea[:, 0]], around[ea[:, 1]])) & za[ea[:, 0]] & za[ea[:, 1]]]
+    if len(short):
+        rows = out[ai]
+        acc = rows.copy()
+        cnt = np.ones(len(ai))
+        np.add.at(acc, short[:, 0], rows[short[:, 1]])
+        np.add.at(acc, short[:, 1], rows[short[:, 0]])
+        np.add.at(cnt, short.ravel(), 1.0)
+        out[ai] = acc / cnt[:, None]
     if report is not None:
         report(f"blends fitted to {len(poses)} practice poses: {len(zi)} of {n} points, {K} bone groups, {rings} rings, "
                f"{moved} point-poses shaped, {kept} kept as they were, {time.time() - t0:.1f} s (shapes {t_shapes:.1f} s)")
