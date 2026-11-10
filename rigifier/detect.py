@@ -690,7 +690,7 @@ def detect(V, T, fingers=True):
         peak = max(peak, ws[sh_i])
     neck_base_z = 0.5 * (neck_z + b.z(int(ks[sh_i])))
     neck_base_z = min(neck_base_z, neck_z - 0.01 * H)
-    head_z = neck_z + 0.18 * (top_z - neck_z)
+    head_z =neck_z + 0.18 * (top_z - neck_z)
 
     armpits = {}
     for side, sign in (("L", 1), ("R", -1)):
@@ -752,6 +752,35 @@ def detect(V, T, fingers=True):
             score = _arm_continuity(b, redo, retrace=True)
             if score > best + 0.15:
                 side_joints, tips, best = redo, tips2, score
+    if not hanging and not no_arms and not all(_level(w) for w, _ in walks.values()):
+        # Arms posed down (an A pose to 70 degrees): the silhouette's armpit is not the arm's once the
+        # arm lies along the trunk, and on a chibi the hands hang under where they were looked for.
+        # Trace each arm in from its hand along its own cross-sections. Where on both sides the chain
+        # found from the silhouette strays from that arm, its elbow or wrist over TRACE_OFF of the
+        # height off it (a Kenney mini's, a gown's) or its shoulder sunk over TRACE_SUNK down the arm
+        # from where the arm meets the trunk (q_casual_female's at 70 degrees, at the elbow), rebuild
+        # it from the traced shoulder and fingertip. (A chain that follows its arm, its shoulder
+        # near the traced one or further in, stays as it was: on the visible A poses the trace's
+        # shoulder is no better there, 0.03 to 0.05 of the height off against today's 0.01 to 0.04.)
+        tr = {s: _trace_arm(b, 1 if s == "L" else -1, cx, tips[s]) for s in side_joints}
+
+        def strays(s):
+            S, T, path, _, _ = tr[s]
+            a = _unit(S - T)
+            sunk = (S - side_joints[s]["shoulder"]) @ a  # how far down the arm from the traced shoulder
+            return sunk > TRACE_SUNK * H or max(_off_path(path, side_joints[s][k]) for k in ("elbow", "wrist")) > TRACE_OFF * H
+        # Both traces whole: a body's two arms are about as long (a trace lost early on one side,
+        # its shoulder at the elbow, judged the other side's chain by a stub).
+        whole = all(t is not None for t in tr.values()) and (
+            min(np.linalg.norm(t[0] - t[1]) for t in tr.values()) > 0.75 * max(np.linalg.norm(t[0] - t[1]) for t in tr.values()))
+        if whole and all(strays(s) for s in tr):
+            side_joints = {s: _arm(b, s, 1 if s == "L" else -1, cx, c, tips[s], armpits[s], neck_base_z, fingers,
+                                   traced=tr[s]) for s in side_joints}
+            for s, t in tr.items():
+                # Skinning keeps arm and trunk apart where they touch, as for arms hanging.
+                b.regions[f"arm.{s}"] = t[4][0]
+                if len(t[4][1]):
+                    b.regions[f"body.{s}"] = t[4][1]
     # Arms of rigid pieces bend where the pieces meet only when both arms are built so: armour over
     # one upper arm moved that shoulder out, and averaged with the other side, both elbows moved.
     chained = [s for s in side_joints if side_joints[s].pop("_chain", False)]
@@ -1419,6 +1448,11 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
             "_foot_long": bool(h[1] - t[1] > 0.8 * shin_d)}
 
 
+# How far up from the armpit to the shoulder's top a hanging arm's shoulder sits: 0.45 put every
+# base mesh's 0.015 to 0.04 of the height high (the realistic, stylized and blockout bodies with their
+# arms down, true joints kept); 0.2 brings each within 0.03.
+HANG_SHOULDER = 0.2
+FOREARM = 0.8  # least forearm and hand, against the upper arm, beyond a hanging arm's elbow bend
 PIECE_IN = 0.05  # how far (share of height) an arm piece's inner end may pull the shoulder in
 BLOCK_ARM = 0.11  # how thick (share of height) an arm piece's box is for a game mini's block arm
 
@@ -1729,8 +1763,173 @@ def _arm_chain(b, sign, cx, S, T, t_up):
     return centre(lo + 0.5 * th), centre(0.5 * (hi + l2)), centre(0.5 * (h2 + l3)) if hand else None
 
 
-def _arm(b, side, sign, cx, c, tip2, k_ap, neck_base_z, want_fingers, chained=True):
+TRACE_GROW = 1.8  # a cross-section this many times the arm's widest just before it is the trunk
+TRACE_TRUNK = 0.08  # and at least this radius (share of height): a fist's, a sleeve's or a pad's is less
+TRACE_GAP = 0.05  # a gap along the arm (share of height) the trace steps over: a hand modelled apart
+TRACE_OFF = 0.06  # an arm chain with a joint this far (share of height) off the traced arm is not the arm's
+TRACE_SUNK = 0.06  # nor one whose shoulder lies this far (share of height) down the arm from the traced one
+
+
+def _cut_near(b, q, u, reach):
+    """Curves where the plane through q square to u cuts the mesh near q (`_slice_loops`, with ids):
+    the triangles whose bounding ball comes within `reach` of q."""
+    if getattr(b, "_tri_ball", None) is None:
+        b.piece(0)
+        A = b._sliceable[0]
+        cen = A.mean(1)
+        b._tri_ball = (cen, np.linalg.norm(A - cen[:, None, :], axis=2).max(1))
+    A, tri, _, Vh = b._sliceable
+    cen, rad = b._tri_ball
+    # The triangles within 0.02 of the height more, kept while the trace stays within that of where
+    # they were gathered: the same triangles, in the same order, as testing all of them every step.
+    near = getattr(b, "_tri_near", None)
+    if near is None or near[2] != reach or np.linalg.norm(q - near[0]) > 0.02 * b.H:
+        near = (q, np.flatnonzero(np.linalg.norm(cen - q, axis=1) < reach + rad + 0.02 * b.H), reach)
+        b._tri_near = near
+    idx = near[1][np.linalg.norm(cen[near[1]] - q, axis=1) < reach + rad[near[1]]]
+    if len(idx) < 4:
+        return []
+    return _slice_loops(A[idx], tri[idx], (A[idx] - q) @ u, 0.0, "id", Vh)
+
+
+def _follow(b, p, u, n_max, stop=None, gap=0.0, marks=None):
+    """Follow a limb's own cross-section from p along u, a slice square to its line at each step, its
+    line re-aimed from the centres found. Returns (centres, radii, why it stopped, the first centre
+    inside another piece's curve, where the curve began to grow onto the trunk), the last two indices
+    or None. The limb's own piece is followed first (an arm modelled apart runs on inside the trunk);
+    a gap up to `gap` of the height is stepped over (a hand modelled apart from its sleeve). `marks`, a
+    list, gets each step's (points of the limb's curve, points of trunk-sized curves beside it)."""
+    H, vs = b.H, b.vs
+    ds = 0.5 * vs
+    C, R, pcs, arcs = [], [], [], []
+    why, entered, rise, arc = "len", None, None, 0.0
+    for i in range(1, n_max + 1):
+        lim = 1.5 * max(R[-1] if R else 0.0, 2 * vs) + ds + (0 if C else 0.1 * H)
+        lp = loops = None
+        for k in range(1, int(gap * H / ds) + 2 if C else 2):
+            q = p + k * ds * u
+            loops = _cut_near(b, q, u, 0.12 * H)
+            own = [o for o in loops if pcs and b.piece(o[2][0]) == pcs[-1] and np.linalg.norm(o[0] - q) <= lim]
+            cand = min(own or loops, key=lambda o: np.linalg.norm(o[0] - q)) if loops else None
+            if cand is not None and np.linalg.norm(cand[0] - q) <= lim:
+                lp = cand
+                break
+        if lp is None:
+            if i * ds < 0.03 * H and not C:
+                p = p + ds * u  # off the very tip of a hand, in the air
+                continue
+            why = "lost"
+            break
+        c, r, ids = lp
+        pc = b.piece(ids[0])
+        if len(C) >= 6 and entered is None and any(
+                o is not lp and b.piece(o[2][0]) != pc and o[1] > max(2.0 * r, TRACE_TRUNK * H)
+                and 1.5 * r < np.linalg.norm(o[0] - c) < 1.05 * o[1] - r
+                for o in loops):
+            entered = len(C)  # inside another piece's bigger curve, off its middle: an arm pushed into a trunk
+        if stop is not None and stop(c):
+            why = "mid"
+            break
+        if C:
+            arc += float(np.linalg.norm(c - C[-1]))
+        C.append(c)
+        R.append(r)
+        pcs.append(pc)
+        arcs.append(arc)
+        if marks is not None:
+            marks.append((ids[1], [o[2][1] for o in loops if o is not lp and o[1] > max(TRACE_GROW * r, TRACE_TRUNK * H)]))
+        if rise is None and arc > 0.12 * H:
+            a = np.array(arcs)
+            w = (a > max(arc - 0.15 * H, 0.02 * H)) & (a < arc - 0.05 * H)
+            if w.sum() >= 4:
+                base = float(np.max(_smooth(np.array(R), 5)[w]))
+                if r > TRACE_GROW * base and r > base + 2 * vs and r > TRACE_TRUNK * H:
+                    j = len(R) - 1
+                    while j > 0 and R[j - 1] > 1.15 * base:
+                        j -= 1
+                    rise = j
+        if rise is not None and arc - arcs[rise] > 0.05 * H:
+            why = "grow"
+            break
+        p = c
+        if len(C) >= 4 and rise is None:
+            P = np.array(C[-int(max(4, 0.04 * H / ds)):])
+            _, _, vt = np.linalg.svd(P - P.mean(0))
+            d = vt[0] if vt[0] @ u > 0 else -vt[0]
+            u = _unit(0.5 * u + 0.5 * d)
+    return np.array(C).reshape(-1, 3), np.array(R), why, entered, rise
+
+
+def _protrusion_dir(b, tip2):
+    """The direction, from its tip inward, of whatever ends at tip2 in the front silhouette: the main
+    axis of the silhouette within 0.12 of the height of it."""
+    i0, k0 = b.col(tip2[0]), b.row(tip2[1])
+    rad = int(0.12 * b.H / b.vs)
+    i_lo, k_lo = max(i0 - rad, 0), max(k0 - rad, 0)
+    ii, kk = np.nonzero(b.F[i_lo:i0 + rad + 1, k_lo:k0 + rad + 1])
+    ii, kk = ii + i_lo, kk + k_lo
+    m = (ii - i0) ** 2 + (kk - k0) ** 2 <= rad * rad
+    X = np.stack([b.x(ii[m]), b.z(kk[m])], 1)
+    mid = X.mean(0)
+    _, _, vt = np.linalg.svd(X - mid)
+    d = vt[0] if vt[0] @ (mid - np.asarray(tip2, float)) >= 0 else -vt[0]
+    return np.array([d[0], 0.0, d[1]])
+
+
+def _trace_arm(b, sign, cx, tip2):
+    """Trace an arm in from its hand along its own cross-sections, whatever its pose, to where it joins
+    the trunk. Returns (shoulder, fingertip, centres from the fingertip in, the arm's radius, (points of
+    the arm's surface, points of the trunk's beside it)) or None.
+
+    The trace first runs out past tip2 to the arm's real end (a hand hanging below where the tips were
+    looked for), then in. The shoulder is where the arm meets the trunk: where its cross-section starts
+    growing onto the trunk's (a body of one skin: at the true shoulder within 0.01 of the height on
+    T-, A- and arms-down poses of Quaternius, CesiumMan and realistic bodies), or where it first lies
+    inside another piece's curve (an arm modelled apart pushed into its trunk: a KayKit mini's), or
+    where the trace is lost after following an arm at least 0.15 of the height long."""
+    H = b.H
+    u = _protrusion_dir(b, tip2)
+    q = b.pts(tip2[0] - 0.03 * H, tip2[0] + 0.03 * H, tip2[1] - 0.03 * H, tip2[1] + 0.03 * H)
+    T = np.array([tip2[0], 0.5 * (q[:, 1].min() + q[:, 1].max()) if len(q) else 0.0, tip2[1]])
+    n = int(0.3 * H / (0.5 * b.vs))
+    out = _follow(b, T, -u, n)[0]
+    start = out[-1] if len(out) else T
+    marks = []
+    C, R, why, entered, rise = _follow(b, start, u, 4 * n, stop=lambda p: (p[0] - cx) * sign < 0.02 * H, gap=TRACE_GAP,
+                                       marks=marks)
+    ends = [i for i in (entered, rise) if i is not None]
+    if not ends and why in ("lost", "mid") and len(C) >= 10:
+        if float(np.linalg.norm(np.diff(C, axis=0), axis=1).sum()) > 0.15 * H:
+            ends = [len(C) - 1]
+    if not ends or min(ends) < 10:
+        return None
+    j = min(ends)
+    r = float(np.percentile(R[int(0.2 * j):max(int(0.9 * j), int(0.2 * j) + 1)], 90))
+    # Surface the slices told apart, for skinning (as the hanging tracer marks it): the arm's own curve
+    # up to a little short of the shoulder, where it starts to merge, and the trunk's curves beside it.
+    m = marks[:max(j - int(0.03 * H / (0.5 * b.vs)), 1)]
+    arm = np.concatenate([a for a, _ in m])
+    body = [q for _, bs in m for q in bs]
+    return C[j], C[0], C[:j + 1], r, (arm, np.concatenate(body) if body else np.zeros((0, 3)))
+
+
+def _off_path(path, p):
+    """Distance from p to a polyline."""
+    A, B = path[:-1], path[1:]
+    d = B - A
+    t = np.clip(np.einsum("ij,ij->i", p - A, d) / np.maximum(np.einsum("ij,ij->i", d, d), 1e-12), 0, 1)
+    return float(np.min(np.linalg.norm(A + t[:, None] * d - p, axis=1)))
+
+
+def _arm(b, side, sign, cx, c, tip2, k_ap, neck_base_z, want_fingers, chained=True, traced=None):
+    """An arm held out (T or A pose): shoulder from the silhouette's armpit, the arm's line, wrist at its
+    narrowest. `traced`: (shoulder, fingertip) from `_trace_arm`, used instead of the silhouette's."""
     H, vs, F = b.H, b.vs, b.F
+    if traced is not None:
+        S, T, path, r, _ = traced
+        # Only the arm's own surface: within a little over its widest radius of its line (an arm
+        # hanging close to the trunk has the trunk's flank within 0.07 of the height of it).
+        return _arm_along(b, sign, cx, S, T, r, S[0], want_fingers, chained, reach=min(0.07, 1.6 * r / H))
     tx, tz = tip2
     ap = _armpit(b, sign, c, tip2)
     if ap is not None:
@@ -1797,6 +1996,15 @@ def _arm(b, side, sign, cx, c, tip2, k_ap, neck_base_z, want_fingers, chained=Tr
     S = np.array([sx, sy, sz])
     ty = ymid_near(tx - sign * 0.02 * H, tz, 0.03 * H)
     T = np.array([tx, ty if ty is not None else sy, tz])
+    return _arm_along(b, sign, cx, S, T, t_up, edge_x, want_fingers, chained)
+
+
+def _arm_along(b, sign, cx, S, T, t_up, edge_x, want_fingers, chained=True, reach=0.07):
+    """Elbow, wrist and hand of an arm from its shoulder S to its fingertip T: the wrist at the arm's
+    narrowest before the hand, the elbow 0.56 of the way to it (or where rigid pieces meet). t_up: the
+    upper arm's half thickness; edge_x: where the arm leaves the trunk; reach: how far (share of height)
+    from the line S-T the arm's surface may lie."""
+    H = b.H
     chain = _arm_chain(b, sign, cx, S, T, t_up) if chained else None
     if chain is not None:
         S = chain[0]
@@ -1812,7 +2020,7 @@ def _arm(b, side, sign, cx, c, tip2, k_ap, neck_base_z, want_fingers, chained=Tr
     along = rel @ a
     radial = np.linalg.norm(rel - np.outer(along, a), axis=1)
     beyond = (b.P[:, 0] - edge_x) * sign > -0.02 * H
-    keep = (radial < 0.07 * H) & beyond & (along > 0.15 * L) & (along < 1.02 * L)
+    keep = (radial < reach * H) & beyond & (along > 0.15 * L) & (along < 1.02 * L)
     q, qa = rel[keep], along[keep]
 
     def slab(s):
@@ -2005,7 +2213,7 @@ def _arm_hanging(b, side, sign, cx, c, neck_base_z, want_fingers, crotch_z):
     rows = np.flatnonzero(b.F[max(col - 1, 0):col + 2].any(0))
     acromion = b.z(int(rows.max())) if len(rows) else armpit + 0.05 * H
     acromion = min(acromion, neck_base_z)
-    sz = armpit + 0.45 * (acromion - armpit)
+    sz = armpit + HANG_SHOULDER * (acromion - armpit)
     t = (sz - lc[2]) / ld[2] if abs(ld[2]) > 1e-6 else 0.0
     S = lc + t * ld
     S[0] = cx + sign * max((S[0] - cx) * sign, 0.5 * (abs(top[0][0] - cx)))
@@ -2019,12 +2227,18 @@ def _arm_hanging(b, side, sign, cx, c, neck_base_z, want_fingers, crotch_z):
         _, _, e2 = _fit_line(P[i:])
         if e1 + e2 < best:
             best, bi = e1 + e2, i
-    elbow = None
+    elbow, bent_wrist = None, None
     if bi is not None:
         _, d1, _ = _fit_line(np.vstack([S, P[:bi]]))
         _, d2, _ = _fit_line(P[bi:])
+        # A bend with less arm beyond it than FOREARM of the arm before it is the wrist's (a hand
+        # turned back from a forearm reaching forward: a woman's base mesh, arms 75 degrees down, had
+        # its elbow put there; its wrist is there): forearm and hand are longer than the upper arm on any body.
         if math.degrees(math.acos(min(1.0, abs(float(d1 @ d2))))) > 12:
-            elbow = P[bi].copy()
+            if total - arc[bi] > FOREARM * (arc[bi] + float(np.linalg.norm(P[0] - S))):
+                elbow = P[bi].copy()
+            else:
+                bent_wrist = bi
 
     def girth(i):
         d = _unit(P[min(i + 2, len(P) - 1)] - P[max(i - 2, 0)])
@@ -2047,6 +2261,8 @@ def _arm_hanging(b, side, sign, cx, c, neck_base_z, want_fingers, crotch_z):
         wi = int(window[np.argmin(_smooth(g, 5))])
     else:
         wi = int(window[len(window) // 2])
+    if bent_wrist is not None:
+        wi = bent_wrist  # the bend too near the hand to be the elbow is where the hand turns: the wrist
     wrist = P[wi].copy()
     if elbow is None:
         L = np.linalg.norm(wrist - S)
