@@ -690,7 +690,7 @@ def detect(V, T, fingers=True):
         peak = max(peak, ws[sh_i])
     neck_base_z = 0.5 * (neck_z + b.z(int(ks[sh_i])))
     neck_base_z = min(neck_base_z, neck_z - 0.01 * H)
-    head_z =neck_z + 0.18 * (top_z - neck_z)
+    head_z = neck_z + 0.18 * (top_z - neck_z)
 
     armpits = {}
     for side, sign in (("L", 1), ("R", -1)):
@@ -770,9 +770,13 @@ def detect(V, T, fingers=True):
             sunk = (S - side_joints[s]["shoulder"]) @ a  # how far down the arm from the traced shoulder
             return sunk > TRACE_SUNK * H or max(_off_path(path, side_joints[s][k]) for k in ("elbow", "wrist")) > TRACE_OFF * H
         # Both traces whole: a body's two arms are about as long (a trace lost early on one side,
-        # its shoulder at the elbow, judged the other side's chain by a stub).
+        # its shoulder at the elbow, judged the other side's chain by a stub), and each at least
+        # TRACE_WHOLE of the chain it would replace (both traces stopped at the cuff of a wide sleeve
+        # or a cloak's edge are stubs from wrist to fingertip that agree with each other).
         whole = all(t is not None for t in tr.values()) and (
-            min(np.linalg.norm(t[0] - t[1]) for t in tr.values()) > 0.75 * max(np.linalg.norm(t[0] - t[1]) for t in tr.values()))
+            min(np.linalg.norm(t[0] - t[1]) for t in tr.values()) > 0.75 * max(np.linalg.norm(t[0] - t[1]) for t in tr.values())
+        ) and all(np.linalg.norm(t[0] - t[1]) > TRACE_WHOLE * np.linalg.norm(
+            side_joints[s]["shoulder"] - side_joints[s]["hand_end"]) for s, t in tr.items())
         if whole and all(strays(s) for s in tr):
             side_joints = {s: _arm(b, s, 1 if s == "L" else -1, cx, c, tips[s], armpits[s], neck_base_z, fingers,
                                    traced=tr[s]) for s in side_joints}
@@ -1768,6 +1772,7 @@ TRACE_TRUNK = 0.08  # and at least this radius (share of height): a fist's, a sl
 TRACE_GAP = 0.05  # a gap along the arm (share of height) the trace steps over: a hand modelled apart
 TRACE_OFF = 0.06  # an arm chain with a joint this far (share of height) off the traced arm is not the arm's
 TRACE_SUNK = 0.06  # nor one whose shoulder lies this far (share of height) down the arm from the traced one
+TRACE_WHOLE = 0.6  # a traced arm shorter than this share of the silhouette's chain is a stub, not the arm
 
 
 def _cut_near(b, q, u, reach):
@@ -1786,7 +1791,10 @@ def _cut_near(b, q, u, reach):
     if near is None or near[2] != reach or np.linalg.norm(q - near[0]) > 0.02 * b.H:
         near = (q, np.flatnonzero(np.linalg.norm(cen - q, axis=1) < reach + rad + 0.02 * b.H), reach)
         b._tri_near = near
-    idx = near[1][np.linalg.norm(cen[near[1]] - q, axis=1) < reach + rad[near[1]]]
+    idx = near[1]
+    # Only a triangle whose ball reaches the plane can be cut: far fewer than the ball around q holds.
+    idx = idx[np.abs((cen[idx] - q) @ u) <= rad[idx]]
+    idx = idx[np.linalg.norm(cen[idx] - q, axis=1) < reach + rad[idx]]
     if len(idx) < 4:
         return []
     return _slice_loops(A[idx], tri[idx], (A[idx] - q) @ u, 0.0, "id", Vh)

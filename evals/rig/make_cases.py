@@ -109,6 +109,9 @@ CHARACTERS = {
 # from an A pose to 70 only), and the pose applied, so its rest mesh is the posed mesh; its answer is
 # the posed artist joints. Made by `python tools/dev.py posed` (evals/rig/posed.py) into
 # RIGIFIER_TESTDATA/posed/. name: (the character it is a copy of, degrees below level)
+# Not kenney_female_a at 70 (dropped 2026-11-10, council 18): a Kenney mini's block arms are longer than
+# its legs, so lowered that far they reach the floor beside feet shorter than they are, and nothing
+# tells them from legs. Not a body anyone rigs; its 45 degree kind stays (kenney_male_a_arms45).
 POSED = {
     "q_casual_female_arms45": ("q_casual_female", 45),
     "q_casual_female_arms70": ("q_casual_female", 70),
@@ -118,7 +121,6 @@ POSED = {
     "kk_mage_arms70": ("kk_mage", 70),
     "kk_skeleton_warrior_arms70": ("kk_skeleton_warrior", 70),
     "kk_skeleton_rogue_arms45": ("kk_skeleton_rogue", 45),
-    "kenney_female_a_arms70": ("kenney_female_a", 70),
     "kenney_male_a_arms45": ("kenney_male_a", 45),
     "cesium_man_arms70": ("cesium_man", 70),
     "q_knight_golden_female_arms70": ("q_knight_golden_female", 70),
