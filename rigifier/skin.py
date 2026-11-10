@@ -1099,7 +1099,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     _trace("trim, plates, binding, twins", W)
 
     # 5. Clean, and give any vertex left without weights its nearest bone.
-    parted = _hands_off_legs(W, names, Tw)
+    parted = _hands_off_legs(W, names, Tw, worn)
     if parted:
         rep.add(f"{parted} points let go of a hand or a leg they lay against")
     W = clean(W, max_influences)
@@ -1461,37 +1461,52 @@ HAND_BONES = ARM_BONES[4:]  # the hand and its fingers
 FOREARM_DOWN = ("forearm", "forearm_twist") + HAND_BONES
 
 
-def _hands_off_legs(W, names, T=None):
-    """No point is skinned to a hand and a leg at once, whatever the steps before left: a hand
-    resting on a thigh or in front of the groin shares no joint with it, and the least leg weight
-    on a fingertip holds it back when the arm lifts (a tear from the finger to the hip). The side
-    with less weight lets go, a connected patch of such points (edges from triangles T) as one:
-    forearm and hand against the leg bones, then hand and fingers against the pelvis and spine too. Keeping touching limbs apart (_keep_apart) does this where detection
-    sliced them; this holds without its marks, and after the steps that share weights between
-    points. Returns the number of points changed."""
+FAINT = 0.2  # a side holding less than this share of the two is only a trace there
+
+
+def _hands_off_legs(W, names, T=None, skin=None):
+    """A hand resting on a thigh or in front of the groin shares no joint with the leg, and the least
+    leg weight on a fingertip holds it back when the arm lifts (a tear from the finger to the hip).
+    Where the leg side is only a trace (under FAINT of the two) it lets go, point by point; a trace
+    of the arm on leg or waist skin is left as it is, so it never takes a real leg weight away. Where both are real the side with
+    less weight lets go, a connected patch of such points (edges from triangles T) as one, or a
+    piece tears in two. Only on `skin` when given (the body and its clothes): a loose piece by the
+    hand keeps the mix of the skin it follows, or it swings into the body with the hand. Forearm
+    and hand against the leg bones, then hand and fingers against the pelvis and spine too.
+    Keeping touching limbs apart (_keep_apart) does this where detection sliced them; this holds
+    without its marks, and after the steps that share weights between points. Returns the number
+    of points changed."""
     base = [n.partition(".")[0].split("_0")[0] for n in names]
 
     def cols(group):
         return np.array([b in group for b in base])
 
     changed = np.zeros(len(W), bool)
-    for near, far in ((cols(FOREARM_DOWN), cols(LEG_BONES)),
+    lower = cols(FOREARM_DOWN)
+    e_all = None if T is None else np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+    for near, far in ((lower, cols(LEG_BONES)),
                       (cols(HAND_BONES), cols(LEG_BONES + ("pelvis", "spine")))):
-        if not near.any() or not far.any():
-            continue
-        a, b = W[:, near].sum(1), W[:, far].sum(1)
-        both = (a > 0) & (b > 0)
+        # The arm's side is weighed by the whole lower arm, so a hand's edge on forearm skin counts.
+        a, b = W[:, lower].sum(1), W[:, far].sum(1)
+        # A trace of the arm stays: it tears nothing.
+        both = (W[:, near].sum(1) > 0) & (b > 0) & (a >= FAINT * (a + b))
+        # Skin that is mostly neither's (the waist, held by the spine) is not theirs to part.
+        both &= a + b >= 0.5 * W.sum(1)
+        if skin is not None:
+            both &= skin
         if not both.any():
             continue
-        total = W[both].sum(1)
-        rows = W[both]
-        arm = a[both] >= b[both]
-        if T is not None:  # a patch of such points goes one way together, or a piece tears in two
-            e = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
-            e = e[both[e].all(1)]
-            patch = components(len(W), np.column_stack([e, e[:, 1]]))[both]
+        share = a[both] / (a[both] + b[both])
+        arm = share >= 0.5
+        real = np.zeros(len(W), bool)
+        real[both] = (share >= FAINT) & (share <= 1.0 - FAINT)
+        if T is not None and real.any():
+            e = e_all[real[e_all].all(1)]
+            patch = components(len(W), np.column_stack([e, e[:, 1]]))[real]
             _, patch = np.unique(patch, return_inverse=True)
-            arm = (np.bincount(patch, a[both]) >= np.bincount(patch, b[both]))[patch]
+            arm[real[both]] = (np.bincount(patch, a[real]) >= np.bincount(patch, b[real]))[patch]
+        rows = W[both]
+        total = rows.sum(1)
         rows[np.ix_(arm, far)] = 0.0
         rows[np.ix_(~arm, near)] = 0.0
         W[both] = rows * (total / np.maximum(rows.sum(1), 1e-12))[:, None]
