@@ -368,12 +368,16 @@ def _heat_parts(context, rig, V, T, names, height):
     from .detect import _components
     W = np.zeros((len(V), len(names)), np.float64)
     lab = _components(len(V), T)[T[:, 0]]
-    for part in np.unique(lab):
-        Tp = T[lab == part]
-        used = np.unique(Tp)
-        remap = np.full(len(V), -1, np.int64)
-        remap[used] = np.arange(len(used))
-        W[used] = _heat_used(context, rig, V[used], remap[Tp], names, height)
+    cut = _legs_from_trunk(context, rig, V, T, names, height)  # once for the whole mesh, not per part
+    try:
+        for part in np.unique(lab):
+            Tp = T[lab == part]
+            used = np.unique(Tp)
+            remap = np.full(len(V), -1, np.int64)
+            remap[used] = np.arange(len(used))
+            W[used] = _heat_on(context, cut or rig, V[used], remap[Tp], names, height)
+    finally:
+        _drop(cut)
     return W
 
 
@@ -413,13 +417,17 @@ def _legs_from_trunk(context, rig, V, T, names, height):
 
 def _heat_used(context, rig, V, T, names, height):
     cut = _legs_from_trunk(context, rig, V, T, names, height)
-    if cut is None:
-        return _heat_on(context, rig, V, T, names, height)
     try:
-        return _heat_on(context, cut, V, T, names, height)
+        return _heat_on(context, cut or rig, V, T, names, height)
     finally:
-        arm = cut.data
-        bpy.data.objects.remove(cut, do_unlink=True)
+        _drop(cut)
+
+
+def _drop(arm_ob):
+    """Remove a temporary armature object and its data (None: nothing)."""
+    if arm_ob is not None:
+        arm = arm_ob.data
+        bpy.data.objects.remove(arm_ob, do_unlink=True)
         bpy.data.armatures.remove(arm)
 
 
@@ -1116,8 +1124,12 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         if len(ob.data.vertices) == count:
             Wo = W[inv[off:off + count]]
         else:
-            Wo = transfer(Vw, Tw[tri_obj == i], W, _original_verts(ob))
-            _hands_off_legs(Wo, names)
+            own = _original_verts(ob)
+            Wo = transfer(Vw, Tw[tri_obj == i], W, own)
+            # A point between a parted hand and leg mixes them again: part it, on the body and its
+            # clothes only, so a loose piece (a dagger, a buckle) keeps the mix the solve gave it.
+            on_skin = transfer(Vw, Tw[tri_obj == i], worn[:, None].astype(float), own)[:, 0] > 0.5
+            _hands_off_legs(Wo, names, None, on_skin)
             Wo = clean(Wo, max_influences)
         keep = None
         if only_near:
@@ -1306,14 +1318,19 @@ def _armature(context, heads, tails, swings=()):
     ob = bpy.data.objects.new("rf_posed", arm)
     context.scene.collection.objects.link(ob)
     active = context.view_layer.objects.active
-    context.view_layer.objects.active = ob
-    bpy.ops.object.mode_set(mode="EDIT")
-    for n, h in heads.items():
-        eb = arm.edit_bones.new(n)
-        eb.head, eb.tail = Vector(h), Vector(tails[n])
-        if n in swings:
-            eb[ROLE] = "upperarm_swing"
-    bpy.ops.object.mode_set(mode="OBJECT")
+    try:
+        context.view_layer.objects.active = ob
+        bpy.ops.object.mode_set(mode="EDIT")
+        for n, h in heads.items():
+            eb = arm.edit_bones.new(n)
+            eb.head, eb.tail = Vector(h), Vector(tails[n])
+            if n in swings:
+                eb[ROLE] = "upperarm_swing"
+        bpy.ops.object.mode_set(mode="OBJECT")
+    except Exception:  # leave nothing behind in the user's scene
+        context.view_layer.objects.active = active
+        _drop(ob)
+        raise
     context.view_layer.objects.active = active
     return ob
 
@@ -2328,6 +2345,9 @@ def _limb_cores(W, P, T, rig, names, stiff=None, arms=None, own_skin=None):
                 continue
             # A piece the thigh holds most of somewhere along the shin's middle (a robot's block hinged at
             # knee and ankle) is not the shin's skin: capped, its points tore from their neighbours.
+            # (A whole piece: on a one-piece body a few thigh-heavy points, a kneeling rest pose or a
+            # welded hem, switch the cap off for that side. Keeping the body's own piece capped tore a
+            # one-piece robot whose biggest piece holds its leg blocks, so that stays a known gap.)
             pc = components(len(P), T)
             rides = np.unique(pc[rows[(W[rows, k] >= W[rows, j]) & (target >= 0.5 * CORE)]])
             over = np.where(np.isin(pc[rows], rides), 0.0, W[rows, k] - (1 - target) * S)
