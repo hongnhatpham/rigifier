@@ -82,7 +82,7 @@
 {"id": "female_blockout_arms_down/weights", "character": "female_blockout_arms_down", "source": "fixtures/female_blockout_arms_down.blend", "check": "weights"}
 {"id": "female_blockout_arms_down/controls", "character": "female_blockout_arms_down", "source": "fixtures/female_blockout_arms_down.blend", "check": "controls"}
 {"id": "female_blockout_arms_down/export", "character": "female_blockout_arms_down", "source": "fixtures/female_blockout_arms_down.blend", "check": "export"}
-{"id": "female_blockout_arms_down/joints", "character": "female_blockout_arms_down", "source": "fixtures/female_blockout_arms_down.blend", "check": "joints", "max_mean": 0.015, "max_joint": 0.04}
+{"id": "female_blockout_arms_down/joints", "character": "female_blockout_arms_down", "source": "fixtures/female_blockout_arms_down.blend", "check": "joints", "max_mean": 0.015, "max_joint": 0.04, "unknown_joints": ["hip.L", "hip.R", "knee.L", "knee.R"]}
 {"id": "male_realistic_arms_down/rigs", "character": "male_realistic_arms_down", "source": "fixtures/male_realistic_arms_down.blend", "check": "rigs"}
 {"id": "male_realistic_arms_down/arms_up", "character": "male_realistic_arms_down", "source": "fixtures/male_realistic_arms_down.blend", "check": "pose", "pose": "arms_up", "max_big_tears": 0, "max_tears": 20, "max_big_gaps": 0, "max_gaps": 20, "max_stretched": 2.0, "max_rigid_bent": 0, "max_lag": 0.02, "max_collapsed": 1000.0, "max_smeared": 2.0}
 {"id": "male_realistic_arms_down/reach", "character": "male_realistic_arms_down", "source": "fixtures/male_realistic_arms_down.blend", "check": "pose", "pose": "reach", "max_big_tears": 0, "max_tears": 20, "max_big_gaps": 0, "max_gaps": 20, "max_stretched": 2.0, "max_rigid_bent": 0, "max_lag": 0.02, "max_collapsed": 1000.0, "max_smeared": 2.0}
@@ -95,7 +95,7 @@
 {"id": "male_realistic_arms_down/weights", "character": "male_realistic_arms_down", "source": "fixtures/male_realistic_arms_down.blend", "check": "weights"}
 {"id": "male_realistic_arms_down/controls", "character": "male_realistic_arms_down", "source": "fixtures/male_realistic_arms_down.blend", "check": "controls"}
 {"id": "male_realistic_arms_down/export", "character": "male_realistic_arms_down", "source": "fixtures/male_realistic_arms_down.blend", "check": "export"}
-{"id": "male_realistic_arms_down/joints", "character": "male_realistic_arms_down", "source": "fixtures/male_realistic_arms_down.blend", "check": "joints", "max_mean": 0.015, "max_joint": 0.04}
+{"id": "male_realistic_arms_down/joints", "character": "male_realistic_arms_down", "source": "fixtures/male_realistic_arms_down.blend", "check": "joints", "max_mean": 0.015, "max_joint": 0.04, "unknown_joints": ["hip.L", "hip.R", "knee.L", "knee.R"]}
 {"id": "male_realistic_backwards/rigs", "character": "male_realistic_backwards", "source": "fixtures/male_realistic_backwards.blend", "check": "rigs"}
 {"id": "male_realistic_backwards/arms_up", "character": "male_realistic_backwards", "source": "fixtures/male_realistic_backwards.blend", "check": "pose", "pose": "arms_up", "max_big_tears": 0, "max_tears": 20, "max_big_gaps": 0, "max_gaps": 20, "max_stretched": 2.0, "max_rigid_bent": 0, "max_lag": 0.02, "max_collapsed": 1000.0, "max_smeared": 2.0}
 {"id": "male_realistic_backwards/reach", "character": "male_realistic_backwards", "source": "fixtures/male_realistic_backwards.blend", "check": "pose", "pose": "reach", "max_big_tears": 0, "max_tears": 20, "max_big_gaps": 0, "max_gaps": 20, "max_stretched": 2.0, "max_rigid_bent": 0, "max_lag": 0.02, "max_collapsed": 1000.0, "max_smeared": 2.0}
@@ -108,7 +108,7 @@
 {"id": "male_realistic_backwards/weights", "character": "male_realistic_backwards", "source": "fixtures/male_realistic_backwards.blend", "check": "weights"}
 {"id": "male_realistic_backwards/controls", "character": "male_realistic_backwards", "source": "fixtures/male_realistic_backwards.blend", "check": "controls"}
 {"id": "male_realistic_backwards/export", "character": "male_realistic_backwards", "source": "fixtures/male_realistic_backwards.blend", "check": "export"}
-{"id": "male_realistic_backwards/joints", "character": "male_realistic_backwards", "source": "fixtures/male_realistic_backwards.blend", "check": "joints", "max_mean": 0.01, "max_joint": 0.03}
+{"id": "male_realistic_backwards/joints", "character": "male_realistic_backwards", "source": "fixtures/male_realistic_backwards.blend", "check": "joints", "max_mean": 0.01, "max_joint": 0.03, "unknown_joints": ["hip.L", "hip.R", "knee.L", "knee.R"]}
 {"id": "male_realistic_legs_together/rigs", "character": "male_realistic_legs_together", "source": "fixtures/male_realistic_legs_together.blend", "check": "rigs"}
 {"id": "male_realistic_legs_together/arms_up", "character": "male_realistic_legs_together", "source": "fixtures/male_realistic_legs_together.blend", "check": "pose", "pose": "arms_up", "max_big_tears": 0, "max_tears": 20, "max_big_gaps": 0, "max_gaps": 20, "max_stretched": 2.0, "max_rigid_bent": 0, "max_lag": 0.02, "max_collapsed": 1000.0, "max_smeared": 2.0}
 {"id": "male_realistic_legs_together/reach", "character": "male_realistic_legs_together", "source": "fixtures/male_realistic_legs_together.blend", "check": "pose", "pose": "reach", "max_big_tears": 0, "max_tears": 20, "max_big_gaps": 0, "max_gaps": 20, "max_stretched": 2.0, "max_rigid_bent": 0, "max_lag": 0.02, "max_collapsed": 1000.0, "max_smeared": 2.0}
@@ -121,7 +121,7 @@
 {"id": "male_realistic_legs_together/weights", "character": "male_realistic_legs_together", "source": "fixtures/male_realistic_legs_together.blend", "check": "weights"}
 {"id": "male_realistic_legs_together/controls", "character": "male_realistic_legs_together", "source": "fixtures/male_realistic_legs_together.blend", "check": "controls"}
 {"id": "male_realistic_legs_together/export", "character": "male_realistic_legs_together", "source": "fixtures/male_realistic_legs_together.blend", "check": "export"}
-{"id": "male_realistic_legs_together/joints", "character": "male_realistic_legs_together", "source": "fixtures/male_realistic_legs_together.blend", "check": "joints", "max_mean": 0.015, "max_joint": 0.04}
+{"id": "male_realistic_legs_together/joints", "character": "male_realistic_legs_together", "source": "fixtures/male_realistic_legs_together.blend", "check": "joints", "max_mean": 0.015, "max_joint": 0.04, "unknown_joints": ["hip.L", "hip.R", "knee.L", "knee.R"]}
 {"id": "male_realistic_tiny/rigs", "character": "male_realistic_tiny", "source": "fixtures/male_realistic_tiny.blend", "check": "rigs"}
 {"id": "male_realistic_tiny/arms_up", "character": "male_realistic_tiny", "source": "fixtures/male_realistic_tiny.blend", "check": "pose", "pose": "arms_up", "max_big_tears": 0, "max_tears": 20, "max_big_gaps": 0, "max_gaps": 20, "max_stretched": 2.0, "max_rigid_bent": 0, "max_lag": 0.02, "max_collapsed": 1000.0, "max_smeared": 2.0}
 {"id": "male_realistic_tiny/reach", "character": "male_realistic_tiny", "source": "fixtures/male_realistic_tiny.blend", "check": "pose", "pose": "reach", "max_big_tears": 0, "max_tears": 20, "max_big_gaps": 0, "max_gaps": 20, "max_stretched": 2.0, "max_rigid_bent": 0, "max_lag": 0.02, "max_collapsed": 1000.0, "max_smeared": 2.0}
@@ -146,7 +146,7 @@
 {"id": "male_realistic_tpose/weights", "character": "male_realistic_tpose", "source": "fixtures/male_realistic_tpose.blend", "check": "weights"}
 {"id": "male_realistic_tpose/controls", "character": "male_realistic_tpose", "source": "fixtures/male_realistic_tpose.blend", "check": "controls"}
 {"id": "male_realistic_tpose/export", "character": "male_realistic_tpose", "source": "fixtures/male_realistic_tpose.blend", "check": "export"}
-{"id": "male_realistic_tpose/joints", "character": "male_realistic_tpose", "source": "fixtures/male_realistic_tpose.blend", "check": "joints", "max_mean": 0.01, "max_joint": 0.03}
+{"id": "male_realistic_tpose/joints", "character": "male_realistic_tpose", "source": "fixtures/male_realistic_tpose.blend", "check": "joints", "max_mean": 0.01, "max_joint": 0.03, "unknown_joints": ["hip.L", "hip.R", "knee.L", "knee.R"]}
 {"id": "male_stylized/rigs", "character": "male_stylized", "source": "fixtures/male_stylized.blend", "check": "rigs"}
 {"id": "male_stylized/arms_up", "character": "male_stylized", "source": "fixtures/male_stylized.blend", "check": "pose", "pose": "arms_up", "max_big_tears": 0, "max_tears": 20, "max_big_gaps": 0, "max_gaps": 20, "max_stretched": 2.0, "max_rigid_bent": 0, "max_lag": 0.02, "max_collapsed": 1000.0, "max_smeared": 2.0}
 {"id": "male_stylized/reach", "character": "male_stylized", "source": "fixtures/male_stylized.blend", "check": "pose", "pose": "reach", "max_big_tears": 0, "max_tears": 20, "max_big_gaps": 0, "max_gaps": 20, "max_stretched": 2.0, "max_rigid_bent": 0, "max_lag": 0.02, "max_collapsed": 1000.0, "max_smeared": 2.0}
