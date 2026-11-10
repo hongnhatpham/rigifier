@@ -659,6 +659,7 @@ def detect(V, T, fingers=True):
     arm_reach = min(abs(tips["L"][0] - cx), abs(tips["R"][0] - cx))
     hanging = arm_reach < 0.2 * H or min(t for _, t in walks.values()) * vs > 0.4 * H
     b.hanging = hanging
+    b.hand_tips = tips  # (x, z) of each hand's outermost point
 
     # Neck: the narrowest row that is narrow against both the head above and the shoulders below.
     n = len(ws)
@@ -1404,15 +1405,21 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
     if runs and legs_apart:
         s, e = min(runs, key=lambda r: abs(0.5 * (r[0] + r[1]) - c))
         # An arm posed down onto the hip (a block-armed mini's) runs into the thigh's silhouette
-        # just under the crotch: lower down, where the two part, the thigh's run is its own, and
-        # its outer edge steps in by over half its width.
+        # just under the crotch: lower down, where the two part, the thigh's run is its own, its
+        # outer edge steps in by over half its width, and the arm goes on down as a run of its own
+        # beside it, under what was the joined run, its hand at the joined run's outer end. (Not a
+        # skeleton mini's pelvis shell over thin thigh bones: its hip sank 3% of the height.)
         for k in range(k_t - 1, max(k_t - int(0.1 * H / vs), 0), -1):
             lower = [r for r in _runs(b.F[:, k]) if (r[0] > c if sign > 0 else r[1] < c)]
             if not lower:
                 break
             s2, e2 = min(lower, key=lambda r: abs(0.5 * (r[0] + r[1]) - c))
             if ((e - e2) if sign > 0 else (s2 - s)) > 0.5 * (e2 - s2 + 1):
-                s, e = s2, e2
+                arm = [r for r in lower if (e2 < r[0] <= e if sign > 0 else s <= r[1] < s2)]
+                tip = getattr(b, "hand_tips", {}).get(side)
+                on_hip = tip is not None and abs(tip[0] - b.x(e if sign > 0 else s)) < 0.05 * H                     and abs(tip[1] - b.z(k_t)) < 0.1 * H  # that arm's hand is right there, on the hip
+                if on_hip and any(r[1] - r[0] + 1 >= 0.5 * (e2 - s2 + 1) for r in arm):
+                    s, e = s2, e2
                 break
         thigh_w = (e - s + 1) * vs
         hip_x = b.x(0.5 * (s + e))
