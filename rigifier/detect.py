@@ -621,6 +621,8 @@ def detect(V, T, fingers=True):
     ws = _smooth(w, 3)
 
     # Arms: the outermost silhouette above the knees is each hand's tip.
+    tip_tops = {}  # each side's tip's top row, for the neck's lower bound
+
     def find_tips(k_min, k_max=None):
         tips, tip_top = {}, 0
         for side, sign in (("L", 1), ("R", -1)):
@@ -632,8 +634,10 @@ def detect(V, T, fingers=True):
             rows_at = np.flatnonzero(F[i_tip, k_min:k_max]) + k_min
             tips[side] = (b.x(i_tip) + sign * 0.5 * vs, b.z(int(np.median(rows_at))))
             tip_top = max(tip_top, int(rows_at.max()))
+            tip_tops.setdefault((k_min, k_max), {})[side] = int(rows_at.max())
         return tips, tip_top
     tips, tip_top = find_tips(b.fz(0.25))
+    tops = dict(tip_tops[(b.fz(0.25), None)])
     # Arms held out (T or A pose) or hanging: hanging arms reach out less than 0.2 of the height.
     # Walked in from the outermost point, an arm held out is a run 0.21 of the height thick at most
     # (a coarse game character's); on both sides thicker than 0.4 it is something long hanging
@@ -645,21 +649,26 @@ def detect(V, T, fingers=True):
     # A chibi's horns, hat brim or ears can reach out past its hands posed down: walked in from such
     # a tip, the run is the head's, far thicker than an arm. Look for the hand again below it, by
     # that thickness, and keep what is found only if it walks in as an arm.
-    for s, sign in (("L", 1), ("R", -1)):
+    # Both sides: a head is wider than the arms on both (a blocky soldier's one broad arm walk is
+    # not a head).
+    head_thick = all(walks[s][1] * vs > HEAD_WALK * H for s in walks)
+    for s, sign in (("L", 1), ("R", -1)) if head_thick else ():
         thick = walks[s][1] * vs
-        if thick <= HEAD_WALK * H:
-            continue
         k_max = b.row(tips[s][1] - thick)
         if k_max <= b.fz(0.25) + 2:
             continue
-        low = find_tips(b.fz(0.25), k_max)[0][s]
+        try:
+            low = find_tips(b.fz(0.25), k_max)[0][s]
+        except DetectError:  # nothing on one side in the band below: keep the tip
+            continue
         w = _walk(b, sign, c, low)
         if 0 < w[1] * vs <= HEAD_WALK * H:
             tips[s], walks[s] = low, w
+            tops[s] = tip_tops[(b.fz(0.25), k_max)][s]
+    tip_top = max(tops.values())
     arm_reach = min(abs(tips["L"][0] - cx), abs(tips["R"][0] - cx))
     hanging = arm_reach < 0.2 * H or min(t for _, t in walks.values()) * vs > 0.4 * H
     b.hanging = hanging
-    b.hand_tips = tips  # (x, z) of each hand's outermost point
 
     # Neck: the narrowest row that is narrow against both the head above and the shoulders below.
     n = len(ws)
@@ -823,6 +832,7 @@ def detect(V, T, fingers=True):
         s = chained[0]
         side_joints[s] = _arm(b, s, 1 if s == "L" else -1, cx, c, tips[s], armpits[s], neck_base_z, fingers, False)
         side_joints[s].pop("_chain", None)
+    b.hand_tips = tips  # (x, z) of each hand's outermost point, after any retrace
     for side, sign in (("L", 1), ("R", -1)):
         side_joints[side].update(_leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z))
     if not legs_apart and b.legs_join and all(b.leg_seeds.values()):
@@ -1549,14 +1559,22 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
         # A leg of parts (a blockout's thigh and shin pieces meeting at a knee ball, an armoured
         # leg) narrows at the parts' seam: its knee stays halfway, as its parts' skin expects
         # (moved onto a blockout's knee ball, its thighs' tops crumpled raised to the side).
+        # Only the leg's own parts count, a piece above ending there and one below starting there,
+        # each one leg's width across: not a shell around it (shorts or a skirt round both legs, a
+        # cape), nor a knee pad or a boot's top with the leg going on through it.
         P, pp = b.P, b.point_pieces()
         xm = 0.5 * (hip[0] + ankle[0])
         m = (np.abs(P[:, 2] - knee_z) < 0.01 * H) & (np.abs(P[:, 0] - xm) < 0.08 * H) & (sign * (P[:, 0] - cx) > 0)
+        above = below = False
         for pc in np.unique(pp[m]):
-            z = P[pp == pc, 2]
-            if min(abs(z.min() - knee_z), abs(z.max() - knee_z)) < 0.04 * H:
-                knee_z = None
-                break
+            q = P[pp == pc]
+            if np.ptp(q[:, 0]) > 2.0 * thigh_w or (sign * (q[:, 0] - cx) <= 0).any():
+                continue
+            lo, hi = float(q[:, 2].min()), float(q[:, 2].max())
+            above |= abs(lo - knee_z) < 0.04 * H and hi > knee_z + 0.08 * H
+            below |= abs(hi - knee_z) < 0.04 * H and lo < knee_z - 0.08 * H
+        if above and below:
+            knee_z = None
     if knee_z is None:
         knee_z = ankle_z + 0.5 * (hip_z - ankle_z)
     xm = 0.5 * (hip[0] + ankle[0])
@@ -1591,10 +1609,16 @@ def _knee_from_shape(leg_points, hip, ankle, H, dbg=None):
     step = 0.005 * H
     zs = np.arange(ankle[2] + 0.25 * L, ankle[2] + 0.75 * L, step)
     g = []
+    # The leg's side once, then each slice of it (filtering every point per slice took a dense
+    # body 0.8 s a leg).
+    A = leg_points(zs[0] - step, zs[-1] + step)
+    order = np.argsort(A[:, 2])
+    A, az = A[order], A[order, 2]
     for z in zs:
         t = (z - ankle[2]) / L
         xm = ankle[0] + t * (hip[0] - ankle[0])
-        q = leg_points(z - step, z + step, xm, 0.08 * H)
+        q = A[np.searchsorted(az, z - step):np.searchsorted(az, z + step, side="right")]
+        q = q[np.abs(q[:, 0] - xm) <= 0.08 * H]
         if len(q) < 6:
             g.append(np.nan)
             continue
@@ -1732,7 +1756,8 @@ def _walk(b, sign, c, tip2):
     return walk, float(np.median([t - bt + 1 for _, bt, t in walk[int(0.15 * n):max(int(0.5 * n), int(0.15 * n) + 1)]]))
 
 
-HEAD_WALK = 0.28  # a walk in from a tip thicker than this (share of height) ran onto a head, not an arm
+HEAD_WALK = 0.31  # walks in from both tips thicker than this (share of height) ran onto a head, not arms
+# (a horned chibi's read 0.33 and 0.34; a blocky soldier's broad arms 0.29 and 0.48)
 LEVEL = 15  # degrees from horizontal within which an arm walked in from its hand is held out level
 
 
@@ -2308,6 +2333,17 @@ def _palm_normal(u, pca_n, sign=1, flat=True):
 # --- hands -------------------------------------------------------------------------------------
 
 
+def _walled(P, p, r):
+    """Surface of P in every one of the six axis directions from p, within r of the ray: p is
+    inside what P closes round (`_inside` against a chosen set of points)."""
+    d = P - p
+    for ax in range(3):
+        off = np.linalg.norm(np.delete(d, ax, axis=1), axis=1) < r
+        if not (off & (d[:, ax] > 0)).any() or not (off & (d[:, ax] < 0)).any():
+            return False
+    return True
+
+
 def _piece_arm(b, sign, cx, tip2):
     """An arm posed down that is a piece of its own (not the biggest piece, the trunk), long and
     narrow, its inner end nearer the middle than its outer end: (shoulder, fingertip, [], radius,
@@ -2335,6 +2371,12 @@ def _piece_arm(b, sign, cx, tip2):
         ends = [Q[t <= t.min() + 0.08 * L].mean(0), Q[t >= t.max() - 0.08 * L].mean(0)]
         inner, outer = sorted(ends, key=lambda e: abs(e[0] - cx))
         if abs(outer[0] - cx) - abs(inner[0] - cx) < 0.05 * H or inner[2] < outer[2]:
+            continue
+        # Its inner end in or against the trunk, a piece across the body's middle: a sword or a
+        # staff held pointing down and out ends in the hand.
+        others = pp != pc
+        touch = np.unique(pp[(np.linalg.norm(P - inner, axis=1) < 0.03 * H) & others])
+        if not any(P[pp == q, 0].min() < cx < P[pp == q, 0].max() for q in touch) and not _walled(P[others], inner, 2.0 * b.vs):
             continue
         if best is None or L > best[0]:
             best = (L, inner, outer, rad)
