@@ -1135,6 +1135,8 @@ def joints_check(a):
             if jn is None:
                 continue
             key = f"{jn}.{side}" if side else jn
+            if jn in ("hip", "knee"):  # a Rigifier rig posed the variants: their hips and knees are its guess
+                continue                # (unscored in evals/rig too, 2026-11-10)
             if key in J:
                 errs[key] = round(float(np.linalg.norm(np.array(J[key]) - np.array(p))) / H, 4)
         worst = sorted(errs.items(), key=lambda kv: -kv[1])[:4]
