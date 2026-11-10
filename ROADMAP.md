@@ -56,4 +56,6 @@ From the council's 0.3 review (Claude Opus 5.5/10, GPT 6.0 Astra 6/10), each gua
 
 ## Later or cut
 
+Retry on defect at click time (check the first rig, try other candidates only when a defect shows): on hold until a candidate rig exists that fixes characters the first rig fails; the proof test (headroom across past versions, then oracle rescues, then the exact retry rule, then held out once) is in the council's 2026-11-10 plan.
+
 Wheels, pistons, wing feather fans, spline-IK tentacles (chains with curl cover them), mechanical auto-hierarchy, rig presets, per-character weight tuning, and one-click fixes in an export check (a warning list comes first). Learned rigging and animation tools are later, per DECISIONS.md.
