@@ -1099,7 +1099,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     _trace("trim, plates, binding, twins", W)
 
     # 5. Clean, and give any vertex left without weights its nearest bone.
-    parted = _hands_off_legs(W, names)
+    parted = _hands_off_legs(W, names, Tw)
     if parted:
         rep.add(f"{parted} points let go of a hand or a leg they lay against")
     W = clean(W, max_influences)
@@ -1461,12 +1461,12 @@ HAND_BONES = ARM_BONES[4:]  # the hand and its fingers
 FOREARM_DOWN = ("forearm", "forearm_twist") + HAND_BONES
 
 
-def _hands_off_legs(W, names):
+def _hands_off_legs(W, names, T=None):
     """No point is skinned to a hand and a leg at once, whatever the steps before left: a hand
     resting on a thigh or in front of the groin shares no joint with it, and the least leg weight
     on a fingertip holds it back when the arm lifts (a tear from the finger to the hip). The side
-    with less weight lets go: forearm and hand against the leg bones, then hand and fingers against
-    the pelvis and spine too. Keeping touching limbs apart (_keep_apart) does this where detection
+    with less weight lets go, a connected patch of such points (edges from triangles T) as one:
+    forearm and hand against the leg bones, then hand and fingers against the pelvis and spine too. Keeping touching limbs apart (_keep_apart) does this where detection
     sliced them; this holds without its marks, and after the steps that share weights between
     points. Returns the number of points changed."""
     base = [n.partition(".")[0].split("_0")[0] for n in names]
@@ -1485,8 +1485,15 @@ def _hands_off_legs(W, names):
             continue
         total = W[both].sum(1)
         rows = W[both]
-        rows[np.ix_(a[both] >= b[both], far)] = 0.0
-        rows[np.ix_(a[both] < b[both], near)] = 0.0
+        arm = a[both] >= b[both]
+        if T is not None:  # a patch of such points goes one way together, or a piece tears in two
+            e = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+            e = e[both[e].all(1)]
+            patch = components(len(W), np.column_stack([e, e[:, 1]]))[both]
+            _, patch = np.unique(patch, return_inverse=True)
+            arm = (np.bincount(patch, a[both]) >= np.bincount(patch, b[both]))[patch]
+        rows[np.ix_(arm, far)] = 0.0
+        rows[np.ix_(~arm, near)] = 0.0
         W[both] = rows * (total / np.maximum(rows.sum(1), 1e-12))[:, None]
         changed |= both
     return int(changed.sum())
