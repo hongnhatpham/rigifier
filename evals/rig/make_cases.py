@@ -224,7 +224,11 @@ def rows(name, source, artist, joints, props, crumple=None, posed=False, pierce=
         # artist rigs from 1.4% below to 6% above it): their true hips are not known, so not scored.
         # Their knees neither: that rig put each knee halfway between the low hip and the ankle (0.229
         # of height), under where the leg narrows (0.26 to 0.27). Climb 15 found it, 2026-11-09.
-        unknown = ["hip.L", "hip.R", "knee.L", "knee.R"] if "stylized" in name and not artist else []
+        # The realistic body's variants too (2026-11-10, climb 19): the same old rig set their hips at
+        # the join, while the artists of seven held-out bodies of that build put the hip 4 to 7% of
+        # height above it. A fixture posed by a Rigifier rig stores that rig's own hips and knees:
+        # a copy of our guess, not an answer. Artist rigs and their posed copies still score both.
+        unknown = ["hip.L", "hip.R", "knee.L", "knee.R"] if not artist else []
         unknown += UNKNOWN_JOINTS.get(name, [])
         out.append({"id": f"{name}/joints", **base, "check": "joints", "max_mean": LINES[joints][0],
                     "max_joint": LINES[joints][1], **({"unknown_joints": unknown} if unknown else {})})
