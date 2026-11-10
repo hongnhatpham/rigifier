@@ -377,7 +377,53 @@ def _heat_parts(context, rig, V, T, names, height):
     return W
 
 
+def _legs_from_trunk(context, rig, V, T, names, height):
+    """A copy of the rig's bones for bone heat with each thigh starting where its leg leaves the
+    trunk (the height of the pelvis bone's base), or None when the thighs start there already.
+
+    A hip joint lies inside the trunk, well above the crotch, and bone heat gives skin to the bone
+    nearest in sight: a thigh bone drawn from the joint took the belly's front and the seat (both
+    thighs two thirds of the skin between the hips, twice their share with the thigh starting at
+    the crotch), a sat-down thigh tore the belt's front, and a hand resting by the groin took the
+    thigh's weight. The joint still turns the leg; only the solve sees the shorter bone.
+
+    Not on a coarse mesh: _hip_tops takes the thigh off its skin above the joint, and its few
+    rings between crotch and joint need the thigh's whole share (a very low-poly body's sit
+    stretched 7 per mille of its edges past 2.5x without it)."""
+    if "pelvis" not in names or "pelvis" not in rig.data.bones:
+        return None
+    if float(np.linalg.norm(V[T[:, 0]] - V[T[:, 1]], axis=1).mean()) > 1.5 * EDGE * height:
+        return None
+    mw = rig.matrix_world
+    heads = {n: np.array(mw @ rig.data.bones[n].head_local) for n in names}
+    tails = {n: np.array(mw @ rig.data.bones[n].tail_local) for n in names}
+    base, cut = heads["pelvis"][2], False
+    for s in ("L", "R"):
+        n = f"thigh.{s}"
+        if n not in heads:
+            continue
+        h, t = heads[n], tails[n]
+        if h[2] - base > 0.01 * height and h[2] > t[2]:
+            heads[n] = h + min((h[2] - base) / (h[2] - t[2]), 0.5) * (t - h)
+            cut = True
+    if not cut:
+        return None
+    return _armature(context, heads, tails, {n for n in names if helper(rig.data.bones[n].get(ROLE, ""))})
+
+
 def _heat_used(context, rig, V, T, names, height):
+    cut = _legs_from_trunk(context, rig, V, T, names, height)
+    if cut is None:
+        return _heat_on(context, rig, V, T, names, height)
+    try:
+        return _heat_on(context, cut, V, T, names, height)
+    finally:
+        arm = cut.data
+        bpy.data.objects.remove(cut, do_unlink=True)
+        bpy.data.armatures.remove(arm)
+
+
+def _heat_on(context, rig, V, T, names, height):
     ob = mesh_object(context, "rf_solve", V, T)
     W = np.zeros((len(V), len(names)), np.float64)
     keep_deform = {b.name: b.use_deform for b in rig.data.bones}
