@@ -227,8 +227,11 @@ def rows(name, source, artist, joints, props, crumple=None, posed=False, pierce=
         # The realistic body's variants too (2026-11-10, climb 19): the same old rig set their hips at
         # the join, while the artists of seven held-out bodies of that build put the hip 4 to 7% of
         # height above it. A fixture posed by a Rigifier rig stores that rig's own hips and knees:
-        # a copy of our guess, not an answer. Artist rigs and their posed copies still score both.
-        unknown = ["hip.L", "hip.R", "knee.L", "knee.R"] if not artist else []
+        # a copy of our guess, not an answer. Artist rigs and their posed copies (which keep the
+        # artist's joints) still score both.
+        ours = not artist and name.startswith(("male_realistic", "male_stylized", "female_stylized",
+                                               "male_blockout", "female_blockout"))
+        unknown = ["hip.L", "hip.R", "knee.L", "knee.R"] if ours else []
         unknown += UNKNOWN_JOINTS.get(name, [])
         out.append({"id": f"{name}/joints", **base, "check": "joints", "max_mean": LINES[joints][0],
                     "max_joint": LINES[joints][1], **({"unknown_joints": unknown} if unknown else {})})
