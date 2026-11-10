@@ -1771,7 +1771,8 @@ TRACE_SUNK = 0.06  # nor one whose shoulder lies this far (share of height) down
 
 
 def _cut_near(b, q, u, reach):
-    """Curves where the plane through q square to u cuts the mesh near q (`_slice_loops`, with ids)."""
+    """Curves where the plane through q square to u cuts the mesh near q (`_slice_loops`, with ids):
+    the triangles whose bounding ball comes within `reach` of q."""
     if getattr(b, "_tri_ball", None) is None:
         b.piece(0)
         A = b._sliceable[0]
@@ -1779,10 +1780,16 @@ def _cut_near(b, q, u, reach):
         b._tri_ball = (cen, np.linalg.norm(A - cen[:, None, :], axis=2).max(1))
     A, tri, _, Vh = b._sliceable
     cen, rad = b._tri_ball
-    m = np.linalg.norm(cen - q, axis=1) < reach + rad
-    if m.sum() < 4:
+    # The triangles within 0.02 of the height more, kept while the trace stays within that of where
+    # they were gathered: the same triangles, in the same order, as testing all of them every step.
+    near = getattr(b, "_tri_near", None)
+    if near is None or near[2] != reach or np.linalg.norm(q - near[0]) > 0.02 * b.H:
+        near = (q, np.flatnonzero(np.linalg.norm(cen - q, axis=1) < reach + rad + 0.02 * b.H), reach)
+        b._tri_near = near
+    idx = near[1][np.linalg.norm(cen[near[1]] - q, axis=1) < reach + rad[near[1]]]
+    if len(idx) < 4:
         return []
-    return _slice_loops(A[m], tri[m], (A[m] - q) @ u, 0.0, "id", Vh)
+    return _slice_loops(A[idx], tri[idx], (A[idx] - q) @ u, 0.0, "id", Vh)
 
 
 def _follow(b, p, u, n_max, stop=None, gap=0.0, marks=None):
