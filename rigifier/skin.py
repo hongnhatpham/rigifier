@@ -2244,7 +2244,6 @@ def _past_trunk(W, P, others, piece, trunk, heated, Vb, Tb, bi, rig, names):
 
 CORE = 0.9  # least share of a thigh's or shin's middle skin its bone carries
 CORE_FADE = (0.15, 0.3)  # that share fades in from this far along the bone (from either end) to full
-BOX_LEG = 0.85  # a leg bone whose middle points' longest edges pass this share of it is a block, not a tube
 ARM_HANG = 40  # degrees below level past which an upper arm hangs by the body and keeps bone heat's middle
 
 
@@ -2293,11 +2292,9 @@ def _limb_cores(W, P, T, rig, names, stiff=None, arms=None, own_skin=None):
         u = ((P - h) @ d) / max(d @ d, 1e-12)
         mid = np.minimum(u, 1 - u)
         rows = np.flatnonzero((mid > CORE_FADE[0]) & (True if stiff is None else ~stiff) & (True if kind in legs else arms))
-        # A limb of a few long edges (a box leg, its points' longest edges 0.86 to 1.4 of the bone)
-        # has no rings to carry the blends at its ends; a game character's (0.3 to 0.45) has. A coarse
-        # game leg's two or three rings (0.5 to 0.84) still bend at the knee: its shin lagged 2.4% of
-        # the height and its seat collapsed when left to bone heat, so legs take up to BOX_LEG.
-        if len(rows) < 8 or np.median(span[rows]) > (BOX_LEG if kind in legs else 0.5) * np.linalg.norm(d):
+        # A thigh of a few long edges (a box leg, its points' longest edges 0.86 to 1.4 of the bone)
+        # has no rings to carry the blends at its ends; a game character's (0.3 to 0.45) has.
+        if len(rows) < 8 or np.median(span[rows]) > 0.5 * np.linalg.norm(d):
             continue
         own = np.linalg.norm(P[rows] - (h + np.clip(u[rows], 0, 1)[:, None] * d), axis=1)
         other = np.full(len(rows), np.inf)
