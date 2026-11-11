@@ -161,29 +161,31 @@ def _pole_angle(base, ik, pole):
 BEND_MAX = math.radians(160)  # the most a knee or elbow folds under IK
 PREBEND = math.radians(2)  # where the IK solver starts folding a knee or elbow from
 
-
 def _hinge(rig, lower_pb, upper, lower, pole, root, target):
     """Let the IK fold the knee or elbow only about its own X axis and only the way a body bends
     (the joint toward the pole: knees forward, elbows back), whatever the rest pose: a leg left
     straight, or bent a little backwards, otherwise folded either way. `root` sits where the limb
     starts, `target` is what its IK reaches for."""
-    u = (upper.tail_local - upper.head_local).normalized()
-    lo = (lower.tail_local - lower.head_local).normalized()
+    R = lower.matrix_local.to_3x3()
     out = pole - lower.head_local  # from the joint toward the pole
-    z = lower.matrix_local.to_3x3().col[2]
     # A turn about +X carries the tail toward +Z; a body moves the tail away from the pole.
-    way = -1.0 if z.dot(out) > 0 else 1.0
-    side = lo - u * lo.dot(u)
-    rest = u.angle(lo) if side.length < 1e-9 or side.dot(out) < 0 else -u.angle(lo)  # bent the body's way at rest
-    lo_bend, hi_bend = min(rest, 0.0) - rest, BEND_MAX - rest  # how much more it may fold (the body's way)
-    lower_pb.lock_ik_y = lower_pb.lock_ik_z = True
-    lower_pb.use_ik_limit_x = True
-    lower_pb.ik_min_x, lower_pb.ik_max_x = sorted((way * lo_bend, way * hi_bend))
+    way = -1.0 if R.col[2].dot(out) > 0 else 1.0
+    # The turns about X and Z that line the lower bone up with the upper one (straighten the limb).
+    u = R.inverted() @ (upper.tail_local - upper.head_local).normalized()
+    x_straight = math.atan2(u.z, u.y)  # the turn about X that lines it up with the upper bone
+    fold = -way * x_straight  # how far it is folded the body's way at rest (below 0: backwards)
+    # Every setting is set, not only the ones turned on: a rebuilt bone keeps the old pose channel
+    # of its name. Left free to turn sideways, a knee bent a little backwards settled there.
+    lower_pb.lock_ik_x, lower_pb.lock_ik_y, lower_pb.lock_ik_z = False, True, True
+    lower_pb.use_ik_limit_x, lower_pb.use_ik_limit_y, lower_pb.use_ik_limit_z = True, False, False
+    lower_pb.ik_min_x, lower_pb.ik_max_x = sorted((x_straight + way * min(0.0, fold), x_straight + way * BEND_MAX))
     # The solver starts from the bone's own pose: from dead straight it has no way to turn, and the
-    # limb stays straight short of its target. A slight fold the body's way gives it one, as the
-    # target comes in from the limb's rest reach (none at rest, so the rest pose stays exact), held
-    # by a driver so Clear Pose cannot undo it.
+    # limb stays straight short of its target; from a knee bent a little backwards, it folds further
+    # backwards into its limit and stalls. So as the target comes in from the limb's rest reach it
+    # starts from a slight fold the body's way past straight (none at rest, so the rest pose stays
+    # exact), held by a driver so Clear Pose cannot undo it.
     reach = (lower.tail_local - upper.head_local).length
+    start = (x_straight if fold < 0 else 0.0) + way * PREBEND
     lower_pb.rotation_mode = "XYZ"
     lower_pb.driver_remove("rotation_euler", 0)
     fc = lower_pb.driver_add("rotation_euler", 0)
@@ -193,7 +195,7 @@ def _hinge(rig, lower_pb, upper, lower, pole, root, target):
     v.name, v.type = "d", "LOC_DIFF"
     for t, bone in zip(v.targets, (root, target)):
         t.id, t.bone_target = rig, bone
-    d.expression = f"{way:.0f} * clamp(({reach:.6f} - d) * {PREBEND / (0.02 * reach):.4f}, 0, {PREBEND:.4f})"
+    d.expression = f"{start:.5f} * clamp(({reach:.6f} - d) * {1 / (0.02 * reach):.4f}, 0, 1)"
 
 
 def _auto_stretch(rig, pb, bones, chain, root, target, ctl):
@@ -206,6 +208,7 @@ def _auto_stretch(rig, pb, bones, chain, root, target, ctl):
     for i, n in enumerate(chain):
         if i:  # the lower bone takes its own stretch, not its parent's along the parent's axis
             pb[n].bone.inherit_scale = "NONE"
+        pb[n].driver_remove("scale", 1)  # a rebuilt bone keeps the driver of its name
         fc = pb[n].driver_add("scale", 1)
         d = fc.driver
         d.type = "SCRIPTED"
