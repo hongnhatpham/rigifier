@@ -134,7 +134,7 @@ POSED = {
 POSED_FIXTURES = {"female_blockout_arms_down": ("female_blockout", 75)}
 # Their cases: rigs, the two arm poses, interpenetration, weights and joints (another rigger's joints:
 # the ARTIST line). The other poses, controls and export add time and little the originals miss.
-POSED_POSES = ("arms_up", "reach")
+POSED_POSES = ("arms_up", "reach", "arm_roll")
 CHARACTERS.update({n: (f"posed/{n}.blend", False, CHARACTERS[b][2], None) for n, (b, _) in POSED.items()})
 # The sentinel bench (`python tools/hp.py bench --sentinel`): every case of a fixed stratified set,
 # about 6 minutes on the HP against 17 for the suite, as a first filter for a climb's step:
@@ -151,7 +151,12 @@ UPRIGHT = {}
 # Artist rigs whose bone for a joint is not that joint (oga_grapple_girl's "Shoulder" bones start at
 # the middle of the chest: a clavicle): not scored.
 UNKNOWN_JOINTS = {"oga_grapple_girl": ["shoulder.L", "shoulder.R"]}
-POSES = ("arms_up", "reach", "squat", "twist", "sit", "kick_side")
+POSES = ("arms_up", "reach", "squat", "twist", "sit", "kick_side", "arm_roll")
+# The shoulder's own regions (measure.py's REGIONS) in the arm poses: the worst stretch of an edge
+# on the top of the shoulder and in the armpit, either side (key 21). Calibrated on renders: see
+# evals/rig/README.md.
+REGION_LINES = {"arms_up": {"shoulder_top": 3.0, "armpit": 3.5}, "reach": {"shoulder_top": 2.5, "armpit": 2.5},
+                "arm_roll": {"shoulder_top": 2.0, "armpit": 2.0}}
 POSE_LINES = {
     # No tear or gap longer than 1% of height (always visible: a wrist, a sleeve, hair blowing out,
     # an armpit opening), at most 20 between 0.4% and 1% (a few hide in folds; a cluster creases).
@@ -210,7 +215,8 @@ def rows(name, source, artist, joints, props, crumple=None, posed=False, pierce=
             **({"props": props} if props else {}), **({"upright_x": UPRIGHT[name]} if name in UPRIGHT else {}),
             **({"poses": list(POSED_POSES), "animator": False, "export": False} if posed else {})}
     out = [{"id": f"{name}/rigs", **base, "check": "rigs"}]
-    out += [{"id": f"{name}/{p}", **base, "check": "pose", "pose": p, **POSE_LINES} for p in base.get("poses", POSES)]
+    out += [{"id": f"{name}/{p}", **base, "check": "pose", "pose": p, **POSE_LINES,
+             **({"max_region": REGION_LINES[p]} if p in REGION_LINES else {})} for p in base.get("poses", POSES)]
     if crumple and not posed:  # its own case, so a pose that already fails cannot crumple more unseen
         out.append({"id": f"{name}/crumple", **base, "check": "crumple", "ref": crumple[0], "total": CRUMPLE_TOTAL,
                     "pose_growth": CRUMPLE_POSE, "floor": crumple[1]})

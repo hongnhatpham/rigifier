@@ -129,8 +129,8 @@ def pose_values(rig, kind):
     if kind == "arms_up":
         for s, sign in SIDES:
             a = _below_horizon(rig, f"upperarm.{s}")
+            # The shoulder is the rig's to lift (since key 21): no hand turn of the clavicle.
             out[f"c_upperarm_fk.{s}"] = ("rot", _local(rig, f"upperarm.{s}", (0, -sign, 0), a + rad(70)))
-            out[f"c_clavicle.{s}"] = ("rot", _local(rig, f"clavicle.{s}", (0, -sign, 0), rad(15)))
             out[f"c_forearm_fk.{s}"] = ("rot", _local(rig, f"forearm.{s}", (0, -sign, 0), rad(10)))
     elif kind == "reach":
         for s, sign in SIDES:
@@ -167,10 +167,22 @@ def pose_values(rig, kind):
     elif kind == "kick_side":  # the left leg raised to the side
         ik["leg"] = 0.0
         out["c_thigh_fk.L"] = ("rot", _local(rig, "thigh.L", (0, 1, 0), -rad(60)))
+    elif kind == "arm_roll":  # each upper arm rolled outward 60 degrees about itself, elbow bent
+        for s, sign in SIDES:
+            out[f"c_upperarm_fk.{s}"] = ("rot", Quaternion((0, 1, 0), sign * rad(60)))
+            out[f"c_forearm_fk.{s}"] = ("rot", Quaternion((1, 0, 0), -rad(60)))
     return out, ik
 
 
-POSES = ("arms_up", "reach", "squat", "twist", "sit", "kick_side")
+POSES = ("arms_up", "reach", "squat", "twist", "sit", "kick_side", "arm_roll")
+# The shoulder follows the arm (key 21): raised, the clavicle's tail rises at least SHOULDER_RISE of
+# what the elbow rose; reaching, it comes forward at least SHOULDER_FORWARD of what the elbow did.
+# A shoulder that stays put (the rig before the automatic shoulder) reads 0; the automatic one
+# 0.16 to 0.19 and 0.15 to 0.2 on the characters it was calibrated on.
+SHOULDER_RISE, SHOULDER_FORWARD = 0.08, 0.08
+# Rolled 60 degrees, the deltoid's cap (skin a twentieth to a quarter of the way down the upper arm)
+# turns at most CAP_ROLL of the roll: without a twist helper it turned 0.6 to 0.75 with the arm.
+CAP_ROLL = 0.5
 
 
 def _dir(rig, name):
@@ -248,6 +260,21 @@ def reached(rig, kind, rest_hips):
     elif kind == "kick_side":
         got["thigh.L raised"] = _angle(_dir(rig, "thigh.L"), down)
         need["thigh.L raised"] = 50
+    elif kind == "arm_roll":
+        for s in "LR":
+            got[f"upperarm.{s} roll"] = _relative_turn(rig, f"upperarm.{s}", f"clavicle.{s}")
+            need[f"upperarm.{s} roll"] = 50
+    if kind in ("arms_up", "reach"):
+        mw = rig.matrix_world
+        for s in "LR":
+            pb, b = rig.pose.bones, rig.data.bones
+            sh = (mw @ pb[f"clavicle.{s}"].tail) - (mw @ b[f"clavicle.{s}"].tail_local)
+            el = (mw @ pb[f"upperarm.{s}"].tail) - (mw @ b[f"upperarm.{s}"].tail_local)
+            k = 2 if kind == "arms_up" else 1
+            sign = 1 if kind == "arms_up" else -1  # up, or forward (-Y)
+            name = f"shoulder.{s} {'rise' if kind == 'arms_up' else 'forward'} share"
+            got[name] = sign * sh[k] / max(sign * el[k], 1e-9)
+            need[name] = SHOULDER_RISE if kind == "arms_up" else SHOULDER_FORWARD
     short = sorted(k for k in need if got[k] < need[k])
     return {k: round(v, 3) for k, v in got.items()}, short
 
@@ -818,6 +845,33 @@ REGIONS = {"armpit": ("upperarm", ("clavicle", "spine_03")), "shoulder_top": ("u
 HELPS = {"forearm_twist": "forearm", "upperarm_twist": "upperarm", "upperarm_swing": "upperarm", "thigh_swing": "thigh"}
 
 
+def cap_roll(rig, s, P0, P):
+    """How much of the upper arm's roll (about itself, since rest) the skin of the deltoid's cap takes:
+    the median turn about the arm's axis of points a twentieth to a quarter of the way down it,
+    within 0.6 of its length of the axis. None when the arm did not roll or has no skin there."""
+    mw = rig.matrix_world
+    b, p = rig.data.bones[f"upperarm.{s}"], rig.pose.bones[f"upperarm.{s}"]
+    J, E = np.array(mw @ b.head_local), np.array(mw @ b.tail_local)
+    d = E - J
+    L = float(np.linalg.norm(d))
+    u = d / max(L, 1e-12)
+    q = (p.matrix.to_3x3() @ b.matrix_local.to_3x3().inverted()).to_quaternion()
+    if q.angle < 1e-3:
+        return None
+    roll = q.angle * (1 if Vector(q.axis).dot(Vector(u)) >= 0 else -1)
+    x = (P0 - J) @ u / L
+    rad = P0 - J - np.outer((P0 - J) @ u, u)
+    rr = np.linalg.norm(rad, axis=1)
+    sel = (x > 0.05) & (x < 0.25) & (rr < 0.6 * L) & (rr > 1e-9)
+    if sel.sum() < 4 or abs(roll) < 1e-3:
+        return None
+    a = rad[sel] / rr[sel, None]
+    c = P[sel] - J - np.outer((P[sel] - J) @ u, u)  # the arm's direction stays put in this pose
+    c /= np.maximum(np.linalg.norm(c, axis=1), 1e-12)[:, None]
+    ang = np.arctan2(np.cross(a, c) @ u, np.einsum("ij,ij->i", a, c))
+    return float(np.median(ang) / roll)
+
+
 def regions(rig, meshes, P0, F, TF, EF, E):
     """{region.side: (its points, its edges (both ends in it), its two-face edges (both faces in it))}."""
     mw = rig.matrix_world
@@ -1083,6 +1137,13 @@ def deform(rig, meshes, height, poses=POSES):
         if len(P) != len(P0):
             res[kind] = {"error": "vertex count changed while posing"}
             continue
+        if kind == "arm_roll":
+            for s in "LR":
+                share = cap_roll(rig, s, P0, P)
+                if share is not None:
+                    got[f"cap.{s} roll kept off"] = round(1.0 - share, 3)
+                    if share > CAP_ROLL:
+                        short.append(f"cap.{s} roll kept off")
         L = np.linalg.norm(P[E[:, 0]] - P[E[:, 1]], axis=1)
         ratio = L / L0
         raw = ratio > 3.0

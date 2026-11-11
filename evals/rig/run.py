@@ -7,7 +7,7 @@ single rig. Test data lives in RIGIFIER_TESTDATA (default D:\\dev-space\\_downlo
 Checks (millimetre lines scale with the character's height, measured from its meshes):
   rigs       Rig Character makes a rig with no error, skins every visible mesh, keeps their points,
              and agrees with the measured height within 10%
-  pose       one test pose (arms_up, reach, squat, twist, sit, kick_side, frozen in measure.py):
+  pose       one test pose (arms_up, reach, squat, twist, sit, kick_side, arm_roll, frozen in measure.py):
              the deform bones reach it; tears (edges stretched past 3x, or past 1.5x what an ideal
              bend of the pose stretches them to when that is more; measure.py's Ideal) and gaps
              (points on two pieces that touched at rest, or the two sides of a split seam, pulling
@@ -140,6 +140,11 @@ def judge(case, m):
             bad.append(f"{s['stretched_permille']} per mille of edges stretched past 2.5x")
         if s["rigid_bent"] > case["max_rigid_bent"]:
             bad.append(f"{s['rigid_bent']} of {s['small_pieces']} small pieces bend: {s['bent_pieces']}")
+        for region, line in case.get("max_region", {}).items():
+            for side in "LR":
+                got = (s.get("regions", {}).get(f"{region}.{side}") or [None])[0]
+                if got is not None and got > line:
+                    bad.append(f"{region}.{side} stretches {got}x (line {line}x)")
         if s["collapsed_permille"] > case["max_collapsed"] or s["smeared_permille"] > case["max_smeared"]:
             bad.append(f"surface collapsed {s['collapsed_permille']}, smeared {s['smeared_permille']} per mille "
                        f"(lines {case['max_collapsed']}, {case['max_smeared']})")
