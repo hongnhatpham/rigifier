@@ -642,6 +642,39 @@ def clean(W, k, floor=0.01):
     return np.divide(W, s, out=np.zeros_like(W), where=s > 0)
 
 
+CLEAN_RINGS = 3  # rings over which a crowded point's bones are ranked together with its neighbours'
+CLEAN_FADE = 0.15  # a bone this close (share of the point's largest) above the cut fades out
+
+
+def clean_together(W, T, k, floor=0.01):
+    """clean(), with the bones a crowded point keeps chosen together with its neighbours.
+
+    Where more than k bones meet (the back of the armpit: three spine bones, the clavicle, the
+    shoulder helper and the arm), clean() cut each point to its own k largest, so neighbours kept
+    different bones and the back-to-arm blend stepped over one edge (generated_tnc: from 0.13 to
+    0.24 of the back's share, 37 tears raising the arms; 10 with this). Here a crowded point ranks
+    the bones it holds by their weight smoothed over CLEAN_RINGS rings of its surface, so a patch
+    drops the same bone, and a bone ranked near the cut fades out (by how far its smoothed weight is
+    above the first one cut, over CLEAN_FADE of the point's largest) instead of stepping. Points
+    with k bones or fewer are cut as clean() cuts them."""
+    tot = W.sum(1, keepdims=True)
+    Wn = np.divide(W, tot, out=np.zeros_like(W), where=tot > 0)
+    crowded = (Wn > 0).sum(1) > k
+    if W.shape[1] <= k or not crowded.any():
+        return clean(Wn, k, floor)
+    S = Wn.copy()
+    e = _edges(T)
+    _relax(S, T, _rings(T, crowded, CLEAN_RINGS, e), 2 * CLEAN_RINGS, e=e)
+    rows = np.flatnonzero(crowded)
+    held = Wn[rows] > 0
+    Sr = np.where(held, S[rows], 0.0)
+    cut = -np.partition(-Sr, k, axis=1)[:, k:k + 1]  # the largest smoothed weight that does not fit
+    top = Sr.max(1, keepdims=True)
+    f = np.clip((Sr - cut) / np.maximum(CLEAN_FADE * top, 1e-12), 0.0, 1.0)
+    Wn[rows] = Wn[rows] * f
+    return clean(Wn, k, floor)
+
+
 def _inside(bvh, tri_piece, p, dirs):
     """Pieces that contain point p, by ray parity voted over several directions."""
     votes = {}
@@ -1113,7 +1146,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     if parted:
         rep.add(f"{parted} points let go of a hand or a leg they lay against")
     _trace("hands off legs", W)
-    W = clean(W, max_influences)
+    W = clean_together(W, Tw, max_influences)
     empty = W.sum(1) == 0
     if empty.any():
         owner = nearest_bone(Vw[empty], _bone_segments(rig, names))
@@ -2401,6 +2434,7 @@ def _twist_ramp(W, P, rig, names):
 UPPER_TWIST = (0.25, 0.85)  # along the upper arm: skin before here rides the twist helper alone, after it the arm
 UPPER_TWIST_REACH = (1.3, 2.2)  # off the arm's axis, in arm radii, over which skin stops taking the helper
 UPPER_TWIST_IN = (-0.15, 0.0)  # and toward the body past the shoulder (upper arm lengths)
+UPPER_TWIST_CROWD = 0.05  # the trunk's third largest weight at which a point takes none of the helper
 
 
 def _smooth(x):
@@ -2423,6 +2457,8 @@ def _upperarm_twist(W, P, rig, names, mask, max_influences=4):
     col = {n: j for j, n in enumerate(names)}
     mw = rig.matrix_world
     lo, hi = UPPER_TWIST
+    trunk = np.array([n.partition(".")[0] in ("pelvis", "spine_01", "spine_02", "spine_03", "neck", "clavicle")
+                      for n in names])
     for s in ("L", "R"):
         u, t = col.get(f"upperarm.{s}"), col.get(f"upperarm_twist.{s}")
         if u is None or t is None:
@@ -2445,6 +2481,11 @@ def _upperarm_twist(W, P, rig, names, mask, max_influences=4):
         R = float(np.percentile(rho[own], 75)) if own.sum() >= 3 else 0.2 * float(np.linalg.norm(d))
         f = 1 - _smooth((rho / R - UPPER_TWIST_REACH[0]) / (UPPER_TWIST_REACH[1] - UPPER_TWIST_REACH[0]))
         f *= _smooth((x - UPPER_TWIST_IN[0]) / (UPPER_TWIST_IN[1] - UPPER_TWIST_IN[0]))
+        # Nor where the trunk already holds three bones (two or three spine bones and the clavicle
+        # at the back of the armpit): a sixth bone there only crowds the clean-up. A fade on the
+        # trunk's third largest weight, not a gate per point.
+        third = -np.partition(-W[:, trunk], 2, axis=1)[:, 2] / np.maximum(W.sum(1), 1e-12) if trunk.sum() >= 3 else 0.0
+        f *= 1 - _smooth(third / UPPER_TWIST_CROWD)
         h = (1 - r) * f  # the helper's share of the arm's weight
         m = mask & (W[:, u] + W[:, t] > 0)
         total = W[m, u] + W[m, t]
