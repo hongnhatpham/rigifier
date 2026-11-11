@@ -427,7 +427,7 @@ def bend_check(rig):
     """With the IK targets pulled in (each foot raised a third of the leg, each hand drawn halfway to
     its shoulder), how far each knee goes forward and each elbow back of the line from the limb's
     root to its end, as a share of height: positive is the way the rig's limbs bend (a body's, or
-    backwards where the rig says its knees or elbows bend back: rf_knees_back, rf_elbows_back)."""
+    backwards where the rig says that side's knee or elbow bends back: rf_bend_back)."""
     ctx = bpy.context
     pb, b = rig.pose.bones, rig.data.bones
     h = float(rig["rf_height"])
@@ -450,7 +450,7 @@ def bend_check(rig):
         for joint, upper, lower, way in (("knee", "thigh", "shin", -1), ("elbow", "upperarm", "forearm", 1)):
             a, c, k = pb[f"{upper}.{s}"].head, pb[f"{lower}.{s}"].tail, pb[f"{upper}.{s}"].tail
             off = k - (a + (c - a) * ((k - a).dot(c - a) / max((c - a).length_squared, 1e-12)))
-            back = rig.get("rf_knees_back" if joint == "knee" else "rf_elbows_back")  # as the controls decided
+            back = dict(rig.get("rf_bend_back", {})).get(f"{'leg' if joint == 'knee' else 'arm'}.{s}")  # as the controls decided
             out[f"{joint}.{s}"] = round(way * (-1 if back else 1) * off.y / h, 4)  # positive: the rig's own way
     _clear_pose(rig)
     controls.set_ik(rig, "arm", 0)
@@ -683,19 +683,36 @@ STRETCH_FRAME = 80  # past the test motion: the left foot pulled out of the leg'
 
 
 def _key_stretch(rig):
-    """Key the left IK foot control past the leg's full reach at STRETCH_FRAME (held as it was up to
-    frame 75), so the export check sees a stretched leg: engines that drop the deform bones' scale
+    """Key the rest pose with the left IK foot control past the leg's full reach at STRETCH_FRAME
+    (every control held as it was up to frame 75), so the export check sees a stretched leg: engines that drop the deform bones' scale
     (Unity's Humanoid does) would put the ankle where the unstretched leg ends. Returns the stretch
     (thigh length over its rest length, less one) at that frame."""
-    pb = rig.pose.bones["c_foot_ik.L"]
-    leg = rig.data.bones["thigh.L"].length + rig.data.bones["shin.L"].length
+    ctl = [p for p in rig.pose.bones if p.name.startswith("c_")]
+
+    def key_all(frame):
+        for p in ctl:
+            p.keyframe_insert("location", frame=frame)
+            p.keyframe_insert({"QUATERNION": "rotation_quaternion", "AXIS_ANGLE": "rotation_axis_angle"}.get(
+                p.rotation_mode, "rotation_euler"), frame=frame)
+            p.keyframe_insert("scale", frame=frame)
+            if "ik" in p:
+                p.keyframe_insert('["ik"]', frame=frame)
+
     scene = bpy.context.scene
     scene.frame_set(75)
-    pb.keyframe_insert("location", frame=75)
+    key_all(75)  # every control held as the clip left it
+    # Then the rest pose, the left leg in IK with its foot pulled 8% of the leg past its reach (the
+    # clip may end with the legs in FK, where moving the IK foot stretches nothing).
+    _clear_pose(rig)
+    pb = rig.pose.bones["c_foot_ik.L"]
+    pb["ik"] = 1.0
+    pb.location = (0.0, 0.0, 0.0)
+    bpy.context.view_layer.update()
+    leg = rig.data.bones["thigh.L"].length + rig.data.bones["shin.L"].length
     m = pb.matrix.copy()
     m.translation.z -= 0.08 * leg
     pb.matrix = m
-    pb.keyframe_insert("location", frame=STRETCH_FRAME)
+    key_all(STRETCH_FRAME)
     scene.frame_set(STRETCH_FRAME)
     t = rig.pose.bones["thigh.L"]
     return round((t.tail - t.head).length / rig.data.bones["thigh.L"].length - 1, 4)
@@ -748,13 +765,15 @@ def do_export(a):
     r = next(o for o in bpy.data.objects if pipeline.is_rig(o))
     results = {}
     for engine in a["engines"]:
-        want = None
+        want = ref = stretch = None
         if a.get("keyer"):  # the caller keys its own motion and says which frames it fills
             frames = a["keyer"](r)
             act = r.animation_data.action
             act.name = "TestMotion_export"
             act.use_fake_user = True
-            want = _pose_positions(r, engine, frames)
+            stretch = _key_stretch(r)  # and one frame after it with the left leg stretched
+            want = _pose_positions(r, engine, list(frames) + [STRETCH_FRAME])
+            ref = _stretch_reference(r, engine)
             bpy.context.scene.frame_set(frames[0])
         elif a.get("motion"):
             motion.start(bpy.context, r)
@@ -769,8 +788,8 @@ def do_export(a):
         lines = export.export(bpy.context, r, engine, path)
         if a.get("motion") or a.get("keyer"):  # export() stopped the motion; the export keeps its own copy
             r.animation_data.action = None
-        results[engine] = {"lines": lines, "check": _reimport(path, want, ref if a.get("motion") else None)}
-        if a.get("motion"):
+        results[engine] = {"lines": lines, "check": _reimport(path, want, ref)}
+        if stretch is not None:
             results[engine]["check"]["leg_stretched"] = stretch  # how far frame STRETCH_FRAME lengthens it
         log(engine, json.dumps(results[engine]["check"]))
         for act in list(bpy.data.actions):
@@ -1265,6 +1284,72 @@ def workflow_check(a):
                                   and float(np.abs(rest - before).max()) < 1e-4 * H
                                   and float(np.abs(turned - rest).max()) < 1e-4 * H
                                   and max(v[0] for v in rest_drift(r).values()) < 1e-4 * H)
+    old.pose.bones["bone"].rotation_euler = (0, 0, 0)
+    # 12. A mesh under an Empty that hangs from the old armature: it leaves that chain too, and the
+    # old armature turning moves it 0 mm.
+    empty = bpy.data.objects.new("holder", None)
+    bpy.context.scene.collection.objects.link(empty)
+    empty.parent = old
+    mw = body.matrix_world.copy()
+    body.parent = empty
+    body.matrix_world = mw
+    bpy.context.view_layer.update()
+    pipeline.rig_character(bpy.context, pipeline.skinned_meshes(r))
+    bpy.context.view_layer.update()
+    rest = _deformed_points([body])
+    old.rotation_euler = (0.4, 0.3, 0)
+    bpy.context.view_layer.update()
+    moved = float(np.abs(_deformed_points([body]) - rest).max())
+    out["under_empty_moved_mm"] = round(moved * 1000, 4)
+    out["under_empty_left"] = body.parent == r and moved < 1e-4 * H
+    old.rotation_euler = (0, 0, 0)
+    bpy.context.view_layer.update()
+    # 13. Skinning that finds nothing to skin puts back what it took: a faceless mesh on the old
+    # armature's bone keeps that parent, its place and its Armature modifier.
+    me = bpy.data.meshes.new("points")
+    me.from_pydata([(0, 0, 0.5 * H), (0.1 * H, 0, 0.5 * H)], [], [])
+    pts = bpy.data.objects.new("points", me)
+    bpy.context.scene.collection.objects.link(pts)
+    pts.parent, pts.parent_type, pts.parent_bone = old, "BONE", "bone"
+    pm = pts.modifiers.new("old_skin", "ARMATURE")
+    pm.object = old
+    bpy.context.view_layer.update()
+    before_mw = pts.matrix_world.copy()
+    from rigifier import skin as rskin
+    try:
+        rskin.skin(bpy.context, r, [pts])
+        refused = False
+    except RuntimeError:
+        refused = True
+    bpy.context.view_layer.update()
+    out["nothing_to_skin_restores"] = (refused and pts.parent == old and pts.parent_type == "BONE"
+                                       and pts.parent_bone == "bone" and pm.show_viewport and pm.show_render
+                                       and max(abs(x - y) for r1, r2 in zip(pts.matrix_world, before_mw)
+                                               for x, y in zip(r1, r2)) < 1e-6)
+    # 14. Each side follows its own rest bend at a first build (an asymmetric character: one knee
+    # bent back, the other not), and Re-rig Character decides afresh.
+    pipeline.edit_joints(bpy.context, r)
+    r.data.use_mirror_x = False
+    ed = r.data.edit_bones
+    th, sh = ed["thigh.L"], ed["shin.L"]
+    a0, c0 = th.head.copy(), sh.tail.copy()
+    k = a0 + (c0 - a0) * 0.5
+    k.y += math.tan(math.radians(25)) * (c0 - a0).length / 2  # the left knee about 50 degrees back
+    sh.head = k
+    th.tail = k
+    pipeline.forget_bends(r)  # as at a first build: nothing decided yet
+    pipeline.apply_joints(bpy.context, r)
+    sides = {k: bool(v) for k, v in dict(r.get("rf_bend_back", {})).items()}
+    bends = bend_check(r)
+    out["asymmetric_sides"] = sides
+    out["asymmetric_each_own_way"] = (sides.get("leg.L") is True and sides.get("leg.R") is False
+                                      and min(bends["knee.L"], bends["knee.R"]) > 0.02
+                                      and not r["rf_knees_back"])
+    r["rf_bend_back"] = {"leg.L": True, "leg.R": True, "arm.L": True, "arm.R": True}  # an old mesh's decisions
+    r["rf_knees_back"] = r["rf_knees_back_built"] = True
+    pipeline.rig_character(bpy.context, pipeline.skinned_meshes(r))
+    sides = {k: bool(v) for k, v in dict(r.get("rf_bend_back", {})).items()}
+    out["rerig_decides_afresh"] = not any(sides.values()) and not r["rf_knees_back"] and min(bend_check(r).values()) > 0.02
     log("workflow", json.dumps(out))
     json.dump(out, open(os.path.join(a["out"], "workflow.json"), "w"), indent=1)
 

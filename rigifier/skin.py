@@ -797,9 +797,9 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     if shared:
         rep.add(f"{shared} mesh(es) shared their data with another object; each now has its own")
     newly = [ob for ob in objects if ob.parent is None]
-    moved = _leave_other_rigs(objects, rig)
-    if moved:
-        rep.add(f"{moved} mesh(es) left another armature: parent or Armature modifier (kept, switched off)")
+    left = _leave_other_rigs(objects, rig)
+    if left:
+        rep.add(f"{len(left)} mesh(es) left another armature: parent or Armature modifier (kept, switched off)")
     for ob in objects:
         _parent(ob, rig)
     dg = context.evaluated_depsgraph_get()
@@ -827,6 +827,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
             mw = ob.matrix_world.copy()
             ob.parent = None
             ob.matrix_world = mw
+        _undo_leave(left)  # their old parents and Armature modifiers too
         raise RuntimeError("Nothing to skin: the selected meshes have no faces.")
     Vall, Tall = np.concatenate(Vs), np.concatenate(Ts)
     tri_obj = np.concatenate([np.full(len(T), i) for i, T in enumerate(Ts)])
@@ -2602,24 +2603,45 @@ def _hook(ob, rig):
 
 
 def _leave_other_rigs(objects, rig):
-    """A mesh parented to another armature (or one of its bones) keeps where it stands but leaves
-    that parent, and Armature modifiers on other armatures are switched off (kept, for the user to
-    turn back on): otherwise that armature moved the mesh too, on top of this rig's skin. Returns
-    how many meshes changed."""
-    moved = 0
+    """A mesh under another armature (its parent, one of its bones, or further up: an Empty that hangs
+    from the old rig) keeps where it stands but leaves that chain, and Armature modifiers on other
+    armatures are switched off (kept, for the user to turn back on): otherwise that armature moved
+    the mesh too, on top of this rig's skin. Returns what changed, for _undo_leave."""
+    undo = []
     for ob in objects:
-        changed = False
-        if ob.parent is not None and ob.parent != rig and ob.parent.type == "ARMATURE":
+        rec = {"ob": ob, "mods": []}
+        up = ob.parent
+        while up is not None and not (up.type == "ARMATURE" and up != rig):
+            up = up.parent
+        if up is not None:  # another armature somewhere above it
+            rec["parent"] = (ob.parent, ob.parent_type, ob.parent_bone, ob.matrix_parent_inverse.copy(),
+                             ob.matrix_basis.copy())
             mw = ob.matrix_world.copy()
             ob.parent = None
             ob.matrix_world = mw
-            changed = True
         for m in ob.modifiers:
             if m.type == "ARMATURE" and m.object is not None and m.object != rig and (m.show_viewport or m.show_render):
+                rec["mods"].append((m, m.show_viewport, m.show_render))
                 m.show_viewport = m.show_render = False
-                changed = True
-        moved += changed
-    return moved
+        if "parent" in rec or rec["mods"]:
+            undo.append(rec)
+    return undo
+
+
+def _undo_leave(undo):
+    """Put back what _leave_other_rigs changed (skinning stopped with nothing to skin)."""
+    for rec in undo:
+        ob = rec["ob"]
+        if "parent" in rec:
+            parent, kind, bone, inverse, basis = rec["parent"]
+            ob.parent = parent
+            ob.parent_type = kind
+            if kind == "BONE":
+                ob.parent_bone = bone
+            ob.matrix_parent_inverse = inverse
+            ob.matrix_basis = basis
+        for m, viewport, render in rec["mods"]:
+            m.show_viewport, m.show_render = viewport, render
 
 
 def _parent(ob, rig):

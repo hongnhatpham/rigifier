@@ -1478,7 +1478,8 @@ def main():
             bl.do_export({"blend": blend, "out": out, "engines": ["UNITY", "UNREAL", "GODOT"], "keyer": key_poses})
             exp = json.load(open(os.path.join(out, "export.json")))
             res["export"] = {e: {k: v["check"].get(k) for k in ("pose_error_mm", "missing_bones", "clips", "anim", "bones",
-                                                                 "skinned_meshes")} for e, v in exp.items()}
+                                                                 "skinned_meshes", "leg_stretched", "stretch_scale_error",
+                                                                 "stretch_skin_error_mm")} for e, v in exp.items()}
             res["export_meshes"] = len(skinned)
     except Exception as e:  # noqa: BLE001
         res["error"] = f"{type(e).__name__}: {e}"

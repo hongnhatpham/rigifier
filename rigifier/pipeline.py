@@ -243,6 +243,7 @@ def rig_character(context, objects, fingers=True, max_influences=4):
                 b["rf_stub"] = (*b.head, *b.tail)
     parts.build_deform(arm, parts.load(rig), info["height"])
     bpy.ops.object.mode_set(mode="OBJECT")
+    forget_bends(rig)
     controls.build(context, rig, Vw)
     if user_parents:
         bpy.ops.object.mode_set(mode="EDIT")
@@ -269,6 +270,14 @@ def rig_character(context, objects, fingers=True, max_influences=4):
         print("[rigifier]", line)
     rig["rf_summary"] = "\n".join(summary)
     return rig, summary + lines
+
+
+def forget_bends(rig):
+    """Re-rig Character detects the joints afresh, so which way each knee and elbow bends is decided
+    afresh too (controls._bends_back); Apply Joints keeps the decisions and the user's toggles."""
+    for k in ("rf_bend_back", "rf_knees_back", "rf_knees_back_built", "rf_elbows_back", "rf_elbows_back_built"):
+        if k in rig:
+            del rig[k]
 
 
 def _arm_role(role):

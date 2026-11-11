@@ -224,7 +224,13 @@ def judge(case, m):
         e = m.get("export") or {}
         bad = [k for k in ("UNITY", "UNREAL", "GODOT") if k not in e or e[k]["missing_bones"] or not e[k]["clips"]
                or not e[k]["anim"] or e[k]["pose_error_mm"] is None or e[k]["pose_error_mm"] > 0.1 * H
-               or (e[k].get("skinned_meshes") or 0) < m.get("export_meshes", 1)]
+               or (e[k].get("skinned_meshes") or 0) < m.get("export_meshes", 1)
+               # The frame with a leg stretched past its reach: every bone's scale and the skin it
+               # moves come back too (an engine keeping heads but dropping scale fails here). Scale to
+               # 1e-4 (a hundred times the files' float precision: 0.1 mm on a metre-long bone), skin
+               # to the heads' line; both read 0.0 when added.
+               or e[k].get("stretch_scale_error") is None or e[k]["stretch_scale_error"] > 1e-4
+               or e[k].get("stretch_skin_error_mm") is None or e[k]["stretch_skin_error_mm"] > 0.1 * H]
         return not bad, ("failed: " + ", ".join(bad) + "; " if bad else "") + json.dumps(e)
     if check == "joints":
         j = m.get("joints")

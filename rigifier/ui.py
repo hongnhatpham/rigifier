@@ -403,6 +403,11 @@ class VIEW3D_PT_rigifier(bpy.types.Panel):
                     pending |= bool(rig[key]) != bool(rig.get(key + "_built", rig[key]))
             if pending:  # changed but not built yet: say so, rather than seem to do nothing
                 box.label(text="Apply Joints to use it", icon="INFO")
+            sides = dict(rig.get("rf_bend_back", {}))
+            for limb, joint in (("leg", "knee"), ("arm", "elbow")):  # an asymmetric rig: say which side
+                if sides.get(f"{limb}.L") != sides.get(f"{limb}.R") and f"{limb}.L" in sides:
+                    side = "Left" if sides[f"{limb}.L"] else "Right"
+                    box.label(text=f"{side} {joint} bends back", icon="INFO")
 
         box = layout.box()
         box.label(text="3. Export", icon="EXPORT")

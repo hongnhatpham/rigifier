@@ -188,6 +188,41 @@ def _rest_fold(upper, lower, pole):
     return way, x_straight, -way * x_straight
 
 
+def _bends_back(rig, limb, side, upper, lower, pole):
+    """Whether this side's knee or elbow bends backwards, kept per side in rig["rf_bend_back"] (an
+    asymmetric character may have one of each). A side with no decision yet (a first build, or Re-rig
+    Character, which clears them: pipeline.forget_bends) follows its own rest bend; afterwards it keeps
+    its decision, unless the user changed the panel's toggle for its kind (BENDS_BACK), which then
+    sets both sides."""
+    sides = dict(rig.get("rf_bend_back", {}))
+    key = BENDS_BACK[limb]
+    if key in rig and bool(rig[key]) != bool(rig.get(key + "_built", rig[key])):
+        back = bool(rig[key])  # the user flipped the toggle since the last build
+    elif f"{limb}.{side}" in sides:
+        back = bool(sides[f"{limb}.{side}"])
+    else:
+        back = bool(_rest_fold(upper, lower, pole)[2] < -TRUST_BEND)
+    sides[f"{limb}.{side}"] = back
+    rig["rf_bend_back"] = sides
+    return back
+
+
+def _settle_bend_toggles(rig):
+    """After a build: each kind's toggle shows on when both sides bend back, and remembers what the
+    controls were built with, so the panel can tell an unapplied change (and an asymmetric rig)."""
+    sides = dict(rig.get("rf_bend_back", {}))
+    for limb, key in BENDS_BACK.items():
+        mine = [bool(v) for k, v in sides.items() if k.startswith(limb + ".")]
+        if not mine:
+            continue
+        rig[key] = all(mine)
+        rig[key + "_built"] = all(mine)
+        what = "knees" if limb == "leg" else "elbows"
+        rig.id_properties_ui(key).update(description=(
+            f"The IK folds both {what} backwards (a digitigrade or mech limb), not the way a body bends. "
+            "Takes effect when you press Apply Joints"))
+
+
 def _hinge(rig, lower_pb, upper, lower, pole, root, target, ruler, back=False):
     """Let the IK fold the knee or elbow only about its own X axis and only the way a body bends
     (the joint toward the pole: knees forward, elbows back), whatever the rest pose: a leg left
@@ -474,6 +509,7 @@ def build(context, rig, verts=None):
     arm.use_mirror_x = mirror
     _setup_pose(rig, shapes, radii, height)
     rig["rf_named_cons"] = 1  # from now on a rebuild removes only constraints named CON...
+    _settle_bend_toggles(rig)
     return rig
 
 
@@ -586,17 +622,10 @@ def _setup_pose(rig, shapes, radii, height):
                                         bones[pole].head_local)
             ik.chain_count = 2
             ruler = f"mch_{limb}_ruler.{s}"
-            key = BENDS_BACK[limb]
-            if key not in rig:  # decided once, from the first side built, then the user's
-                fold = _rest_fold(bones[f"mch_{upper}_ik.{s}"], bones[f"mch_{lower}_ik.{s}"], bones[pole].head_local)[2]
-                rig[key] = bool(fold < -TRUST_BEND)
-                what = "knees" if limb == "leg" else "elbows"
-                rig.id_properties_ui(key).update(description=(
-                    f"The IK folds the {what} backwards (a digitigrade or mech limb), not the way a body "
-                    "bends. Takes effect when you press Apply Joints"))
-            rig[key + "_built"] = bool(rig[key])  # what the controls were built with (the panel compares)
+            back = _bends_back(rig, limb, s, bones[f"mch_{upper}_ik.{s}"], bones[f"mch_{lower}_ik.{s}"],
+                               bones[pole].head_local)
             _hinge(rig, pb[f"mch_{lower}_ik.{s}"], bones[f"mch_{upper}_ik.{s}"], bones[f"mch_{lower}_ik.{s}"],
-                   bones[pole].head_local, f"mch_{limb}_root.{s}", ik.subtarget, ruler, bool(rig[key]))
+                   bones[pole].head_local, f"mch_{limb}_root.{s}", ik.subtarget, ruler, back)
             put(f"mch_{limb}_root.{s}", "Mechanism")
             put(ruler, "Mechanism")
             if limb == "leg":
