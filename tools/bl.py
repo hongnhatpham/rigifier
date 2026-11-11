@@ -431,6 +431,7 @@ def animator_check(rig):
         switched.append(int(pb[ctl]["space"]) == val)
         sp[f"{ctl}={val}"] = mm(before.translation, pb[ctl].matrix.translation)
     out["space_jump"] = max(sp.values())
+    out["space_jumps"] = sp
     out["space_switched"] = all(switched)
     # An IK hand control in Chest space follows the chest; in Root space it stays put when the chest
     # turns. (The control, not the hand: a nearly straight arm cannot always reach it.)
@@ -1497,6 +1498,15 @@ def orient_check(a):
 
 COMMANDS = {"joints": joints_check, "yardstick": yardstick, "workflow": workflow_check, "fixtures": fixtures, "rig": rig, "export": do_export, "variants": variants, "parts": parts_check,
             "orient": orient_check}
+
+
+def _shoulder(a):
+    sys.path[:0] = [os.path.join(REPO, "tools"), os.path.join(REPO, "evals", "rig")]
+    import bl_shoulder
+    bl_shoulder.shoulder(a)
+
+
+COMMANDS["shoulder"] = _shoulder
 
 if __name__ == "__main__":
     argv = sys.argv[sys.argv.index("--") + 1:]

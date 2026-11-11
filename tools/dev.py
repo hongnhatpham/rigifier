@@ -19,6 +19,10 @@
     python tools/dev.py repeat NAME [--processes]  rig a suite character (or fixture) twice, in one
                                             session or two Blender processes, and report the first
                                             skinning step whose output differs (out/repeat/NAME/)
+    python tools/dev.py shoulder NAME ... [--tag T] [--rerig]  pose the arms through raises, reaches, IK
+                                            pulls and rolls; render the left shoulder front/back/above
+                                            and measure it -> out/shoulder/T/NAME/{shoulder.png, .json}
+                                            (NAME: a fixture, a tnc build, or a suite character)
     python tools/dev.py build               package the extension zip into dist/
     python tools/dev.py list                list fixtures
 
@@ -256,12 +260,14 @@ def names(given):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["fixtures", "variants", "rig", "parts", "workflow", "yardstick", "joints", "export", "build", "ui",
-                                            "picker", "orient", "repeat", "posed", "list"])
+                                            "picker", "orient", "repeat", "posed", "list", "shoulder"])
     ap.add_argument("--processes", action="store_true", help="repeat: rig in two Blender processes, not one session")
     ap.add_argument("--jobs", type=int, default=4, help="orient: Blender processes at a time")
     ap.add_argument("--shots", action="store_true", help="orient: pictures of the edited bodies in out/orient/")
     ap.add_argument("names", nargs="*")
     ap.add_argument("--no-render", action="store_true")
+    ap.add_argument("--tag", default="now", help="shoulder: output folder under out/shoulder/")
+    ap.add_argument("--rerig", action="store_true", help="shoulder: rig again even if a rig is saved")
     ap.add_argument("--kinds", default="", help="variants to make, comma separated (default: all)")
     ap.add_argument("--no-fingers", action="store_true")
     ap.add_argument("--method", default="heat", choices=["heat", "voxel"],
@@ -337,6 +343,26 @@ def main():
             os.makedirs(out, exist_ok=True)
             bad |= blender("rig", {"fixture": os.path.join(FIXTURES, n + ".blend"), "out": out,
                                    "render": not a.no_render, "fingers": not a.no_fingers, "method": a.method})
+        sys.exit(bad)
+    elif a.command == "shoulder":
+        rows = [json.loads(ln) for ln in open(os.path.join(REPO, "evals", "rig", "cases.jsonl"), encoding="utf-8")
+                if ln.strip()]
+        suite = {c["character"]: c for c in rows if c["check"] == "rigs"}
+        bad = 0
+        for n in a.names:
+            tnc = os.path.join(DATA, "tnc", n + ".blend")
+            if os.path.exists(os.path.join(FIXTURES, n + ".blend")):
+                src = {"fixture": os.path.join(FIXTURES, n + ".blend")}
+            elif os.path.exists(tnc):
+                src = {"fixture": tnc}
+            elif n in suite:
+                c = suite[n]
+                src = {"source": os.path.join(DATA, c["source"]), "artist": c.get("artist", False),
+                       **{k: c[k] for k in ("props", "upright_x") if k in c}}
+            else:
+                sys.exit(f"unknown character: {n}")
+            print(f"== {n}")
+            bad |= blender("shoulder", {**src, "out": os.path.join(OUT, "shoulder", a.tag, n), "rerig": a.rerig})
         sys.exit(bad)
     elif a.command == "export":
         bad = 0
