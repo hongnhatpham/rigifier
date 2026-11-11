@@ -47,6 +47,8 @@ From the council's 0.3 review (Claude Opus 5.5/10, GPT 6.0 Astra 6/10), each gua
 
 ## Next
 
+First, ahead of the list below (Hong, 2026-11-11): skin, helper bones and controls that hold wherever the user pins the joints. The rig suite gets a case that moves the joints through Apply Joints (to the artist's joints, to estimated ones on characters without a rig, and by small nudges) and judges the skin there; then the skin's blend zones are anchored to the body's shape instead of bone-length shares. Climbs that only improve the first joint guess wait.
+
 1. **Skinning spike**, judged by numbers. First pass: distance through the body from all bones at once, two nearest bones per voxel (`skin.METHOD = "voxel"`). It runs in 3-4 s but loses to bone heat at the shoulder (chest skin follows a raised arm), so bone heat stays the default. Yardstick (`tools/dev.py yardstick`, artist-weighted Khronos samples): on CesiumMan bone heat matches the artist's main bone on 79.1% of vertices, voxel 79.5%, with weight error 0.235 vs 0.229 and bleed 15.8% vs 16.7%: a tie, while the realistic body's shoulder renders favour bone heat. It fails the bar (wins two of three numbers and the renders), so bone heat stays the default. Still to try: the four nearest bones per voxel, Geodesic Voxel Binding's falloff, a fine grid per hand, and more artist-weighted characters for the yardstick (the Quaternius pack downloads too slowly here).
 2. **Arms down, the rest**: fingers on hanging hands (the realistic arms-down body finds 3 of 5), and a bent-elbow (90°) variant in `joints`. The goblin's upper back takes upper-arm weight from bone heat (before and after 0.5).
 3. **Face lite**: jaw and eyelid bones, placed from the detected eyes.

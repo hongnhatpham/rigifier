@@ -11,6 +11,7 @@ Hong's key design decisions for Rigifier, one line each, oldest first within eac
 - 2026-10-29: Custom rigs: rig anything, not only humanoids, and stay easier to use than CloudRig and Rigify. Hong: "I also want to make sure that it can do custom rig as well. So we can basically rig whatever we want."
 - 2026-10-29: The bar is to surpass Auto-Rig Pro and Adaptive Auto Skinning. Hong: "get it really, really good, surpassing of the other two tools that I've mentioned as a bar to match."
 - 2026-10-29: Order of work: humanoid posing quality first, then a skinning test, poses with arms down, jaw and eyelids, then four-legged bodies; wheels, pistons, wing fans and spline tentacles wait. Hong agreed to the council's order with "1 yes". [ROADMAP.md](ROADMAP.md)
+- 2026-11-11: Joint placement is not the focus: the user is expected to repin joints after the click. What matters most is the automatic skinning and weights, the helper bones, and easy IK/FK animation controls, so the skin is judged with the joints where a user would put them (test characters without an artist rig get simply estimated joints). Hong: "Simple estimation. Id expect the user need to repin the joints afterwards anyway. The joint placement is not the focus. Its the auto skinning and weighting and helper bones with ez anim ik fk controls that matter most here". [ROADMAP.md](ROADMAP.md#next)
 
 ## Posing
 
