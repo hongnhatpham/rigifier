@@ -47,6 +47,10 @@ The pass lines were calibrated against renders; the numbers alone miss what pict
 - `python tools/hp.py bench --sentinel` scores every case of a fixed stratified set (`SENTINEL` in `make_cases.py`: realistic, stylized and female bodies with arms down, Rain, Quaternius with a prop, KayKit with shield and cape, a KayKit skeleton, a Kenney mini, a mech, the bartender's gown, the goblin and two posed copies) in about 6 minutes from scratch (most of it male_realistic_arms_down), with the same headline lines, as a first filter: a step that loses a sentinel character goes no further; one that holds goes to the full bench, which decides.
 - `RIG_HP_REPO=C:/Users/hong/dev/NAME python tools/hp.py ...` works in a checkout of its own on the HP, so a run neither resets the shared checkout nor rewrites the lead's held-out suite.
 
+## Nudged joints (not a case yet)
+
+`python evals/rig/nudge.py NAME...` reopens each character's measured rig, moves hips, knees, shoulders and elbows a little (0.5, 2 and 4% of height, one at a time and all together, or onto the artist's joints), runs the real Apply Joints and measures the poses again; it reports the checks the one-click rig passes and a nudged rig fails (`--report TAG NAME...` prints the tables again, `--save TRIAL` keeps one nudged rig for `sheets.py`). Its docstring has the details.
+
 ## Climbing
 
 The climber changes `rigifier/` only. Never the cases, `hidden.jsonl`, `make_cases.py`, `run.py`, `measure.py` or `tools/bl.py`'s checks; a case that looks wrong goes back to the lead.
