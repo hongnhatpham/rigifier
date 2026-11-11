@@ -796,6 +796,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
             shared += 1
     if shared:
         rep.add(f"{shared} mesh(es) shared their data with another object; each now has its own")
+    newly = [ob for ob in objects if ob.parent is None]
     for ob in objects:
         _parent(ob, rig)
     dg = context.evaluated_depsgraph_get()
@@ -819,6 +820,10 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         Ts.append(T + offset)
         offset += len(V)
     if not Vs:
+        for ob in newly:  # nothing was skinned: leave the meshes as they were
+            mw = ob.matrix_world.copy()
+            ob.parent = None
+            ob.matrix_world = mw
         raise RuntimeError("Nothing to skin: the selected meshes have no faces.")
     Vall, Tall = np.concatenate(Vs), np.concatenate(Ts)
     tri_obj = np.concatenate([np.full(len(T), i) for i, T in enumerate(Ts)])
