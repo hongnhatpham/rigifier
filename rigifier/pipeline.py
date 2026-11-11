@@ -347,8 +347,11 @@ def apply_joints(context, rig, max_influences=4):
         if up is not None and sw is not None:
             sw.head, sw.tail, sw.roll = up.head, skeleton.swing_tail(up.head, up.tail), up.roll
         fa, tw = eb.get(f"forearm.{s}"), eb.get(f"forearm_twist.{s}")
-        if fa is not None and tw is not None:  # over the wrist half of the forearm, as built
-            tw.head, tw.tail, tw.roll = 0.5 * (fa.head + fa.tail), fa.tail.copy(), fa.roll
+        mid = 0.5 * (fa.head + fa.tail) if fa is not None else None
+        # Over the wrist half of the forearm, as built; untouched when the forearm did not move, as
+        # rewriting it changes its numbers by rounding, and the skin by that much.
+        if tw is not None and ((tw.head - mid).length > 1e-6 * tol or (tw.tail - fa.tail).length > 1e-6 * tol):
+            tw.head, tw.tail, tw.roll = mid, fa.tail.copy(), fa.roll
     bpy.ops.object.mode_set(mode="OBJECT")
     parts.save(rig, parts.sync_from_bones(rig, parts.load(rig)))
     meshes = skinned_meshes(rig)

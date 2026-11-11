@@ -330,7 +330,14 @@ def numbers(case, m):
         return {k: s.get(k) for k in POSE_NUMBERS} if "error" not in s else {"error": s["error"]}
     if case["check"] == "weights":
         return m["weights"]
-    key = (lambda s: [s["folds_permille"], s["collapsed_permille"], s.get("creases_permille", 0.0)]) \
+    if case["check"] == "controls":
+        a = m["animator"]
+        return {"drift_mm": round(max((v[0] for v in m["drift"].values()), default=0) * 1000, 4),
+                "snap_mm": max(a["snap"].values(), default=0), "space_jump_mm": a["space_jump"],
+                "snap_switched": a.get("snap_switched"), "space_switched": a.get("space_switched"),
+                "roll_slide_mm": max(abs(c) for k, p in (("ball", "ball"), ("toe_tip", "tip")) for c in a["roll"][k][p]),
+                "simple_drivers": a["simple_drivers"]}
+    key =(lambda s: [s["folds_permille"], s["collapsed_permille"], s.get("creases_permille", 0.0)]) \
         if case["check"] == "crumple" else (lambda s: [s["interpenetration"]["permille"], s["interpenetration"]["depth"]])
     return {p: key(m["stretch"][p]) for p in case["ref"] if p in m["stretch"] and "error" not in m["stretch"][p]}
 
