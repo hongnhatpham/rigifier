@@ -352,6 +352,11 @@ def apply_joints(context, rig, max_influences=4):
         # rewriting it changes its numbers by rounding, and the skin by that much.
         if tw is not None and ((tw.head - mid).length > 1e-6 * tol or (tw.tail - fa.tail).length > 1e-6 * tol):
             tw.head, tw.tail, tw.roll = mid, fa.tail.copy(), fa.roll
+        dl = eb.get(f"deltoid.{s}")
+        if up is not None and dl is not None:  # on the shoulder, toward the cap's top, as built
+            tail = skeleton.deltoid_tail(s, up.head, up.tail)
+            if (dl.head - up.head).length > 1e-6 * tol or (dl.tail - tail).length > 1e-6 * tol:
+                dl.head, dl.tail, dl.roll = up.head.copy(), tail, up.roll
         ut = eb.get(f"upperarm_twist.{s}")
         umid = 0.5 * (up.head + up.tail) if up is not None else None
         # Over the shoulder half of the upper arm, as built; untouched when the upper arm did not move.

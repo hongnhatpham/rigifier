@@ -12,7 +12,7 @@ ROLE = "rf_role"
 
 # Helper bones the rig drives from other bones (constraints, controls.py): they carry skin but get it
 # from a rule in skin.py, never from bone heat, and have no controls of their own.
-HELPERS = ("forearm_twist", "upperarm_swing", "upperarm_twist")
+HELPERS = ("forearm_twist", "upperarm_swing", "upperarm_twist", "deltoid")
 SWING = 0.5  # share of the upper arm's swing (not its twist) the shoulder helper takes
 SWING_LENGTH = 0.3  # the helper reaches this share of the way down the upper arm
 
@@ -40,6 +40,7 @@ _SIDED = {
     "forearm_twist": ("lowerarm_twist_01_{s}", "{S}LowerArmTwist", "{S}LowerArmTwist"),
     "upperarm_swing": ("upperarm_swing_{s}", "{S}UpperArmSwing", "{S}UpperArmSwing"),
     "upperarm_twist": ("upperarm_twist_01_{s}", "{S}UpperArmTwist", "{S}UpperArmTwist"),
+    "deltoid": ("deltoid_{s}", "{S}Deltoid", "{S}Deltoid"),
     "hand": ("hand_{s}", "{S}Hand", "{S}Hand"),
     "thigh": ("thigh_{s}", "{S}UpperLeg", "{S}UpperLeg"),
     "shin": ("calf_{s}", "{S}LowerLeg", "{S}LowerLeg"),
@@ -101,6 +102,10 @@ def bone_table(joints):
             # and the arm's skin ramps from it at the shoulder onto the arm at the elbow, so a rolled
             # arm turns its middle and leaves the deltoid's cap in place.
             (f"upperarm_twist.{s}", f"upperarm.{s}", f"shoulder.{s}", f"upperarm_mid.{s}", False, "back"),
+            # Deltoid helper: rides the shoulder helper (half the arm's swing) and slides out along
+            # itself, toward the top of the shoulder, as the arm rises (controls.py): the cap's skin
+            # partly on it keeps its bulk where a chest-to-arm blend 150 degrees apart sinks inward.
+            (f"deltoid.{s}", f"upperarm_swing.{s}", f"shoulder.{s}", f"deltoid_end.{s}", False, "back"),
             (f"thigh.{s}", "pelvis", f"hip.{s}", f"knee.{s}", False, "front"),
             (f"shin.{s}", f"thigh.{s}", f"knee.{s}", f"ankle.{s}", True, "front"),
             (f"foot.{s}", f"shin.{s}", f"ankle.{s}", f"ball.{s}", True, "up"),
@@ -134,6 +139,22 @@ def swing_tail(shoulder, elbow):
     return shoulder + SWING_LENGTH * (elbow - shoulder)
 
 
+DELTOID_LENGTH = 0.25  # the deltoid helper's length, as a share of the upper arm's
+
+
+def deltoid_out(side, shoulder, elbow):
+    """Unit direction from the shoulder joint to the top of the deltoid's cap: out and up, square to
+    the upper arm."""
+    d = (Vector(elbow) - Vector(shoulder)).normalized()
+    o = Vector((1.0 if side == "L" else -1.0, 0.0, 1.0))
+    o = o - d * o.dot(d)
+    return o.normalized() if o.length > 1e-9 else Vector((0.0, 0.0, 1.0))
+
+
+def deltoid_tail(side, shoulder, elbow):
+    return Vector(shoulder) + DELTOID_LENGTH * (Vector(elbow) - Vector(shoulder)).length * deltoid_out(side, shoulder, elbow)
+
+
 def swing_pole(side, shoulder=None, neck=None):
     """The rig-space direction the shoulder helper's swing is measured from: from the top of the
     neck (the head bone's head) out to the shoulder. Half of a turn is ambiguous only for the
@@ -165,6 +186,7 @@ def build_deform(arm, joints, height):
         if f"elbow.{s}" in joints:
             joints[f"forearm_mid.{s}"] = 0.5 * (Vector(joints[f"elbow.{s}"]) + Vector(joints[f"wrist.{s}"]))
             joints[f"upperarm_mid.{s}"] = 0.5 * (Vector(joints[f"shoulder.{s}"]) + Vector(joints[f"elbow.{s}"]))
+            joints[f"deltoid_end.{s}"] = deltoid_tail(s, Vector(joints[f"shoulder.{s}"]), Vector(joints[f"elbow.{s}"]))
             joints[f"swing_end.{s}"] = swing_tail(Vector(joints[f"shoulder.{s}"]), Vector(joints[f"elbow.{s}"]))
     eb = arm.edit_bones
     made = {}

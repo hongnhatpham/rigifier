@@ -359,7 +359,8 @@ def _setup_pose(rig, shapes, radii, height):
     if rig.animation_data:  # drivers of constraints from an earlier build
         for fc in list(rig.animation_data.drivers):
             if ".constraints[" in fc.data_path or fc.data_path.startswith(('pose.bones["mch_',
-                                                                               'pose.bones["upperarm_twist')):
+                                                                               'pose.bones["upperarm_twist',
+                                                                               'pose.bones["deltoid')):
                 rig.animation_data.drivers.remove(fc)
 
     for name, visible in COLLECTIONS.items():
@@ -499,6 +500,9 @@ def _setup_pose(rig, shapes, radii, height):
             # Local space: the bone's turn from rest relative to its parent, constraints included.
             t.transform_type, t.rotation_mode, t.transform_space = "ROT_Y", "SWING_TWIST_Y", "LOCAL_SPACE"
             drv.expression = "-roll"
+        delt = f"deltoid.{s}"
+        if delt in pb:
+            _deltoid(rig, pb, bones, s)
         swing, aim, tip = f"upperarm_swing.{s}", f"mch_swing_aim.{s}", f"mch_swing_tip.{s}"
         if swing in pb and aim in pb:
             # Half of the upper arm's swing, never its twist. The aim turns half of the way from
@@ -633,6 +637,30 @@ def _auto_shoulder(rig, pb, bones, copy, switch, put):
         copy(f"mch_arm_fk_shift.{s}", auto, "COPY_LOCATION").head_tail = 1.0
         for n in (auto, target, elbow, fkref, ikref, foref, f"mch_arm_fk_shift.{s}"):
             put(n, "Mechanism")
+
+
+DELTOID_START = 0.3  # radians the shoulder helper turns (about half the arm's swing) before the cap slides out
+DELTOID_PUSH = 0.15  # how far the cap slides out by then, as a share of the upper arm's length
+DELTOID_SPAN = 0.6  # radians of the shoulder helper's turn over which it does
+
+
+def _deltoid(rig, pb, bones, s):
+    """Slide the deltoid helper out along itself as the arm swings away from rest: a simple driver on
+    its Y location reading how far the shoulder helper (its parent, half the arm's swing, never its
+    roll) has turned from rest, 2 acos(w) of its local rotation."""
+    p = pb[f"deltoid.{s}"]
+    p.rotation_mode = "QUATERNION"
+    fc = p.driver_add("location", 1)
+    drv = fc.driver
+    drv.type = "SCRIPTED"
+    v = drv.variables.new()
+    v.name, v.type = "w", "TRANSFORMS"
+    t = v.targets[0]
+    t.id, t.bone_target = rig, f"upperarm_swing.{s}"
+    t.transform_type, t.rotation_mode, t.transform_space = "ROT_W", "QUATERNION", "LOCAL_SPACE"
+    push = DELTOID_PUSH * bones[f"upperarm.{s}"].length
+    drv.expression = (f"clamp((2 * acos(clamp(abs(w), 0, 1)) - {DELTOID_START:.4f}) / {DELTOID_SPAN:.4f}, 0, 1)"
+                      f" * {push:.6f}")
 
 
 def _average(fc, rig, path):
