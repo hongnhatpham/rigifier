@@ -2434,7 +2434,6 @@ def _twist_ramp(W, P, rig, names):
 UPPER_TWIST = (0.25, 0.85)  # along the upper arm: skin before here rides the twist helper alone, after it the arm
 UPPER_TWIST_REACH = (1.3, 2.2)  # off the arm's axis, in arm radii, over which skin stops taking the helper
 UPPER_TWIST_IN = (-0.15, 0.0)  # and toward the body past the shoulder (upper arm lengths)
-UPPER_TWIST_CROWD = 0.05  # the trunk's third largest weight at which a point takes none of the helper
 
 
 def _smooth(x):
@@ -2457,8 +2456,6 @@ def _upperarm_twist(W, P, rig, names, mask, max_influences=4):
     col = {n: j for j, n in enumerate(names)}
     mw = rig.matrix_world
     lo, hi = UPPER_TWIST
-    trunk = np.array([n.partition(".")[0] in ("pelvis", "spine_01", "spine_02", "spine_03", "neck", "clavicle")
-                      for n in names])
     for s in ("L", "R"):
         u, t = col.get(f"upperarm.{s}"), col.get(f"upperarm_twist.{s}")
         if u is None or t is None:
@@ -2481,11 +2478,6 @@ def _upperarm_twist(W, P, rig, names, mask, max_influences=4):
         R = float(np.percentile(rho[own], 75)) if own.sum() >= 3 else 0.2 * float(np.linalg.norm(d))
         f = 1 - _smooth((rho / R - UPPER_TWIST_REACH[0]) / (UPPER_TWIST_REACH[1] - UPPER_TWIST_REACH[0]))
         f *= _smooth((x - UPPER_TWIST_IN[0]) / (UPPER_TWIST_IN[1] - UPPER_TWIST_IN[0]))
-        # Nor where the trunk already holds three bones (two or three spine bones and the clavicle
-        # at the back of the armpit): a sixth bone there only crowds the clean-up. A fade on the
-        # trunk's third largest weight, not a gate per point.
-        third = -np.partition(-W[:, trunk], 2, axis=1)[:, 2] / np.maximum(W.sum(1), 1e-12) if trunk.sum() >= 3 else 0.0
-        f *= 1 - _smooth(third / UPPER_TWIST_CROWD)
         h = (1 - r) * f  # the helper's share of the arm's weight
         m = mask & (W[:, u] + W[:, t] > 0)
         total = W[m, u] + W[m, t]
