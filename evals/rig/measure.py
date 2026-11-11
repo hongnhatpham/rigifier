@@ -1485,15 +1485,20 @@ def main():
         res["trace"] = traceback.format_exc()[-2000:]
     if "error" not in res and a.get("repin", True):
         # Where repinning puts the joints: the answer when it is an artist's (artist rigs, and their
-        # posed copies in posed/, which keep the artist's joints); otherwise the simple estimate. The
-        # fixtures' stored hips and knees are an old Rigifier rig's guess, not an answer.
-        posed = os.path.basename(os.path.dirname(os.path.abspath(a["source"]))) == "posed"
-        how = "answer" if a.get("artist") or posed else "estimate"
+        # posed copies in posed/, which keep the artist's joints); the simple estimate on the TNC
+        # builds (Hong's own adult characters with no answer); on any other character every joint
+        # nudged 2% of height toward the next (the estimate put a goblin's hips in its belly, and
+        # the fixtures' stored hips and knees are an old Rigifier rig's guess, not an answer).
+        src = os.path.abspath(a["source"])
+        folder = os.path.basename(os.path.dirname(src))
+        tnc = folder == "tnc" or os.path.basename(src) == "generated_tnc.blend"
+        how = "answer" if a.get("artist") or folder == "posed" else "estimate" if tnc else "nudge"
         res["repin"] = repin(res, out, how, a.get("poses", POSES), a.get("animator", True))
     json.dump(res, open(os.path.join(out, "result.json"), "w"), indent=1, default=str)
 
 
 REPIN = {"hip": 0.50, "knee": 0.27}  # where a user re-pins a hip and knee: share of height above the floor
+NUDGE = 2.0  # with no answer and no estimate: every joint moved this % of height toward the next
 
 
 def repin(res, out, how, poses, animator):
@@ -1511,8 +1516,8 @@ def repin(res, out, how, poses, animator):
         bpy.ops.wm.open_mainfile(filepath=os.path.join(out, "rigged.blend"), load_ui=False)
         rig = next(o for o in bpy.data.objects if pipeline.is_rig(o))
         H = float(res["height"])
-        trial = "artist" if how == "answer" else "repin"
-        found = dict(nudge._trials(rig, res, {"trials": [trial], "repin": REPIN}))
+        trial = {"answer": "artist", "estimate": "repin", "nudge": f"all/toward/{NUDGE:g}"}[how]
+        found = dict(nudge._trials(rig, res, {"trials": [trial.split("/")[0]], "repin": REPIN, "sizes": [NUDGE]}))
         moves = found.get(trial)
         if not moves:
             return {"skipped": f"no joints to repin ({how})"}

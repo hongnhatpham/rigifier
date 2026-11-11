@@ -229,9 +229,11 @@ def rows(name, source, artist, joints, props, crumple=None, posed=False, pierce=
     out += [{"id": f"{name}/{c}", **base, "check": c} for c in (("weights",) if posed else ("weights", "controls", "export"))]
     out.append({"id": f"{name}/repin", **base, "check": "repin", "repin_poses": list(base.get("poses", POSES)),
                 "pose_lines": POSE_LINES, "min_bend": REPIN_MIN_BEND,
-                "crumple": {"total": CRUMPLE_TOTAL, "pose_growth": CRUMPLE_POSE, "floor": crumple[1] if crumple else CRUMPLE_FLOOR},
-                "interpenetration": {"total": PIERCE_TOTAL, "pose_growth": PIERCE_POSE,
-                                     "floor": pierce[1] if pierce else [PIERCE_FLOOR, PIERCE_DEPTH_FLOOR]}})
+                # Against the accepted version, as the one-click cases (none for a new character).
+                "crumple": {"ref": crumple[0], "total": CRUMPLE_TOTAL, "pose_growth": CRUMPLE_POSE,
+                            "floor": crumple[1]} if crumple and not posed else None,
+                "interpenetration": {"ref": pierce[0], "total": PIERCE_TOTAL, "pose_growth": PIERCE_POSE,
+                                     "floor": pierce[1]} if pierce else None})
     if joints:
         # The stylized bodies' variants took their answer from an old Rigifier rig that set the hips
         # 4% of height below where the legs join the body (the realistic answers sit at the join,

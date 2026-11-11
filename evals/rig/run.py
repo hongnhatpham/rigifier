@@ -257,16 +257,17 @@ def _growth_values(check, st):
 def _judge_repin(case, m):
     """The rig with its joints repinned where a user would put them (measure.repin) fails nothing the
     one-click rig of the same measurement passes: each pose with the pose lines; crumpling and
-    interpenetration under the growth rules, against the one-click rig rather than the accepted
-    version; the weights; and, where the controls are checked, the animator check and the knees and
-    elbows folding the way a body does."""
+    interpenetration against the accepted version's lines, as the one-click cases; the weights; and,
+    where the controls are checked, the animator check and the knees and elbows folding the way a
+    body does. A report beside the headline, not part of it (headline.py); a rig that could not be
+    repinned is reported as skipped, not passed."""
     r = m.get("repin")
     if not r:
         return False, "not repinned"
     if "error" in r:
         return False, f"repinning failed: {r['error']}"
-    if "skipped" in r:
-        return True, r["skipped"]
+    if "skipped" in r:  # reported apart, never counted a pass
+        return False, f"skipped: {r['skipped']}"
     new = {**m, "stretch": r["stretch"], "weights": r["weights"], **{k: r[k] for k in ("drift", "animator") if k in r}}
     flips = []
     for pose in case["repin_poses"]:
@@ -276,13 +277,13 @@ def _judge_repin(case, m):
             if not ok:
                 flips.append(f"{pose}: {detail}")
     for check, lines in (("crumple", case.get("crumple")), ("interpenetration", case.get("interpenetration"))):
-        if lines is None:
+        if lines is None:  # no accepted version to hold it to (a character new to the suite)
             continue
-        ref = {p: _growth_values(check, m["stretch"][p]) for p in case["repin_poses"]
-               if p in m["stretch"] and "error" not in m["stretch"][p]}
-        ok, detail = judge({"check": check, "ref": ref, **lines}, new)
-        if not ok:
-            flips.append(f"{check}: {detail}")
+        c = {"check": check, **lines}  # the accepted version's lines, as the one-click case
+        if judge(c, m)[0]:
+            ok, detail = judge(c, new)
+            if not ok:
+                flips.append(f"{check}: {detail}")
     if judge({"check": "weights"}, m)[0] and not judge({"check": "weights"}, new)[0]:
         flips.append(f"weights: {json.dumps(r['weights'])}")
     if "animator" in r and "animator" in m:

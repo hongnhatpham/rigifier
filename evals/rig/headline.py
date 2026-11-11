@@ -1,7 +1,7 @@
 """The rig suite's headlines from a bench run: the share of characters that rig with one click and
-no defect (every case of the character passes, the repin case aside), and beside it the share still
-clean after the user repins the joints (every case and the repin case pass; DECISIONS.md, 11 Nov
-2026), with how many hold under repinning alone (the repin case).
+no defect (every case of the character passes, the repin case aside), and beside it, as information
+only, the share still clean after the user repins the joints (every case and the repin case pass;
+DECISIONS.md, 11 Nov 2026), how many hold under repinning alone, and any not repinned (skipped).
 
     python <hill-climb>/scripts/bench.py evals/rig | python evals/rig/headline.py [SUITE_DIR] [--chars A,B]
 
@@ -28,9 +28,12 @@ def characters(fname):
 
 
 run = json.load(sys.stdin)
-failed = [f["id"] for key in ("failures", "errors", "flaky") for f in run.get(key, [])]
+records = [f for key in ("failures", "errors", "flaky") for f in run.get(key, [])]
+failed = [f["id"] for f in records]
 bad = {i.split("/")[0] for i in failed if not i.endswith("/repin")}  # the one-click headline, as before
-unrepinned = {i.split("/")[0] for i in failed if i.endswith("/repin")}
+skipped = {f["id"].split("/")[0] for f in records
+           if f["id"].endswith("/repin") and str(f.get("detail", "")).startswith("skipped")}
+unrepinned = {i.split("/")[0] for i in failed if i.endswith("/repin")} - skipped
 visible = characters("cases.jsonl")
 if ONLY:
     visible &= ONLY
@@ -41,12 +44,15 @@ if run.get("score") is not None:  # a held-out-only run scores no visible cases
     print("  defects:", ", ".join(sorted(visible & bad)) or "none")
     with_repin = {json.loads(line)["character"] for line in open(os.path.join(HERE, "cases.jsonl"), encoding="utf-8")
                   if line.strip() and json.loads(line)["check"] == "repin"} & visible
-    if with_repin:
-        after = sorted(with_repin - bad - unrepinned)
-        print(f"after repinning: {len(after)}/{len(with_repin)} characters clean "
-              f"({len(after) / len(with_repin):.0%}); the repin case holds on "
-              f"{len(with_repin - unrepinned)}/{len(with_repin)}")
-        print("  repin flips:", ", ".join(sorted(with_repin & unrepinned)) or "none")
+    if with_repin:  # information beside the headline, not part of it
+        tried = with_repin - skipped
+        after = sorted(tried - bad - unrepinned)
+        print(f"(information) after repinning: {len(after)}/{len(tried)} characters clean "
+              f"({len(after) / max(len(tried), 1):.0%}); the repin case holds on "
+              f"{len(tried - unrepinned)}/{len(tried)}" + (f", {len(skipped & visible)} not repinned" if skipped & visible else ""))
+        print("  repin flips:", ", ".join(sorted(tried & unrepinned)) or "none")
+        if skipped & visible:
+            print("  not repinned:", ", ".join(sorted(skipped & visible)))
 if "hidden" in run:
     hidden = characters("hidden.jsonl")
     hbad = {i.split("/")[0] for i in run["hidden"]["failed_ids"] + run["hidden"]["error_ids"]}
