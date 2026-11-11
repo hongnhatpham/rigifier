@@ -208,6 +208,7 @@ def _group(ob, name):
 # to these bones in these shares. The shoulder helper turns half of the arm's swing, so half to the
 # clavicle and half to the upper arm gives back the same blend (chest 1-f, arm f).
 FOLDS = (("forearm_twist", (("forearm", 1.0),)), ("upperarm_twist", (("upperarm", 1.0),)),
+         ("deltoid", (("clavicle", 0.5), ("upperarm", 0.5))),
          ("upperarm_swing", (("clavicle", 0.5), ("upperarm", 0.5))))
 
 
