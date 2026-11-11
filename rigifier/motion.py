@@ -36,7 +36,6 @@ def _pose(rig, kind):
         for s, sign in SIDES:
             a = _below_horizon(rig, f"upperarm.{s}")
             out[f"c_upperarm_fk.{s}"] = ("rot", _local(rig, f"upperarm.{s}", (0, -sign, 0), a + math.radians(70)))
-            out[f"c_clavicle.{s}"] = ("rot", _local(rig, f"clavicle.{s}", (0, -sign, 0), math.radians(15)))
             out[f"c_forearm_fk.{s}"] = ("rot", _local(rig, f"forearm.{s}", (0, -sign, 0), math.radians(10)))
     elif kind == "reach":
         for s, sign in SIDES:
