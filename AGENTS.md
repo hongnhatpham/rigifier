@@ -2,6 +2,8 @@
 
 A Blender extension (`rigifier/`) that rigs and skins a humanoid in one click and exports it for Unity, Unreal and Godot.
 
+A person drives Rigifier, as with AccuRig or Auto-Rig Pro: the click makes the rig, then the user repins joints and poses it. Work on agents rigging on their own belongs in `hongnhatpham/best-blender-mcp`, which aims at a fully agentic 3D workflow, not here (Hong, 11 November 2026).
+
 `DECISIONS.md` holds Hong's key design decisions. Read an area's lines before designing, planning or changing it; raise work that goes against a line instead of inferring past it; when Hong decides, add the line in the same commit as the work.
 
 ## Checking changes
