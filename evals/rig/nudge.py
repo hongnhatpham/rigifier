@@ -21,7 +21,8 @@ them into skinned arms.
     python evals/rig/nudge.py NAME... [--trials zero,single,all,artist,moves] [--sizes 0.5,2,4]
                               [--moves FILE] [--jobs N] [--tag TAG] [--save TRIAL]
     -> .cache/<code hash>/<NAME>-<stamp>/nudge[-TAG]/nudge.json, and a judged report.json beside it
-    python evals/rig/nudge.py --report TAG NAME...   judge again and print the tables
+    python evals/rig/nudge.py --report TAG[,TAG] NAME... [--json FILE]   judge again (runs merged; "-" for
+                              no tag) and print the tables
     python evals/rig/nudge.py --joints CACHE_DIR OUT.json   joints of every rig cached there, for --moves
 
 Judging: every case of the character but rigs, joints, controls and export. A flip is a check the
@@ -433,7 +434,7 @@ def main():
     def opt(k, default=None):
         return argv[argv.index(k) + 1] if k in argv else default
 
-    flags = {"--trials", "--sizes", "--moves", "--jobs", "--tag", "--save", "--report", "--joints"}
+    flags = {"--trials", "--sizes", "--moves", "--jobs", "--tag", "--save", "--report", "--joints", "--json"}
     names = [x for i, x in enumerate(argv) if not x.startswith("--") and (i == 0 or argv[i - 1] not in flags)]
     if "--joints" in argv:  # --joints CACHE_DIR OUT.json: another version's joints, for --moves
         import run
@@ -445,8 +446,16 @@ def main():
                         json.dumps(args)], capture_output=True)
         print(len(json.load(open(dst))), "characters' joints in", dst)
         return
-    if "--report" in argv:
-        reps = [report_one(n, opt("--report") if opt("--report") != "-" else None) for n in names]
+    if "--report" in argv:  # TAG[,TAG...] ("-": no tag): one character's runs merged
+        reps = []
+        for n in names:
+            parts = [report_one(n, None if t == "-" else t) for t in opt("--report").split(",")
+                     if os.path.exists(os.path.join(_folder(n, None if t == "-" else t)[1], "nudge.json"))]
+            if parts:
+                reps.append({**parts[0], "rows": [r for p in parts for r in p["rows"]],
+                             "trials": {k: v for p in parts for k, v in p["trials"].items()}})
+        if opt("--json"):
+            json.dump(reps, open(opt("--json"), "w"), indent=1)
         print(summary(reps))
         return
     a = {"trials": opt("--trials", "zero,single,all,artist,moves").split(","),
