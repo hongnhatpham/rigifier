@@ -2397,6 +2397,13 @@ def _twist_ramp(W, P, rig, names):
 
 
 UPPER_TWIST = (0.25, 0.85)  # along the upper arm: skin before here rides the twist helper alone, after it the arm
+UPPER_TWIST_REACH = (1.3, 2.2)  # off the arm's axis, in arm radii, over which skin stops taking the helper
+UPPER_TWIST_IN = (-0.15, 0.0)  # and toward the body past the shoulder (upper arm lengths)
+
+
+def _smooth(x):
+    x = np.clip(x, 0.0, 1.0)
+    return x * x * (3 - 2 * x)
 
 
 def _upperarm_twist(W, P, rig, names, mask, max_influences=4):
@@ -2406,8 +2413,10 @@ def _upperarm_twist(W, P, rig, names, mask, max_influences=4):
     shoulder the helper replaces the arm instead of joining it, so no point there gains a bone (a
     fifth bone made the clean-up cut every weight of the point, the chest's too, and the armpit
     tore); the hand-over happens down the arm, where few bones meet, and depends only on how far
-    along the arm a point lies (a split varying across the arm tore it rolled). A point that would
-    still gain a bone past what it may keep stays on the arm. Last of the blends, on points not
+    along the arm a point lies (a split varying across the arm tore it rolled), and fades out on
+    trunk skin off the arm (below). Down the arm a point past the bones it may keep is left to the
+    clean-up's gradual cut (skipping such points, judged by weights the clean-up drops anyway, left
+    a ring round a hanging arm with and without the helper, which tore rolled). Last of the blends, on points not
     riding one bone rigidly (`mask`); the practice poses (fit.py) never roll the arm."""
     col = {n: j for j, n in enumerate(names)}
     mw = rig.matrix_world
@@ -2422,13 +2431,23 @@ def _upperarm_twist(W, P, rig, names, mask, max_influences=4):
         x = ((P - J) @ d) / max(d @ d, 1e-12)
         r = np.clip((x - lo) / (hi - lo), 0, 1)
         r = r * r * (3 - 2 * r)
+        # Only the arm's own skin: the helper turns about the arm's axis, so trunk skin with some of
+        # the arm's weight (a hanging arm's side of the waist, a T pose's chest past the shoulder)
+        # sits far off it and was dragged a hand's width by a roll of 20 degrees, tearing at the
+        # waist. Fading out by distance from the axis and past the shoulder only gives that skin
+        # back the arm's own turn, as before the helper.
+        rho = np.linalg.norm(P - J - np.outer(x, d), axis=1)
+        own = (x > 0.3) & (x < 0.7) & (W[:, u] + W[:, t] > 0.5)
+        if own.sum() < 8:
+            continue
+        R = float(np.percentile(rho[own], 75))  # the arm's radius
+        f = 1 - _smooth((rho / R - UPPER_TWIST_REACH[0]) / (UPPER_TWIST_REACH[1] - UPPER_TWIST_REACH[0]))
+        f *= _smooth((x - UPPER_TWIST_IN[0]) / (UPPER_TWIST_IN[1] - UPPER_TWIST_IN[0]))
+        h = (1 - r) * f  # the helper's share of the arm's weight
         m = mask & (W[:, u] + W[:, t] > 0)
-        live = W > 0.01 * W.max(1, keepdims=True)  # what clean() keeps
-        gains = (r > 0) & (r < 1) & ~live[:, t]
-        m &= ~(gains & (live.sum(1) >= max_influences))
         total = W[m, u] + W[m, t]
-        W[m, t] = total * (1 - r[m])
-        W[m, u] = total * r[m]
+        W[m, t] = total * h[m]
+        W[m, u] = total * (1 - h[m])
 
 
 SWING_REACH = 1.3  # how far around its shoulder the helper's blend reaches, in upper arm lengths
