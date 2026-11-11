@@ -1141,6 +1141,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
 
     # 5. Clean, and give any vertex left without weights its nearest bone.
     _upperarm_twist(W, Vw, rig, names, ~stiff, max_influences)
+    _arm_root(W, Vw, rig, names, ~stiff)
     _trace("upper arm twist", W)
     parted = _hands_off_legs(W, names, Tw, worn)
     if parted:
@@ -2429,6 +2430,42 @@ def _twist_ramp(W, P, rig, names):
         total = W[:, f] + W[:, t]
         W[:, t] = total * r
         W[:, f] = total * (1 - r)
+
+
+def _arm_root(W, P, rig, names, mask):
+    """Skin around the arm's root that both the arm and the trunk hold turns through the shoulder
+    helper (half the arm's swing): with f the arm's part of the two, the trunk keeps (1-f)^2, the
+    helper takes 2f(1-f) and the arm f^2, so each point turns on average f of the arm's turn without
+    blending two frames 150 degrees apart. Blended straight between them, the armpit's fold (a third
+    to a half on the arm, the rest on the spine and clavicle, under the joint) sank in with the arm
+    overhead (tnc_bk: the shoulder 0.3 of its width at the joint) and blended as volume it swelled
+    into flares. Hanging arms get this split already (_swing); here it applies on bone heat's own
+    blend, by how the point is weighted, within SWING_REACH of the joint, so every rest pose gets it
+    alike."""
+    col = {n: j for j, n in enumerate(names)}
+    mw = rig.matrix_world
+    kinds = [n.partition(".")[0] for n in names]
+    for s in ("L", "R"):
+        hc = col.get(f"upperarm_swing.{s}")
+        if hc is None or f"upperarm.{s}" not in rig.data.bones:
+            continue
+        b = rig.data.bones[f"upperarm.{s}"]
+        J = np.array(mw @ b.head_local)
+        L = b.length * float(mw.to_scale()[0])
+        arm = np.array([n.endswith(f".{s}") and k in ("upperarm", "upperarm_twist") for k, n in zip(kinds, names)])
+        trunk = np.array([k in ("spine_01", "spine_02", "spine_03") or n == f"clavicle.{s}" for k, n in zip(kinds, names)])
+        a, t = W[:, arm].sum(1), W[:, trunk].sum(1)
+        near = mask & (np.linalg.norm(P - J, axis=1) < SWING_REACH * L) & (a > 0) & (t > 0)
+        if not near.any():
+            continue
+        rows = np.flatnonzero(near)
+        f = a[rows] / (a[rows] + t[rows])
+        mass = a[rows] + t[rows]
+        As = W[np.ix_(rows, np.flatnonzero(arm))] / a[rows][:, None]
+        Ts = W[np.ix_(rows, np.flatnonzero(trunk))] / t[rows][:, None]
+        W[np.ix_(rows, np.flatnonzero(arm))] = As * (mass * f * f)[:, None]
+        W[np.ix_(rows, np.flatnonzero(trunk))] = Ts * (mass * (1 - f) ** 2)[:, None]
+        W[rows, hc] += mass * 2 * f * (1 - f)
 
 
 UPPER_TWIST = (0.25, 0.85)  # along the upper arm: skin before here rides the twist helper alone, after it the arm
