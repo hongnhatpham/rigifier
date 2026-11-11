@@ -54,7 +54,8 @@ CACHE = os.environ.get("RIG_CACHE", os.path.join(HERE, ".cache"))  # the lead ke
 
 def code_hash():
     h = hashlib.sha1()
-    files = [os.path.join(REPO, "tools", "bl.py"), os.path.join(HERE, "measure.py"), os.path.join(HERE, "families.py")]
+    files = [os.path.join(REPO, "tools", "bl.py"), os.path.join(HERE, "measure.py"), os.path.join(HERE, "families.py"),
+             os.path.join(HERE, "nudge.py")]  # measure.py repins through nudge.py
     for root, dirs, names in os.walk(os.path.join(REPO, "rigifier")):
         dirs[:] = [d for d in dirs if d != "__pycache__"]
         files += [os.path.join(root, n) for n in names]  # every file: data tables count too
@@ -157,15 +158,12 @@ def judge(case, m):
         if check == "crumple":
             names = ("folds", "collapsed", "creases")
             floors = [case["floor"]] * 3
-
-            def values(st):
-                return [st["folds_permille"], st["collapsed_permille"], st.get("creases_permille", 0.0)]
         else:
             names = ("per mille of points inside another piece", "deepest (share of height)")
             floors = case["floor"]
 
-            def values(st):
-                return [st["interpenetration"]["permille"], st["interpenetration"]["depth"]]
+        def values(st):
+            return _growth_values(check, st)
         now, bad = {}, []
         for pose, ref in case["ref"].items():
             st = m["stretch"].get(pose, {})
@@ -237,6 +235,8 @@ def judge(case, m):
         mean = sum(errs.values()) / len(errs)
         ok = mean <= case["max_mean"] and worst[1] <= case["max_joint"] and not j["missing"]
         return ok, f"mean {mean:.4f}, worst {worst[0]} {worst[1]:.4f} of height, missing {j['missing']}"
+    if check == "repin":
+        return _judge_repin(case, m)
     if check == "artist_weights":
         w = m.get("artist_weights")
         if not w:
@@ -245,6 +245,56 @@ def judge(case, m):
               and w["weight_error"] <= case["max_error"])
         return ok, json.dumps(w)
     raise ValueError(f"unknown check {check}")
+
+
+def _growth_values(check, st):
+    """What a crumple or interpenetration case holds a pose to (per mille, and depth)."""
+    if check == "crumple":
+        return [st["folds_permille"], st["collapsed_permille"], st.get("creases_permille", 0.0)]
+    return [st["interpenetration"]["permille"], st["interpenetration"]["depth"]]
+
+
+def _judge_repin(case, m):
+    """The rig with its joints repinned where a user would put them (measure.repin) fails nothing the
+    one-click rig of the same measurement passes: each pose with the pose lines; crumpling and
+    interpenetration under the growth rules, against the one-click rig rather than the accepted
+    version; the weights; and, where the controls are checked, the animator check and the knees and
+    elbows folding the way a body does."""
+    r = m.get("repin")
+    if not r:
+        return False, "not repinned"
+    if "error" in r:
+        return False, f"repinning failed: {r['error']}"
+    if "skipped" in r:
+        return True, r["skipped"]
+    new = {**m, "stretch": r["stretch"], "weights": r["weights"], **{k: r[k] for k in ("drift", "animator") if k in r}}
+    flips = []
+    for pose in case["repin_poses"]:
+        c = {"check": "pose", "pose": pose, **case["pose_lines"]}
+        if judge(c, m)[0]:
+            ok, detail = judge(c, new)
+            if not ok:
+                flips.append(f"{pose}: {detail}")
+    for check, lines in (("crumple", case.get("crumple")), ("interpenetration", case.get("interpenetration"))):
+        if lines is None:
+            continue
+        ref = {p: _growth_values(check, m["stretch"][p]) for p in case["repin_poses"]
+               if p in m["stretch"] and "error" not in m["stretch"][p]}
+        ok, detail = judge({"check": check, "ref": ref, **lines}, new)
+        if not ok:
+            flips.append(f"{check}: {detail}")
+    if judge({"check": "weights"}, m)[0] and not judge({"check": "weights"}, new)[0]:
+        flips.append(f"weights: {json.dumps(r['weights'])}")
+    if "animator" in r and "animator" in m:
+        if judge({"check": "controls"}, m)[0]:
+            ok, detail = judge({"check": "controls"}, new)
+            if not ok:
+                flips.append(f"controls: {detail}")
+        wrong = {k: v for k, v in r.get("bends", {}).items() if v < case["min_bend"]}
+        if wrong:
+            flips.append(f"knees or elbows fold the wrong way or not at all (share of height): {wrong}")
+    moved = f"joints moved up to {r['moved']:.1%} of height ({r['how']})"
+    return not flips, ("; ".join(flips) + f"; {moved}") if flips else f"holds: {moved}"
 
 
 def main():

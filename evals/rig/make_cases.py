@@ -47,6 +47,11 @@ CHARACTERS = {
     "male_stylized_tiny": ("fixtures/male_stylized_tiny.blend", False, None, None),
     "male_stylized_tpose": ("fixtures/male_stylized_tpose.blend", False, "VARIANT", None),
     "rain": ("artists/rain_v3/x/Rain v3.3/rain_v3.2.blend", True, "ARTIST", None),
+    # Hong's own character builds (added 2026-11-11, key repin): no artist rig, so no joint answer.
+    "tnc_bk": ("tnc/tnc_bk.blend", False, None, None),
+    "tnc_full": ("tnc/tnc_full.blend", False, None, None),
+    "tnc_gen": ("tnc/tnc_gen.blend", False, None, None),
+    "tnc_solo": ("tnc/tnc_solo.blend", False, None, None),
     "cesium_man": ("yardstick/CesiumMan.glb", True, "ARTIST", None),
     "brain_stem": ("yardstick/BrainStem.glb", True, None, None),  # a robot: no joint names to map
     "q_knight_golden_female": ("artists/q_knight_golden_female/model.glb", True, "ARTIST", None),
@@ -179,6 +184,10 @@ CRUMPLE_TOTAL, CRUMPLE_POSE, CRUMPLE_FLOOR = 1.25, 2.0, 1.0
 # 0.5% of height deep). Added 2026-11-09 (key 18): no check saw clothing and body pass through each
 # other, so skin rules that let go of weights were graded only on tears.
 PIERCE_TOTAL, PIERCE_POSE, PIERCE_FLOOR, PIERCE_DEPTH_FLOOR = 1.25, 2.0, 1.0, 0.005
+# Repinned (added 2026-11-11, key repin; DECISIONS.md: the user repins joints after the click, and
+# the skin and controls are judged there): a knee or elbow folds the way a body does by at least
+# this share of height when its IK target comes in (tools/bl.py bend_check).
+REPIN_MIN_BEND = 0.005
 
 
 def pierce_refs(path):
@@ -218,6 +227,11 @@ def rows(name, source, artist, joints, props, crumple=None, posed=False, pierce=
         out.append({"id": f"{name}/interpenetration", **base, "check": "interpenetration", "ref": pierce[0],
                     "total": PIERCE_TOTAL, "pose_growth": PIERCE_POSE, "floor": pierce[1]})
     out += [{"id": f"{name}/{c}", **base, "check": c} for c in (("weights",) if posed else ("weights", "controls", "export"))]
+    out.append({"id": f"{name}/repin", **base, "check": "repin", "repin_poses": list(base.get("poses", POSES)),
+                "pose_lines": POSE_LINES, "min_bend": REPIN_MIN_BEND,
+                "crumple": {"total": CRUMPLE_TOTAL, "pose_growth": CRUMPLE_POSE, "floor": crumple[1] if crumple else CRUMPLE_FLOOR},
+                "interpenetration": {"total": PIERCE_TOTAL, "pose_growth": PIERCE_POSE,
+                                     "floor": pierce[1] if pierce else [PIERCE_FLOOR, PIERCE_DEPTH_FLOOR]}})
     if joints:
         # The stylized bodies' variants took their answer from an old Rigifier rig that set the hips
         # 4% of height below where the legs join the body (the realistic answers sit at the join,

@@ -50,7 +50,7 @@ DIRS = {"hip": ("toward", "away", "front", "back"), "knee": ("toward", "away"),
         "shoulder": ("toward", "away", "up", "down"), "elbow": ("toward", "away")}
 ARMS = ("shoulder", "elbow")
 SIZES = (0.5, 2.0, 4.0)
-SKIP = ("rigs", "joints", "export", "artist_weights")  # controls: only trials run with --controls
+SKIP = ("rigs", "joints", "export", "artist_weights", "repin")  # controls: only trials run with --controls
 REPIN = {"hip": 0.50, "knee": 0.27}  # where a user re-pins a hip and knee (share of height above the floor)
 DENSE = 5000  # vertices: a character with more is a dense mesh
 

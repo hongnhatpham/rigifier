@@ -1466,6 +1466,7 @@ def main():
                     md.use_deform_preserve_volume = False
                 elif md.name not in mods[o.name]:
                     md.show_viewport = False
+        res["meshes"] = [o.name for o in meshes]  # in the order deform() read them
         res["stretch"] = deform(rig, meshes, height, a.get("poses", POSES))
         if a.get("animator", True):
             res["animator"] = bl.animator_check(rig)
@@ -1482,7 +1483,59 @@ def main():
     except Exception as e:  # noqa: BLE001
         res["error"] = f"{type(e).__name__}: {e}"
         res["trace"] = traceback.format_exc()[-2000:]
+    if "error" not in res and a.get("repin", True):
+        # Where repinning puts the joints: the answer when it is an artist's (artist rigs, and their
+        # posed copies in posed/, which keep the artist's joints); otherwise the simple estimate. The
+        # fixtures' stored hips and knees are an old Rigifier rig's guess, not an answer.
+        posed = os.path.basename(os.path.dirname(os.path.abspath(a["source"]))) == "posed"
+        how = "answer" if a.get("artist") or posed else "estimate"
+        res["repin"] = repin(res, out, how, a.get("poses", POSES), a.get("animator", True))
     json.dump(res, open(os.path.join(out, "result.json"), "w"), indent=1, default=str)
+
+
+REPIN = {"hip": 0.50, "knee": 0.27}  # where a user re-pins a hip and knee: share of height above the floor
+
+
+def repin(res, out, how, poses, animator):
+    """The one-click rig with its joints moved where a user would put them, through Adjust Joints and
+    the real Apply Joints (DECISIONS.md, 2026-11-11: the user repins joints after the click): the
+    answer's hips, knees, shoulders and elbows (`how` "answer": artist rigs and their posed copies),
+    or, with no trustworthy answer ("estimate"), hips at REPIN["hip"] of the height and knees at
+    REPIN["knee"] on the leg's own line, pelvis and spine stretched to match, arms kept. Stub arms
+    are never moved. Then the poses, the weights, and (`animator`) the animator check and the bend
+    check again; no detection or export. The cached rigged.blend stays the one-click rig."""
+    import nudge  # the nudge harness's moves, Apply Joints and checks, tested there
+    t0 = time.time()
+    watched = dict(LAST_RIDERS)  # the one-click measurement's: the same skin is watched after the move
+    try:
+        bpy.ops.wm.open_mainfile(filepath=os.path.join(out, "rigged.blend"), load_ui=False)
+        rig = next(o for o in bpy.data.objects if pipeline.is_rig(o))
+        H = float(res["height"])
+        trial = "artist" if how == "answer" else "repin"
+        found = dict(nudge._trials(rig, res, {"trials": [trial], "repin": REPIN}))
+        moves = found.get(trial)
+        if not moves:
+            return {"skipped": f"no joints to repin ({how})"}
+        before = nudge._deform_bones(rig)
+        helpers = nudge._apply(rig, moves, H)
+        r = {"how": how, "moves": {n: [round(c, 5) for c in p] for n, p in moves.items()},
+             "moved": round(nudge._check(rig, before, moves, H, helpers), 4)}
+        # The one-click measurement's meshes in its order (its watched points index into them).
+        meshes = [bpy.data.objects[n] for n in res["meshes"]]
+        for o in meshes:  # as the one-click measurement: linear skinning only
+            for md in o.modifiers:
+                if md.type == "ARMATURE":
+                    md.use_deform_preserve_volume = False
+        r["stretch"] = deform(rig, meshes, H, poses, riders=dict(watched))
+        r["weights"] = deform_weights(rig, meshes)
+        if animator:
+            r["drift"] = bl.rest_drift(rig)
+            r["animator"] = bl.animator_check(rig)
+            r["bends"] = bl.bend_check(rig)
+        r["seconds"] = round(time.time() - t0, 1)
+        return json.loads(json.dumps(r, default=float))
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()[-1500:]}
 
 
 if __name__ == "__main__":  # sheets.py imports the poses
