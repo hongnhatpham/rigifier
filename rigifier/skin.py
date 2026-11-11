@@ -1141,6 +1141,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
 
     # 5. Clean, and give any vertex left without weights its nearest bone.
     _upperarm_twist(W, Vw, rig, names, ~stiff, max_influences)
+    _trapezius(W, Vw, rig, names, ~stiff, height)
     _trace("upper arm twist", W)
     parted = _hands_off_legs(W, names, Tw, worn)
     if parted:
@@ -2429,6 +2430,49 @@ def _twist_ramp(W, P, rig, names):
         total = W[:, f] + W[:, t]
         W[:, t] = total * r
         W[:, f] = total * (1 - r)
+
+
+TRAP_SHARE = 0.85  # the most of the trunk's share on the top of the shoulder that goes to the clavicle
+TRAP_OUT = (0.1, 0.8)  # from the neck's side (0) to the shoulder joint (1), where that hand-over fades in
+TRAP_BAND = (0.04, 0.09)  # heights (share of the body's) below the line from neck to shoulder over which it fades out
+
+
+def _trapezius(W, P, rig, names, mask, height):
+    """The skin on top of the trunk between the neck and the shoulder rides the clavicle, more of it
+    the further out it lies: the trunk's (spine and neck) share hands over from nothing at the
+    neck's side to TRAP_SHARE by TRAP_OUT[1] of the way to the shoulder joint, fading out below the
+    line from the neck's base to the joint (TRAP_BAND), so the chest and back stay. The clavicle
+    lifts with the arm (controls.py); bone heat had left a third of that skin on the neck and
+    chest, so overhead the joint rose 11 cm and the skin halfway out 2.5: a flat shelf where a
+    real shoulder line climbs from the neck into the arm (about 40 degrees in the drawn reference,
+    -20 on tnc_bk). By where a point lies, not by the rest pose."""
+    col = {n: j for j, n in enumerate(names)}
+    mw = rig.matrix_world
+    trunk = np.array([n.partition(".")[0] in ("spine_01", "spine_02", "spine_03", "neck") for n in names])
+    if "neck" not in rig.data.bones:
+        return
+    nb = rig.data.bones["neck"]
+    N = np.array(mw @ nb.head_local)
+    for s in ("L", "R"):
+        c = col.get(f"clavicle.{s}")
+        if c is None or f"upperarm.{s}" not in rig.data.bones:
+            continue
+        J = np.array(mw @ rig.data.bones[f"upperarm.{s}"].head_local)
+        g = 1.0 if s == "L" else -1.0
+        span = g * (J[0] - N[0])
+        if span <= 1e-6:
+            continue
+        t = g * (P[:, 0] - N[0]) / span  # 0 at the neck's axis, 1 at the shoulder joint
+        line = N[2] + np.clip(t, 0, 1) * (J[2] - N[2])  # the straight line from neck base to joint
+        below = (line - P[:, 2]) / height
+        f = _smooth((t - TRAP_OUT[0]) / (TRAP_OUT[1] - TRAP_OUT[0])) * (t < 1.3)
+        f *= 1 - _smooth((below - TRAP_BAND[0]) / (TRAP_BAND[1] - TRAP_BAND[0]))
+        f *= 1 - _smooth((np.abs(P[:, 1] - J[1]) / height - 0.06) / 0.04)  # not far in front or behind
+        f[~mask] = 0.0
+        m = f > 1e-4
+        move = W[np.ix_(m, trunk)] * (TRAP_SHARE * f[m])[:, None]
+        W[np.ix_(m, trunk)] -= move
+        W[m, c] += move.sum(1)
 
 
 UPPER_TWIST = (0.25, 0.85)  # along the upper arm: skin before here rides the twist helper alone, after it the arm
