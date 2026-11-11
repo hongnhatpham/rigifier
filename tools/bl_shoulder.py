@@ -276,7 +276,7 @@ REF_POSES = {
                          (0, -1, 0), 1536 / 1024, ("hands", 0.06), ("hips", -0.06)),
     "reach_forward": ({"upper": lambda g: (g * 0.12, -1.0, 0.02), "fore": lambda g: (-g * 0.22, -1.0, 0.0)},
                       (-0.6, -0.8, 0.05), 1312 / 1199, ("head", 0.03), ("hips", -0.15)),
-    "hands_behind_head": ({"upper": lambda g: (g * 0.8, 0.25, 0.55), "fore": lambda g: (-g * 0.85, 0.45, 0.2)},
+    "hands_behind_head": ({"upper": lambda g: (g * 0.6, 0.3, 0.75), "fore": lambda g: (-g * 0.9, 0.35, -0.2)},
                           (0, -1, 0), 1448 / 1086, ("head", 0.03), ("hips", -0.06)),
     # The right arm only: across the chest, its hand on the left shoulder.
     "arm_across_chest": ({"R": True, "upper": lambda g: (-g * 0.35, -0.8, -0.45),
