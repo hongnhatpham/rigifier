@@ -34,6 +34,7 @@ SMOOTH = 4  # weight smoothing passes over a body of typical density (edges ~0.8
 EDGE = 0.0077  # that typical edge length, as a share of height
 LIGHT = 30000  # bodies with more points are solved on a decimated copy this size
 JUMP = 0.5  # weight change across one edge of a loose piece past which it is eased
+LAYER_JUMP = 0.25  # and of a garment (eased with two rings round it)
 TRACE = None  # a list to record (step, arrays) in after each skinning step (tools/dev.py repeat)
 
 
@@ -984,6 +985,18 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     if layers:
         _follow(W, Vw, Tw, layers, Vb, Tb_local, W[bi])
         rep.add(f"{len(layers)} piece(s) of clothes follow the body under them")
+        # The body spot under a garment can jump between neighbouring points of it (a tank top's
+        # armhole edge, 4 mm apart, took the arm's side and the chest's side of the armpit), and
+        # raised, the edge spiked out: ease the jumps along the garment's own surface, as for loose
+        # pieces below.
+        worn_layer = np.isin(piece, list(layers))
+        Tl = Tw[worn_layer[Tw[:, 0]]]
+        e = _edges(Tl)
+        e = e[np.abs(W[e[:, 0]] - W[e[:, 1]]).sum(1) > LAYER_JUMP]
+        if len(e):
+            jumps = np.zeros(len(Vw), bool)
+            jumps[e.ravel()] = True
+            _relax(W, Tl, _rings(Tl, jumps, 2), 2 * passes(Vw, Tl, height), 0.5)
     _trace("clothes", W)
     # A small piece around a single bone (an eyeball) moves rigidly with it.
     stiff = np.zeros(len(Vw), bool)  # points of pieces that move rigidly with one bone
