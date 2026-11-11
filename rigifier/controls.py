@@ -241,7 +241,8 @@ def _auto_stretch(rig, pb, bones, chain, root, target, ctl, ruler):
     reach = (bones[lower].tail_local - bones[upper].head_local).length
     # The user's own setting survives Apply Joints and Re-rig (a rebuilt bone keeps its pose channel).
     _prop(pb[ctl], "stretch", float(pb[ctl].get("stretch", 1.0)),
-          "Lengthen the leg when the foot is out of reach (0: never)", 0.0, 1.0)
+          "1: the leg lengthens to reach a foot pulled past its full length, so the foot stays put. "
+          "0: it never lengthens, and the foot leaves the leg's end", 0.0, 1.0)
     pb[lower].bone.inherit_scale = "FULL"
     for axis in range(3):  # a rebuilt bone keeps the drivers of its name
         pb[lower].driver_remove("scale", axis)
@@ -589,6 +590,11 @@ def _setup_pose(rig, shapes, radii, height):
             if key not in rig:  # decided once, from the first side built, then the user's
                 fold = _rest_fold(bones[f"mch_{upper}_ik.{s}"], bones[f"mch_{lower}_ik.{s}"], bones[pole].head_local)[2]
                 rig[key] = bool(fold < -TRUST_BEND)
+                what = "knees" if limb == "leg" else "elbows"
+                rig.id_properties_ui(key).update(description=(
+                    f"The IK folds the {what} backwards (a digitigrade or mech limb), not the way a body "
+                    "bends. Takes effect when you press Apply Joints"))
+            rig[key + "_built"] = bool(rig[key])  # what the controls were built with (the panel compares)
             _hinge(rig, pb[f"mch_{lower}_ik.{s}"], bones[f"mch_{upper}_ik.{s}"], bones[f"mch_{lower}_ik.{s}"],
                    bones[pole].head_local, f"mch_{limb}_root.{s}", ik.subtarget, ruler, bool(rig[key]))
             put(f"mch_{limb}_root.{s}", "Mechanism")
@@ -601,6 +607,11 @@ def _setup_pose(rig, shapes, radii, height):
             switch(copy(f"{end}.{s}", end_src, "COPY_ROTATION"), ctl)
             if limb == "leg":  # a stretched leg (_auto_stretch) does not stretch the foot
                 switch(copy(f"{end}.{s}", end_src, "COPY_SCALE"), ctl)
+                # In FK too: snapped from a stretched IK leg, the FK shin carries the stretch (so the
+                # ankle stays put) and the foot took it from the shin, 8% bigger. It takes its own FK
+                # control's scale instead, as the IK foot takes mch_foot_ik's.
+                fk_scale = copy(f"{end}.{s}", f"c_{end}_fk.{s}", "COPY_SCALE")
+                _driver(fk_scale.driver_add("influence"), "1 - ik", rig, {"ik": f'pose.bones["{ctl}"]["ik"]'})
             fk_coll = "Arm FK" if limb == "arm" else "Leg FK"
             ik_coll = "Arm IK" if limb == "arm" else "Leg IK"
             for seg in (upper, lower, end):

@@ -495,6 +495,22 @@ def animator_check(rig, keep=()):
                 err = max(mm(a, c) for a, c in zip(before, ends(pb[b])))
                 key = f"{limb}_{'to_ik' if to_ik else 'to_fk'}"
                 worst[key] = max(worst.get(key, 0), err)
+    # A leg stretched past its reach (the foot pulled 8% of the leg further), snapped to FK and back:
+    # the foot and toe keep their place and size.
+    _clear_pose(rig, keep)
+    controls.set_ik(rig, "leg", 1)
+    ctx.view_layer.update()
+    leg = rig.data.bones["thigh.L"].length + rig.data.bones["shin.L"].length
+    m = pb["c_foot_ik.L"].matrix.copy()
+    m.translation.z -= 0.08 * leg
+    pb["c_foot_ik.L"].matrix = m
+    ctx.view_layer.update()
+    for to_ik in (False, True):
+        before = [ends(pb[b]) for b in ("foot.L", "toe.L")]
+        snap.snap_limb(ctx, rig, "leg", "L", to_ik)
+        after = [ends(pb[b]) for b in ("foot.L", "toe.L")]
+        worst[f"leg_stretched_{'to_ik' if to_ik else 'to_fk'}"] = max(mm(a, c) for x, y in zip(before, after)
+                                                                      for a, c in zip(x, y))
     out["snap"] = worst
     out["snap_switched"] = all(switched)
     # Space switches keep the control (and so the hand/head) in place.

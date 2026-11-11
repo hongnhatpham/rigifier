@@ -352,6 +352,20 @@ def adjust(ctx):  # Adjust Joints: Apply Joints and the Knees / Elbows Bend Back
 def adjust_shot(ctx):
     check("Adjust Joints offers the bend toggles", "rf_knees_back" in rig() and "rf_elbows_back" in rig())
     shot("picker_adjust_joints.png")
+    tip = rig().id_properties_ui("rf_knees_back").as_dict().get("description", "")
+    check("the bend toggle's tooltip says it takes effect on Apply Joints", "Apply Joints" in tip)
+    foot = rig().pose.bones["c_foot_ik.L"]
+    tip = foot.id_properties_ui("stretch").as_dict().get("description", "")
+    check("the Stretch slider's tooltip says what 1 and 0 do", "1:" in tip and "0:" in tip)
+    rig()["rf_knees_back"] = not rig()["rf_knees_back"]  # ticked but not yet applied
+    for r in ctx["area"].regions:
+        r.tag_redraw()
+
+
+@step_fn
+def pending_shot(ctx):
+    shot("picker_adjust_pending.png")
+    rig()["rf_knees_back"] = not rig()["rf_knees_back"]
     with bpy.context.temp_override(**ctx):
         bpy.ops.object.mode_set(mode="OBJECT")
 

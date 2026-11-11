@@ -396,9 +396,13 @@ class VIEW3D_PT_rigifier(bpy.types.Panel):
         row.operator("rigifier.reskin", icon="MOD_VERTEX_WEIGHT")
         if context.mode == "EDIT_ARMATURE":  # which way the IK folds them, applied with the joints
             row = box.row(align=True)
+            pending = False
             for key, text in (("rf_knees_back", "Knees Bend Back"), ("rf_elbows_back", "Elbows Bend Back")):
                 if key in rig:
                     row.prop(rig, f'["{key}"]', text=text, toggle=True)
+                    pending |= bool(rig[key]) != bool(rig.get(key + "_built", rig[key]))
+            if pending:  # changed but not built yet: say so, rather than seem to do nothing
+                box.label(text="Apply Joints to use it", icon="INFO")
 
         box = layout.box()
         box.label(text="3. Export", icon="EXPORT")

@@ -1519,9 +1519,15 @@ def repin(res, out, how, poses, animator):
         bpy.ops.wm.open_mainfile(filepath=os.path.join(out, "rigged.blend"), load_ui=False)
         rig = next(o for o in bpy.data.objects if pipeline.is_rig(o))
         H = float(res["height"])
-        trial = {"answer": "artist", "estimate": "repin", "nudge": f"all/toward/{NUDGE:g}"}[how]
-        found = dict(nudge._trials(rig, res, {"trials": [trial.split("/")[0]], "repin": REPIN, "sizes": [NUDGE]}))
-        moves = found.get(trial)
+        def moves_for(how):
+            trial = {"answer": "artist", "estimate": "repin", "nudge": f"all/toward/{NUDGE:g}"}[how]
+            found = dict(nudge._trials(rig, res, {"trials": [trial.split("/")[0]], "repin": REPIN, "sizes": [NUDGE]}))
+            return found.get(trial)
+
+        moves = moves_for(how)
+        if not moves and how == "answer":  # an artist answer naming none of these joints (a robot, a mech)
+            how = "nudge"
+            moves = moves_for(how)
         if not moves:
             return {"skipped": f"no joints to repin ({how})"}
         before = nudge._deform_bones(rig)

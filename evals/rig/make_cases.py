@@ -259,11 +259,17 @@ def rows(name, source, artist, joints, props, crumple=None, posed=False, pierce=
 if __name__ == "__main__":
     crumple = crumple_refs(os.path.join(HERE, "reference.json"))
     pierce = pierce_refs(os.path.join(HERE, "reference.json"))
-    visible = [r for name, spec in CHARACTERS.items()
-               for r in rows(name, *spec, crumple.get(name), posed=name in POSED, pierce=pierce.get(name))]
+    every = [r for name, spec in CHARACTERS.items()
+             for r in rows(name, *spec, crumple.get(name), posed=name in POSED, pierce=pierce.get(name))]
+    # The repin cases are a report beside the headline, not part of the key (headline.py judges them
+    # from the cached measurements): repin.jsonl, which the bench does not read, so they stay out of
+    # its case score and failure list.
+    visible = [r for r in every if r["check"] != "repin"]
     with open(os.path.join(HERE, "cases.jsonl"), "w", encoding="utf-8") as f:
         f.write("".join(json.dumps(r) + "\n" for r in visible))
-    print(len(visible), "visible cases,", len(CHARACTERS), "characters")
+    with open(os.path.join(HERE, "repin.jsonl"), "w", encoding="utf-8") as f:
+        f.write("".join(json.dumps(r) + "\n" for r in every if r["check"] == "repin"))
+    print(len(visible), "visible cases,", len(CHARACTERS), "characters, and their repin reports")
     lead = os.path.join(LEAD, "hidden_characters.json")
     if os.path.exists(lead):  # the lead's own copy of the suite, with the held-out cases, outside the repo
         import shutil
@@ -278,5 +284,7 @@ if __name__ == "__main__":
         shutil.copy(os.path.join(HERE, "cases.jsonl"), suite)
         shutil.copy(os.path.join(HERE, "suite.json"), suite)
         with open(os.path.join(suite, "hidden.jsonl"), "w", encoding="utf-8") as f:
-            f.write("".join(json.dumps(r) + "\n" for r in hidden))
+            f.write("".join(json.dumps(r) + "\n" for r in hidden if r["check"] != "repin"))
+        with open(os.path.join(suite, "hidden_repin.jsonl"), "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in hidden if r["check"] == "repin"))
         print(len(hidden), "hidden cases,", len(held), "characters, in", suite)
