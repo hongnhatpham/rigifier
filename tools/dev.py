@@ -22,7 +22,9 @@
     python tools/dev.py shoulder NAME ... [--tag T] [--rerig]  pose the arms through raises, reaches, IK
                                             pulls and rolls; render the left shoulder front/back/above
                                             and measure it -> out/shoulder/T/NAME/{shoulder.png, .json}
-                                            (NAME: a fixture, a tnc build, or a suite character)
+                                            (NAME: a fixture, a tnc build, or a suite character);
+                                            --follows 0,0.2,0.4: tiles of arms_up, reach and side_120 at
+                                            each shoulder follow share, with tear counts (follow.json)
     python tools/dev.py build               package the extension zip into dist/
     python tools/dev.py list                list fixtures
 
@@ -268,6 +270,7 @@ def main():
     ap.add_argument("--no-render", action="store_true")
     ap.add_argument("--tag", default="now", help="shoulder: output folder under out/shoulder/")
     ap.add_argument("--rerig", action="store_true", help="shoulder: rig again even if a rig is saved")
+    ap.add_argument("--follows", default="", help="shoulder: follow shares to compare (e.g. 0,0.2,0.4) -> tiles/")
     ap.add_argument("--kinds", default="", help="variants to make, comma separated (default: all)")
     ap.add_argument("--no-fingers", action="store_true")
     ap.add_argument("--method", default="heat", choices=["heat", "voxel"],
@@ -362,7 +365,8 @@ def main():
             else:
                 sys.exit(f"unknown character: {n}")
             print(f"== {n}")
-            bad |= blender("shoulder", {**src, "out": os.path.join(OUT, "shoulder", a.tag, n), "rerig": a.rerig})
+            bad |= blender("shoulder", {**src, "out": os.path.join(OUT, "shoulder", a.tag, n), "rerig": a.rerig,
+                                        **({"follows": [float(f) for f in a.follows.split(",")]} if a.follows else {})})
         sys.exit(bad)
     elif a.command == "export":
         bad = 0

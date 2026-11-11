@@ -196,6 +196,72 @@ def sheet(rig, meshes, out, tmp, poses=SHOULDER_POSES):
     return numbers
 
 
+FOLLOW_POSES = ("arms_up", "reach", "side_120")
+FOLLOW_VIEWS = {"front": Vector((0, -1, 0)), "back": Vector((0, 1, 0))}
+
+
+def _tears(rig, meshes, rest_pts, h):
+    """Edges past 3x and longer than 0.4% of height (the suite's raw tear), and the bones holding
+    their points: {count, bones: {bone: summed weight}}."""
+    pts = _points(meshes)
+    n, held = 0, {}
+    for m, P0, P in zip(meshes, rest_pts, pts):
+        if len(P0) != len(P) or not len(m.data.edges):
+            continue
+        E = _edges(m)
+        L = np.linalg.norm(P[E[:, 0]] - P[E[:, 1]], axis=1)
+        q = L / np.maximum(np.linalg.norm(P0[E[:, 0]] - P0[E[:, 1]], axis=1), 1e-9)
+        torn = (q > 3) & (L > 0.004 * h)
+        n += int(torn.sum())
+        names = {g.index: g.name for g in m.vertex_groups}
+        for v in np.unique(E[torn]):
+            for g in m.data.vertices[int(v)].groups:
+                held[names[g.group]] = held.get(names[g.group], 0.0) + g.weight
+    return {"tears": n, "bones": {k: round(v, 2) for k, v in sorted(held.items(), key=lambda kv: -kv[1])[:6]}}
+
+
+def follow_tiles(rig, meshes, out, follows):
+    """One tile per follow share, pose and view (left shoulder, large), with the tears of each:
+    tiles/<follow>_<pose>_<view>.png; tools/shoulder_compare.py --follow lays them out."""
+    h = float(rig["rf_height"])
+    for m in meshes:
+        m.color = (0.75, 0.72, 0.68, 1)
+    tiles = os.path.join(out, "tiles")
+    os.makedirs(tiles, exist_ok=True)
+    set_pose(rig, "rest")
+    rest_pts = _points(meshes)
+    scene = bpy.context.scene
+    cam = scene.camera
+    if cam is None:
+        cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+        scene.collection.objects.link(cam)
+        scene.camera = cam
+    numbers = {}
+    for f in follows:
+        for kind in FOLLOW_POSES:
+            set_pose(rig, kind)
+            for s in "LR":
+                rig.pose.bones[f"c_clavicle.{s}"]["follow"] = float(f)
+            rig.update_tag()
+            bpy.context.view_layer.update()
+            n = measure_shoulder(rig, meshes, rest_pts, kind, h)
+            n.update(_tears(rig, meshes, rest_pts, h))
+            numbers[f"{f}_{kind}"] = n
+            c = rig.matrix_world @ rig.pose.bones["upperarm.L"].head
+            for view, d in FOLLOW_VIEWS.items():
+                cam.data.type = "ORTHO"
+                cam.location = c + d * 5 + Vector((-0.06 * h, 0, 0.02 * h))
+                cam.rotation_euler = (-d).to_track_quat("-Z", "Y").to_euler()
+                cam.data.ortho_scale = 0.36 * h
+                cam.data.clip_end = 100
+                scene.render.resolution_x = scene.render.resolution_y = 520
+                bl._render(os.path.join(tiles, f"{f}_{kind}_{view}.png"))
+    for s in "LR":
+        rig.pose.bones[f"c_clavicle.{s}"]["follow"] = 0.4
+    set_pose(rig, "rest")
+    return numbers
+
+
 def shoulder(a):
     """Rig (or reuse out/rigged.blend) and render the shoulder sheet with its numbers."""
     out = a["out"]
@@ -220,6 +286,10 @@ def shoulder(a):
                 if md.type == "ARMATURE":
                     md.use_deform_preserve_volume = False
         bpy.ops.wm.save_as_mainfile(filepath=blend)
+    if a.get("follows"):
+        numbers = follow_tiles(rig, list(meshes), out, a["follows"])
+        json.dump(numbers, open(os.path.join(out, "follow.json"), "w"), indent=1)
+        return
     numbers = sheet(rig, list(meshes), out, tmp)
     json.dump(numbers, open(os.path.join(out, "shoulder.json"), "w"), indent=1)
     for k, v in numbers.items():
