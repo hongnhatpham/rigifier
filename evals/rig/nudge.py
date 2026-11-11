@@ -22,6 +22,7 @@ them into skinned arms.
                               [--moves FILE] [--jobs N] [--tag TAG] [--save TRIAL]
     -> .cache/<code hash>/<NAME>-<stamp>/nudge[-TAG]/nudge.json, and a judged report.json beside it
     python evals/rig/nudge.py --report TAG NAME...   judge again and print the tables
+    python evals/rig/nudge.py --joints CACHE_DIR OUT.json   joints of every rig cached there, for --moves
 
 Judging: every case of the character but rigs, joints, controls and export. A flip is a check the
 one-click rig passes and a nudged rig fails. Pose checks use the case's own lines; crumple and
@@ -178,8 +179,23 @@ def _check(rig, before, moves, H, helpers):
     return max(((before[n][0] - bones[n][0]).length for n in moves), default=0.0) / H
 
 
+def joints_of(a):
+    """Inside Blender: each cached rig's hips, knees, shoulders and elbows (world space), as --moves."""
+    import bpy
+    out = {}
+    for name, folder in a["folders"].items():
+        bpy.ops.wm.open_mainfile(filepath=os.path.join(folder, "rigged.blend"), load_ui=False)
+        rig = next(o for o in bpy.data.objects if o.type == "ARMATURE" and "rf_height" in o)
+        out[name] = {f"{j}.{s}": list(rig.matrix_world @ rig.data.bones[f"{b}.{s}"].head_local)
+                     for j, (b, _) in JOINTS.items() for s in "LR" if f"{b}.{s}" in rig.data.bones}
+    json.dump(out, open(a["joints_out"], "w"), indent=1)
+
+
 def inner(a):
     import bpy
+    if "joints_out" in a:
+        joints_of(a)
+        return
     sys.path.insert(0, REPO)
     sys.path.insert(0, os.path.join(REPO, "tools"))
     sys.path.insert(0, HERE)
@@ -417,8 +433,18 @@ def main():
     def opt(k, default=None):
         return argv[argv.index(k) + 1] if k in argv else default
 
-    flags = {"--trials", "--sizes", "--moves", "--jobs", "--tag", "--save", "--report"}
+    flags = {"--trials", "--sizes", "--moves", "--jobs", "--tag", "--save", "--report", "--joints"}
     names = [x for i, x in enumerate(argv) if not x.startswith("--") and (i == 0 or argv[i - 1] not in flags)]
+    if "--joints" in argv:  # --joints CACHE_DIR OUT.json: another version's joints, for --moves
+        import run
+        cache, dst = opt("--joints"), names[-1]
+        folders = {f.rsplit("-", 1)[0]: os.path.join(cache, f) for f in sorted(os.listdir(cache))
+                   if os.path.exists(os.path.join(cache, f, "rigged.blend"))}
+        args = {"folders": folders, "joints_out": os.path.abspath(dst)}
+        subprocess.run([run.BLENDER, "-b", "--factory-startup", "--disable-autoexec", "--python", __file__, "--",
+                        json.dumps(args)], capture_output=True)
+        print(len(json.load(open(dst))), "characters' joints in", dst)
+        return
     if "--report" in argv:
         reps = [report_one(n, opt("--report") if opt("--report") != "-" else None) for n in names]
         print(summary(reps))
