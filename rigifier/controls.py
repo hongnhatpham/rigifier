@@ -160,6 +160,7 @@ def _pole_angle(base, ik, pole):
 
 BEND_MAX = math.radians(160)  # the most a knee or elbow folds under IK
 PREBEND = math.radians(2)  # where the IK solver starts folding a knee or elbow from
+TRUST_BEND = math.radians(10)  # bent backwards at rest past this, a limb bends that way on purpose
 
 def _distance(d, rig, name, a, b):
     """A driver variable: the distance between bones `a` and `b` (their heads, world space)."""
@@ -182,6 +183,8 @@ def _hinge(rig, lower_pb, upper, lower, pole, root, target, ruler):
     u = R.inverted() @ (upper.tail_local - upper.head_local).normalized()
     x_straight = math.atan2(u.z, u.y)  # the turn about X that lines it up with the upper bone
     fold = -way * x_straight  # how far it is folded the body's way at rest (below 0: backwards)
+    if fold < -TRUST_BEND:  # a digitigrade or mech leg bent backwards on purpose: that is its way
+        way, fold = -way, -fold
     # Every setting is set, not only the ones turned on: a rebuilt bone keeps the old pose channel
     # of its name. Left free to turn sideways, a knee bent a little backwards settled there.
     lower_pb.lock_ik_x, lower_pb.lock_ik_y, lower_pb.lock_ik_z = False, True, True
