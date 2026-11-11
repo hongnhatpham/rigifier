@@ -129,8 +129,10 @@ def pose_values(rig, kind):
     if kind == "arms_up":
         for s, sign in SIDES:
             a = _below_horizon(rig, f"upperarm.{s}")
-            # The shoulder is the rig's to lift (since key 21): no hand turn of the clavicle.
-            out[f"c_upperarm_fk.{s}"] = ("rot", _local(rig, f"upperarm.{s}", (0, -sign, 0), a + rad(70)))
+            # The shoulder is the rig's to lift (since key 21): no hand turn of the clavicle. The
+            # upper arm turns the 15 degrees the clavicle's hand turn used to carry it, so the arm
+            # points where it did before.
+            out[f"c_upperarm_fk.{s}"] = ("rot", _local(rig, f"upperarm.{s}", (0, -sign, 0), a + rad(85)))
             out[f"c_forearm_fk.{s}"] = ("rot", _local(rig, f"forearm.{s}", (0, -sign, 0), rad(10)))
     elif kind == "reach":
         for s, sign in SIDES:
