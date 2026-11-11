@@ -974,6 +974,18 @@ def workflow_check(a):
     except RuntimeError:
         out["mixed_selection_refused"] = True
     out["both_rigs_intact"] = pipeline.rig_of(body) == r and pipeline.rig_of(other_mesh) == other
+    # 6. Moving an elbow and a wrist in Edit Joints keeps the twist helper on the forearm's wrist half.
+    pipeline.edit_joints(bpy.context, r)
+    r.data.use_mirror_x = False
+    H = float(r["rf_height"])
+    ed = r.data.edit_bones
+    ed["forearm.L"].head += Vector((0, 0.03, -0.02)) * H  # drags the connected upper arm's tail
+    ed["hand.L"].head += Vector((0, -0.02, 0.01)) * H  # drags the connected forearm's tail
+    pipeline.apply_joints(bpy.context, r)
+    fa, tw = r.data.bones["forearm.L"], r.data.bones["forearm_twist.L"]
+    off = max((tw.head_local - (fa.head_local + fa.tail_local) / 2).length, (tw.tail_local - fa.tail_local).length)
+    out["twist_follows_elbow_mm"] = round(off * 1000, 3)
+    out["twist_follows_elbow"] = off < 1e-4 * H
     log("workflow", json.dumps(out))
     json.dump(out, open(os.path.join(a["out"], "workflow.json"), "w"), indent=1)
 
