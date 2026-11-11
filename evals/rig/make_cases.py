@@ -153,10 +153,13 @@ UPRIGHT = {}
 UNKNOWN_JOINTS = {"oga_grapple_girl": ["shoulder.L", "shoulder.R"]}
 POSES = ("arms_up", "reach", "squat", "twist", "sit", "kick_side", "arm_roll")
 # The shoulder's own regions (measure.py's REGIONS) in the arm poses: the worst stretch of an edge
-# on the top of the shoulder and in the armpit, either side (key 21). Calibrated on renders: see
-# evals/rig/README.md.
+# on the top of the shoulder and in the armpit, either side (key 21). Calibrated on renders of the
+# characters either side of each line: over the arms_up and reach lines the top of the shoulder
+# crumples (the realistic arms-down body, 3.9 to 8.7x) or the deltoid goes lumpy (generated_tnc,
+# 2.5x), under them it is smooth (3.4x armpits of the stylized bodies raised); rolled, nothing over
+# 2.0 looked worse than under it (skeleton minis, a mech), so the roll's lines are 2.5.
 REGION_LINES = {"arms_up": {"shoulder_top": 3.0, "armpit": 3.5}, "reach": {"shoulder_top": 2.5, "armpit": 2.5},
-                "arm_roll": {"shoulder_top": 2.0, "armpit": 2.0}}
+                "arm_roll": {"shoulder_top": 2.5, "armpit": 2.5}}
 POSE_LINES = {
     # No tear or gap longer than 1% of height (always visible: a wrist, a sleeve, hair blowing out,
     # an armpit opening), at most 20 between 0.4% and 1% (a few hide in folds; a cluster creases).
