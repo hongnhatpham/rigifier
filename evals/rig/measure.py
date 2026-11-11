@@ -815,7 +815,7 @@ REGION_EDGES = 20  # outside edges a region needs for a fold share (one edge of 
 REGIONS = {"armpit": ("upperarm", ("clavicle", "spine_03")), "shoulder_top": ("upperarm", ("clavicle", "spine_03")),
            "elbow": ("upperarm", ("forearm",)), "wrist": ("forearm", ("hand",)), "seat": ("thigh", ("pelvis",)),
            "groin": ("thigh", ("pelvis",)), "knee": ("thigh", ("shin",))}
-HELPS = {"forearm_twist": "forearm", "upperarm_swing": "upperarm", "thigh_swing": "thigh"}
+HELPS = {"forearm_twist": "forearm", "upperarm_twist": "upperarm", "upperarm_swing": "upperarm", "thigh_swing": "thigh"}
 
 
 def regions(rig, meshes, P0, F, TF, EF, E):

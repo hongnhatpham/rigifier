@@ -77,6 +77,9 @@ class Skeleton:
         self.order = order
         # Shoulder helpers (controls.py): an aim from the pole (skeleton.swing_pole) turns SWING of
         # the way toward the upper arm's tail; the helper points where it carries the halfway tip.
+        # Upper-arm twist helpers (controls.py) turn back their upper arm's roll about its own axis.
+        self.untwist = {i: self.role[f"upperarm.{r[-1]}"] for r, i in self.role.items()
+                        if r.startswith("upperarm_twist.") and f"upperarm.{r[-1]}" in self.role}
         self.swing = {}
         for r, i in self.role.items():
             if r.startswith("upperarm_swing.") and f"upperarm.{r[-1]}" in self.role:
@@ -96,6 +99,8 @@ class Skeleton:
             R = np.eye(4)
             if i in local:
                 R[:3, :3] = local[i]
+            elif i in self.untwist and self.untwist[i] in local:
+                R[:3, :3] = _rotation(1, -_twist(local[self.untwist[i]]))
             p = self.parent[i]
             base = self.rest[i] if p < 0 else out[p] @ self.inv_rest[p] @ self.rest[i]
             out[i] = base @ R
@@ -131,6 +136,14 @@ def _toward(a, b, share):
     ang = share * np.arctan2(s, c)
     K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
     return np.eye(3) + np.sin(ang) * K + (1 - np.cos(ang)) * K @ K
+
+
+def _twist(R):
+    """The turn of rotation R about its own Y axis (swing-twist), in radians."""
+    w = np.sqrt(max(1.0 + R[0, 0] + R[1, 1] + R[2, 2], 0.0)) / 2
+    if w < 1e-6:
+        return np.pi
+    return 2 * np.arctan2((R[0, 2] - R[2, 0]) / (4 * w), w)
 
 
 def _rotation(k, angle):

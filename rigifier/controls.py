@@ -358,7 +358,8 @@ def _setup_pose(rig, shapes, radii, height):
     bones = arm.bones
     if rig.animation_data:  # drivers of constraints from an earlier build
         for fc in list(rig.animation_data.drivers):
-            if ".constraints[" in fc.data_path or fc.data_path.startswith('pose.bones["mch_'):
+            if ".constraints[" in fc.data_path or fc.data_path.startswith(('pose.bones["mch_',
+                                                                               'pose.bones["upperarm_twist')):
                 rig.animation_data.drivers.remove(fc)
 
     for name, visible in COLLECTIONS.items():
@@ -486,6 +487,18 @@ def _setup_pose(rig, shapes, radii, height):
             c.owner_space = c.target_space = "LOCAL"
             d = pb[twist].constraints.new("DAMPED_TRACK")
             d.target, d.subtarget, d.track_axis = rig, f"hand.{s}", "TRACK_Y"
+        utwist = f"upperarm_twist.{s}"
+        if utwist in pb:  # turn back the upper arm's roll (relative to the clavicle), nothing else
+            pb[utwist].rotation_mode = "YXZ"
+            drv = pb[utwist].driver_add("rotation_euler", 1).driver
+            drv.type = "SCRIPTED"
+            v = drv.variables.new()
+            v.name, v.type = "roll", "TRANSFORMS"
+            t = v.targets[0]
+            t.id, t.bone_target = rig, f"upperarm.{s}"
+            # Local space: the bone's turn from rest relative to its parent, constraints included.
+            t.transform_type, t.rotation_mode, t.transform_space = "ROT_Y", "SWING_TWIST_Y", "LOCAL_SPACE"
+            drv.expression = "-roll"
         swing, aim, tip = f"upperarm_swing.{s}", f"mch_swing_aim.{s}", f"mch_swing_tip.{s}"
         if swing in pb and aim in pb:
             # Half of the upper arm's swing, never its twist. The aim turns half of the way from

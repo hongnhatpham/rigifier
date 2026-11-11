@@ -595,7 +595,7 @@ def _pose_positions(rig, engine, frames=CHECK_FRAMES):
     Unity and Godot files fold the helper bones (forearm twist, shoulder and hip swing) into their
     neighbours, so those bones are not expected."""
     from rigifier.skeleton import ROLE, engine_name
-    folded = ("forearm_twist", "upperarm_swing", "thigh_swing") if engine in ("UNITY", "GODOT") else ()
+    folded = ("forearm_twist", "upperarm_swing", "upperarm_twist", "thigh_swing") if engine in ("UNITY", "GODOT") else ()
     out = {}
     for f in frames:
         bpy.context.scene.frame_set(f)
@@ -986,6 +986,10 @@ def workflow_check(a):
     off = max((tw.head_local - (fa.head_local + fa.tail_local) / 2).length, (tw.tail_local - fa.tail_local).length)
     out["twist_follows_elbow_mm"] = round(off * 1000, 3)
     out["twist_follows_elbow"] = off < 1e-4 * H
+    ua, ut = r.data.bones["upperarm.L"], r.data.bones["upperarm_twist.L"]
+    off = max((ut.head_local - ua.head_local).length, (ut.tail_local - (ua.head_local + ua.tail_local) / 2).length)
+    out["upperarm_twist_follows_elbow_mm"] = round(off * 1000, 3)
+    out["upperarm_twist_follows_elbow"] = off < 1e-4 * H
     log("workflow", json.dumps(out))
     json.dump(out, open(os.path.join(a["out"], "workflow.json"), "w"), indent=1)
 
