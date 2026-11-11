@@ -1108,9 +1108,11 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
 
     # 5. Clean, and give any vertex left without weights its nearest bone.
     _upperarm_twist(W, Vw, rig, names, ~stiff, max_influences)
+    _trace("upper arm twist", W)
     parted = _hands_off_legs(W, names, Tw, worn)
     if parted:
         rep.add(f"{parted} points let go of a hand or a leg they lay against")
+    _trace("hands off legs", W)
     W = clean(W, max_influences)
     empty = W.sum(1) == 0
     if empty.any():
