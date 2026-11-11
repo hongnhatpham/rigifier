@@ -262,6 +262,129 @@ def follow_tiles(rig, meshes, out, follows):
     return numbers
 
 
+# --- reference pairs ---------------------------------------------------------------------------
+# Poses matched to drawn references of the same character (D:/dev-space/rigifier/out/refs/<name>/):
+# per arm (sign +1 left), the upper arm's and forearm's rig-space directions; the camera's view
+# (toward the camera); the image's width / height; and the framing: (top, bottom) as
+# ("hands" | "head", offset in heights) and ("hips", offset).
+REF_POSES = {
+    "arms_up_front": ({"upper": lambda g: (g * 0.18, 0.02, 1.0), "fore": lambda g: (g * 0.12, 0.02, 1.0)},
+                      (0, -1, 0), 1024 / 1536, ("hands", 0.03), ("hips", -0.14)),
+    "arms_up_back": ({"upper": lambda g: (g * 0.18, 0.02, 1.0), "fore": lambda g: (g * 0.12, 0.02, 1.0)},
+                     (0, 1, 0), 1024 / 1536, ("hands", 0.03), ("hips", -0.14)),
+    "side_raise_front": ({"upper": lambda g: (g * 0.94, 0.0, 0.34), "fore": lambda g: (g * 0.87, 0.0, 0.5)},
+                         (0, -1, 0), 1536 / 1024, ("hands", 0.06), ("hips", -0.06)),
+    "reach_forward": ({"upper": lambda g: (g * 0.12, -1.0, 0.02), "fore": lambda g: (-g * 0.22, -1.0, 0.0)},
+                      (-0.6, -0.8, 0.05), 1312 / 1199, ("head", 0.03), ("hips", -0.15)),
+    "hands_behind_head": ({"upper": lambda g: (g * 0.8, 0.25, 0.55), "fore": lambda g: (-g * 0.85, 0.45, 0.2)},
+                          (0, -1, 0), 1448 / 1086, ("head", 0.03), ("hips", -0.06)),
+    # The right arm only: across the chest, its hand on the left shoulder.
+    "arm_across_chest": ({"R": True, "upper": lambda g: (-g * 0.35, -0.8, -0.45),
+                          "fore": lambda g: (-g * 0.75, 0.15, 0.65)},
+                         (0.25, -1, 0.05), 1312 / 1199, ("head", 0.03), ("hips", -0.2)),
+}
+
+
+def _aim(rig, ctl, want):
+    """Turn a control (shortest way) so its bone points along rig-space `want`."""
+    p = rig.pose.bones[ctl]
+    bpy.context.view_layer.update()
+    m = p.matrix.copy()
+    q = m.col[1].xyz.normalized().rotation_difference(Vector(want).normalized())
+    t = m.translation.copy()
+    m = q.to_matrix().to_4x4() @ m
+    m.translation = t
+    p.matrix = m
+    bpy.context.view_layer.update()
+
+
+def set_ref_pose(rig, name):
+    import measure
+    measure.apply_pose(rig, "rest")
+    spec = REF_POSES[name][0]
+    for s, g in (("L", 1), ("R", -1)):
+        if spec.get("R") and s == "L":
+            continue
+        _aim(rig, f"c_upperarm_fk.{s}", spec["upper"](g))
+        _aim(rig, f"c_forearm_fk.{s}", spec["fore"](g))
+    rig.update_tag()
+    bpy.context.view_layer.update()
+
+
+def shoulder_widths(rig, meshes, rest_pts, pts, s):
+    """The body's silhouette across the shoulder, square to the upper arm, at the joint and a quarter of
+    the way down, seen from the front and the side: posed width / rest width. The skin measured is the
+    same points in both (those a slab across the arm held at rest, within 1.5 arm radii of its axis)."""
+    mw = rig.matrix_world
+    b, pb = rig.data.bones[f"upperarm.{s}"], rig.pose.bones[f"upperarm.{s}"]
+    J0, E0 = np.array(mw @ b.head_local), np.array(mw @ b.tail_local)
+    J1, E1 = np.array(mw @ pb.head), np.array(mw @ pb.tail)
+    L = float(np.linalg.norm(E0 - J0))
+    d0, d1 = (E0 - J0) / L, (E1 - J1) / max(float(np.linalg.norm(E1 - J1)), 1e-12)
+    P0, P1 = np.concatenate(rest_pts), np.concatenate(pts)
+    x = (P0 - J0) @ d0 / L
+    rho = np.linalg.norm(P0 - J0 - np.outer(x * L, d0), axis=1)
+    mid = (x > 0.3) & (x < 0.7) & (rho < 0.5 * L)
+    R = float(np.percentile(rho[mid], 75)) if mid.sum() > 3 else 0.2 * L
+    out = {}
+    for name, x0 in (("joint", 0.0), ("quarter", 0.25)):
+        sel = (np.abs(x - x0) < 0.05) & (rho < 1.5 * R)
+        if sel.sum() < 3:
+            continue
+        for view, v in (("front", np.array((0, 1.0, 0))), ("side", np.array((1.0, 0, 0)))):
+            if abs(d0 @ v) > 0.9 or abs(d1 @ v) > 0.9:
+                continue  # the arm points at the camera: no width across it from there
+            w0 = np.cross(d0, v); w0 /= np.linalg.norm(w0)
+            w1 = np.cross(d1, v); w1 /= np.linalg.norm(w1)
+            a, c = P0[sel] @ w0, P1[sel] @ w1
+            out[f"{name}_{view}"] = round(float((c.max() - c.min()) / max(a.max() - a.min(), 1e-12)), 3)
+    return out
+
+
+def refcmp(rig, meshes, out, poses=None):
+    """Render each reference pose at its reference's view and framing: refcmp/<pose>.png and the
+    shoulder widths (refcmp.json); tools/refcmp_sheet.py sets each beside its reference."""
+    h = float(rig["rf_height"])
+    for m in meshes:
+        m.color = (0.75, 0.75, 0.75, 1)
+    for o in bpy.data.objects:
+        if o.type == "MESH" and o not in meshes:
+            o.hide_render = True
+    set_pose(rig, "rest")
+    rest_pts = _points(meshes)
+    scene = bpy.context.scene
+    cam = scene.camera
+    if cam is None:
+        cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+        scene.collection.objects.link(cam)
+        scene.camera = cam
+    mw = rig.matrix_world
+    numbers = {}
+    for name in poses or REF_POSES:
+        _, view, aspect, top, bottom = REF_POSES[name]
+        set_ref_pose(rig, name)
+        pts = _points(meshes)
+        numbers[name] = {s: shoulder_widths(rig, meshes, rest_pts, pts, s) for s in "LR"}
+        P = np.concatenate(pts)
+        hips = float((mw @ rig.pose.bones["pelvis"].head).z)
+        ztop = (float(P[:, 2].max()) if top[0] == "hands" else float((mw @ rig.pose.bones["head"].tail).z)) + top[1] * h
+        zbot = hips + bottom[1] * h
+        d = Vector(view).normalized()
+        centre = Vector((float(mw.translation.x), float((mw @ rig.pose.bones["pelvis"].head).y), (ztop + zbot) / 2))
+        cam.data.type = "ORTHO"
+        cam.location = centre + d * 6
+        cam.rotation_euler = (-d).to_track_quat("-Z", "Y").to_euler()
+        span = ztop - zbot
+        cam.data.ortho_scale = span * max(aspect, 1.0)
+        cam.data.clip_end = 100
+        H = 900
+        scene.render.resolution_y = H
+        scene.render.resolution_x = int(H * aspect)
+        bl._render(os.path.join(out, f"{name}.png"))
+    set_pose(rig, "rest")
+    return numbers
+
+
 def shoulder(a):
     """Rig (or reuse out/rigged.blend) and render the shoulder sheet with its numbers."""
     out = a["out"]
@@ -286,6 +409,13 @@ def shoulder(a):
                 if md.type == "ARMATURE":
                     md.use_deform_preserve_volume = False
         bpy.ops.wm.save_as_mainfile(filepath=blend)
+    if a.get("refcmp"):
+        os.makedirs(os.path.join(out, "refcmp"), exist_ok=True)
+        numbers = refcmp(rig, list(meshes), os.path.join(out, "refcmp"))
+        json.dump(numbers, open(os.path.join(out, "refcmp", "refcmp.json"), "w"), indent=1)
+        for k, v in numbers.items():
+            bl.log("refcmp", k, json.dumps(v))
+        return
     if a.get("follows"):
         numbers = follow_tiles(rig, list(meshes), out, a["follows"])
         json.dump(numbers, open(os.path.join(out, "follow.json"), "w"), indent=1)
