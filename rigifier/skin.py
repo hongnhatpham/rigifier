@@ -1475,7 +1475,7 @@ def _keep_apart(W, P, T, rig, names, height, rep, systems):
         rep.add(f"kept touching limbs' skin apart on {fixed} points")
 
 
-HAND_BONES = ARM_BONES[4:]  # the hand and its fingers
+HAND_BONES = ("hand", "thumb", "index", "middle", "ring", "pinky")
 FOREARM_DOWN = ("forearm", "forearm_twist") + HAND_BONES
 
 
@@ -2396,18 +2396,19 @@ def _twist_ramp(W, P, rig, names):
         W[:, f] = total * (1 - r)
 
 
-UPPER_TWIST = (0.1, 0.85)  # along the upper arm, where its skin starts taking the arm's roll and has all of it
-UPPER_TWIST_REACH = (1.3, 2.0)  # off the arm's axis, in arm radii, where skin stops taking the helper
-UPPER_TWIST_IN = (-0.2, 0.0)  # and toward the body past the shoulder (upper arm lengths)
-UPPER_TWIST_OTHER = 0.5  # share of a point on other bones at which it takes none of the helper
+UPPER_TWIST = (0.25, 0.85)  # along the upper arm: skin before here rides the twist helper alone, after it the arm
 
 
 def _upperarm_twist(W, P, rig, names, mask, max_influences=4):
-    """Hand each upper arm's weight to its twist helper by how near the shoulder it lies: all of it
-    at the shoulder, none from UPPER_TWIST[1] of the way to the elbow on, so a rolled arm turns its
-    middle and leaves the deltoid's cap and the armpit in place. Last of the blends, on points not
-    riding one bone rigidly (`mask`), so nothing after re-reads the arm's split; the practice poses
-    (fit.py) never roll the arm, so the helper turns with the arm there."""
+    """Hand each upper arm's weight to its twist helper by where it lies along the arm: all of it up
+    to UPPER_TWIST[0] of the way to the elbow (the deltoid's cap and the armpit), none past
+    UPPER_TWIST[1], so a rolled arm turns its middle and leaves the cap in place. Around the
+    shoulder the helper replaces the arm instead of joining it, so no point there gains a bone (a
+    fifth bone made the clean-up cut every weight of the point, the chest's too, and the armpit
+    tore); the hand-over happens down the arm, where few bones meet, and depends only on how far
+    along the arm a point lies (a split varying across the arm tore it rolled). A point that would
+    still gain a bone past what it may keep stays on the arm. Last of the blends, on points not
+    riding one bone rigidly (`mask`); the practice poses (fit.py) never roll the arm."""
     col = {n: j for j, n in enumerate(names)}
     mw = rig.matrix_world
     lo, hi = UPPER_TWIST
@@ -2421,35 +2422,13 @@ def _upperarm_twist(W, P, rig, names, mask, max_influences=4):
         x = ((P - J) @ d) / max(d @ d, 1e-12)
         r = np.clip((x - lo) / (hi - lo), 0, 1)
         r = r * r * (3 - 2 * r)
-        # Only skin around the arm: the helper turns about the arm's axis, and a point well off it
-        # (bone heat's arm share up by the neck) swung across the trapezius and tore.
-        rho = np.linalg.norm(P - J - np.outer(x, d), axis=1)
-        own = (x > 0.3) & (x < 0.7) & (W[:, u] + W[:, t] > 0.5)
-        if own.sum() < 8:
-            continue
-        R = float(np.percentile(rho[own], 75))
-        near = np.clip((rho - UPPER_TWIST_REACH[0] * R) / ((UPPER_TWIST_REACH[1] - UPPER_TWIST_REACH[0]) * R), 0, 1)
-        near = 1 - near * near * (3 - 2 * near)
-        inside = np.clip((x - UPPER_TWIST_IN[0]) / (UPPER_TWIST_IN[1] - UPPER_TWIST_IN[0]), 0, 1)
-        near *= inside * inside * (3 - 2 * inside)
-        # And only where the arm holds most of the point: where the chest, clavicle or shoulder
-        # helper hold much (none of which roll), the arm's roll is a small share anyway, and a fifth
-        # bone there made the clean-up drop a chest bone's share and tore the armpit.
         m = mask & (W[:, u] + W[:, t] > 0)
-        total = W[m, u] + W[m, t]
-        other = np.clip(W[m].sum(1) - total, 0, None)
-        g = np.clip(1 - other / (UPPER_TWIST_OTHER * np.maximum(W[m].sum(1), 1e-12)), 0, 1)
-        g = g * g * (3 - 2 * g)
-        W[m, t] = total * (1 - r[m]) * near[m] * g
-        W[m, u] = total - W[m, t]
-        # A point the helper would push past the bones it may keep, holding the least of them on
-        # the helper, gives that back to the arm (the clean-up would drop a chest bone instead).
         live = W > 0.01 * W.max(1, keepdims=True)  # what clean() keeps
-        over = m & (live.sum(1) > max_influences) & live[:, t]
-        least = np.where(live, W, np.inf).min(1)
-        back = over & (W[:, t] <= least)
-        W[back, u] += W[back, t]
-        W[back, t] = 0.0
+        gains = (r > 0) & (r < 1) & ~live[:, t]
+        m &= ~(gains & (live.sum(1) >= max_influences))
+        total = W[m, u] + W[m, t]
+        W[m, t] = total * (1 - r[m])
+        W[m, u] = total * r[m]
 
 
 SWING_REACH = 1.3  # how far around its shoulder the helper's blend reaches, in upper arm lengths
