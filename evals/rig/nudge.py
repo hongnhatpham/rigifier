@@ -13,13 +13,18 @@ Trials (rig-local; a size is a share of height, capped at a fifth of the shorter
                           down), elbow (toward the wrist, away); sizes 0.5, 2 and 4 %
   all/toward/SIZE         the four joints together, both sides, toward the next joint
   artist                  hips, knees, shoulders and elbows moved onto the answer's joints
+  repin                   hips and knees at set heights (--repin 0.50,0.27, share of height above the
+                          floor) on the leg's own line, pelvis and spine stretched to match below the
+                          neck, as a user re-pinning a hip that sits too low would leave them
   moves                   joints given by --moves FILE ({character: {"hip.L": [x, y, z], ...}},
                           world space), e.g. another version's detection
 Arm trials are skipped on bodies whose arms are stubs (rf_no_arms): a move over 1% of height turns
 them into skinned arms.
 
     python evals/rig/nudge.py NAME... [--trials zero,single,all,artist,moves] [--sizes 0.5,2,4]
-                              [--moves FILE] [--jobs N] [--tag TAG] [--save TRIAL]
+                              [--moves FILE] [--repin HIP,KNEE] [--controls some|all] [--jobs N]
+                              [--tag TAG] [--save TRIAL]
+    --controls some: also the animator check (controls case) on every trial but zero; all: on zero too
     -> .cache/<code hash>/<NAME>-<stamp>/nudge[-TAG]/nudge.json, and a judged report.json beside it
     python evals/rig/nudge.py --report TAG[,TAG] NAME... [--json FILE]   judge again (runs merged; "-" for
                               no tag) and print the tables
@@ -45,7 +50,8 @@ DIRS = {"hip": ("toward", "away", "front", "back"), "knee": ("toward", "away"),
         "shoulder": ("toward", "away", "up", "down"), "elbow": ("toward", "away")}
 ARMS = ("shoulder", "elbow")
 SIZES = (0.5, 2.0, 4.0)
-SKIP = ("rigs", "joints", "controls", "export", "artist_weights")
+SKIP = ("rigs", "joints", "export", "artist_weights")  # controls: only trials run with --controls
+REPIN = {"hip": 0.50, "knee": 0.27}  # where a user re-pins a hip and knee (share of height above the floor)
 DENSE = 5000  # vertices: a character with more is a dense mesh
 
 
@@ -122,6 +128,32 @@ def _trials(rig, res, a):
         if moves:
             out.append((name, moves))
 
+    if "repin" in want:  # hips and knees re-pinned at set heights, the trunk re-spaced to match
+        from mathutils import Vector
+        floor = float(rig.get("rf_floor", 0.0))
+        fr = a.get("repin") or REPIN
+        moves = {}
+
+        def on_line(p, q, z):  # the point of the line p-q at height z (x and y kept on the leg's line)
+            return p + (q - p) * ((z - p.z) / (q.z - p.z)) if abs(q.z - p.z) > 1e-6 else Vector((p.x, p.y, z))
+
+        loc = {n: (eb[n].head_local, eb[n].tail_local) for n in eb}
+        for s in "LR":
+            th, sh = f"thigh.{s}", f"shin.{s}"
+            if th in eb and sh in eb:
+                moves[th] = on_line(loc[th][0], loc[th][1], floor + fr["hip"] * H)
+                moves[sh] = on_line(loc[sh][0], loc[sh][1], floor + fr["knee"] * H)
+        if moves and "pelvis" in eb and "neck" in eb:
+            dz = sum(moves[f"thigh.{s}"].z - loc[f"thigh.{s}"][0].z for s in "LR" if f"thigh.{s}" in moves) / 2
+            top = loc["neck"][0].z
+            low = loc["pelvis"][0].z
+            for n in ("pelvis", "spine_01", "spine_02", "spine_03"):  # neck stays; the trunk between stretches
+                if n in eb:
+                    h = loc[n][0]
+                    k = (top - h.z) / (top - low) if top > low else 0.0
+                    moves[n] = Vector((h.x, h.y, h.z + dz * k))
+        if moves:
+            out.append(("repin", moves))
     if "artist" in want and res.get("answer"):
         onto(res["answer"], "artist")
     if "moves" in want and a.get("moves"):
@@ -242,6 +274,10 @@ def inner(a):
             t["stretch"] = measure.deform(rig, meshes, H, poses)
             t["measure_s"] = round(time.time() - t0, 1)
             t["weights"] = measure.deform_weights(rig, meshes)
+            if a.get("controls") and tid != "zero" or a.get("controls") == "all":
+                import bl  # the suite's animator check: rest drift, IK/FK snap, space switch, foot roll
+                t["drift"] = bl.rest_drift(rig)
+                t["animator"] = bl.animator_check(rig)
             if w0 is not None:
                 t["weight_diff"] = _weight_diff(w0, _weights(meshes, set(before)))
             if a.get("save"):
@@ -313,14 +349,19 @@ def judge(cases, base, nudged):
         if case["check"] in SKIP:
             continue
         c = relative(case, base) if case["check"] in ("crumple", "interpenetration") else case
-        was, _ = run.judge(c, base)
+        was = run.judge(c, base)[0] if case["check"] != "controls" or "animator" in base else None
         for tid, t in nudged["trials"].items():
             if "error" in t:
                 rows.append({"case": case["id"], "trial": tid, "error": t["error"]})
                 continue
-            m = {**base, "stretch": t["stretch"], "weights": t["weights"]}
+            if case["check"] == "controls" and ("animator" not in t or "animator" not in base):
+                continue
+            m = {**base, "stretch": t["stretch"], "weights": t["weights"],
+                 **{k: t[k] for k in ("drift", "animator") if k in t}}
             ok, detail = run.judge(c, m)
             row = {"case": case["id"], "check": case["check"], "trial": tid, "was": was, "now": ok}
+            if case["check"] == "controls":
+                row["detail"] = detail
             if was and not ok:
                 row["detail"] = detail
                 row["before"], row["after"] = numbers(c, base), numbers(c, m)
@@ -357,7 +398,8 @@ def one(name, a):
     cases = _cases(name)
     moves = json.load(open(a["moves"]))[name] if a.get("moves") and name in json.load(open(a["moves"])) else None
     args = {"folder": folder, "out": out, "poses": cases[0].get("poses"), "trials": a["trials"],
-            "sizes": a["sizes"], **({"moves": moves} if moves else {}), **({"save": a["save"]} if a.get("save") else {})}
+            "sizes": a["sizes"], **({"moves": moves} if moves else {}), **({"save": a["save"]} if a.get("save") else {}),
+            **{k: a[k] for k in ("controls", "repin") if a.get(k)}}
     import run
     t0 = time.time()
     p = subprocess.run([run.BLENDER, "-b", "--factory-startup", "--disable-autoexec", "--python", __file__, "--",
@@ -434,7 +476,7 @@ def main():
     def opt(k, default=None):
         return argv[argv.index(k) + 1] if k in argv else default
 
-    flags = {"--trials", "--sizes", "--moves", "--jobs", "--tag", "--save", "--report", "--joints", "--json"}
+    flags = {"--trials", "--sizes", "--moves", "--jobs", "--tag", "--save", "--report", "--joints", "--json", "--controls", "--repin"}
     names = [x for i, x in enumerate(argv) if not x.startswith("--") and (i == 0 or argv[i - 1] not in flags)]
     if "--joints" in argv:  # --joints CACHE_DIR OUT.json: another version's joints, for --moves
         import run
@@ -460,7 +502,8 @@ def main():
         return
     a = {"trials": opt("--trials", "zero,single,all,artist,moves").split(","),
          "sizes": [float(s) for s in opt("--sizes", ",".join(f"{s:g}" for s in SIZES)).split(",")],
-         "moves": opt("--moves"), "tag": opt("--tag"), "save": opt("--save")}
+         "moves": opt("--moves"), "tag": opt("--tag"), "save": opt("--save"), "controls": opt("--controls"),
+         **({"repin": dict(zip(("hip", "knee"), map(float, opt("--repin").split(","))))} if opt("--repin") else {})}
     from concurrent.futures import ThreadPoolExecutor
     reps = []
     with ThreadPoolExecutor(int(opt("--jobs", "3"))) as pool:
