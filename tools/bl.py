@@ -595,7 +595,7 @@ def _pose_positions(rig, engine, frames=CHECK_FRAMES):
     Unity and Godot files fold the helper bones (forearm twist, shoulder and hip swing) into their
     neighbours, so those bones are not expected."""
     from rigifier.skeleton import ROLE, engine_name
-    folded = ("forearm_twist", "upperarm_swing", "upperarm_twist", "thigh_swing") if engine in ("UNITY", "GODOT") else ()
+    folded = ("forearm_twist", "upperarm_swing", "upperarm_twist", "deltoid", "thigh_swing") if engine in ("UNITY", "GODOT") else ()
     out = {}
     for f in frames:
         bpy.context.scene.frame_set(f)

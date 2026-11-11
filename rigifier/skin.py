@@ -216,7 +216,7 @@ def _bone_segments(rig, names):
     segs = []
     for n in names:
         b = rig.data.bones[n]
-        if str(b.get(ROLE, "")).startswith(("upperarm_swing", "upperarm_twist")):
+        if str(b.get(ROLE, "")).startswith(("upperarm_swing", "upperarm_twist", "deltoid")):
             segs.append((FAR, FAR + 1.0))
             continue
         segs.append((np.array(mw @ b.head_local), np.array(mw @ b.tail_local)))
@@ -1141,6 +1141,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
 
     # 5. Clean, and give any vertex left without weights its nearest bone.
     _upperarm_twist(W, Vw, rig, names, ~stiff, max_influences)
+    _deltoid(W, Vw, rig, names, ~stiff)
     _trace("upper arm twist", W)
     parted = _hands_off_legs(W, names, Tw, worn)
     if parted:
@@ -1383,7 +1384,7 @@ def _fitted(W, V, T, rig, names, height, rep):
 ARMPIT = 0.04  # the band under the armpit (share of height) where keeping arm and body apart fades in
 CROTCH = 0.04  # the same band under the crotch, for legs pressed together
 LEG_BONES = ("thigh", "shin", "foot", "toe")
-ARM_BONES = ("upperarm", "forearm", "forearm_twist", "upperarm_swing", "upperarm_twist", "hand", "thumb", "index", "middle", "ring", "pinky")
+ARM_BONES = ("upperarm", "forearm", "forearm_twist", "upperarm_swing", "upperarm_twist", "deltoid", "hand", "thumb", "index", "middle", "ring", "pinky")
 
 
 def mesh_key(objects):
@@ -2483,6 +2484,48 @@ def _upperarm_twist(W, P, rig, names, mask, max_influences=4):
         total = W[m, u] + W[m, t]
         W[m, t] = total * h[m]
         W[m, u] = total * (1 - h[m])
+
+
+DELTOID_SHARE = 0.6  # the most of a point's weight the deltoid helper takes, at the top of the cap
+DELTOID_REACH = (0.8, 2.4)  # arm radii from the joint over which its share fades out
+DELTOID_SIDE = (0.0, 0.7)  # how square to the arm, toward the cap's top, a point lies over which it fades in
+
+
+def _deltoid(W, P, rig, names, mask):
+    """Give the deltoid helper a share of the arm's weight over the top and outside of the cap (where
+    the cap sinks with the arm overhead, measured on tnc_bk: a third of the arm's radius there, next
+    to nothing at the back and inside): up to DELTOID_SHARE of the arm's weight near the joint,
+    fading out by distance from the joint (in the arm's radii, measured from the arm's own skin) and
+    away from the cap's top and outside. It turns with the arm (less its roll) and slides out as the
+    arm rises (controls.py). Only the arm's weight moves, so the helper parts from the point's other
+    bones by its slide alone (taken from every bone, riding the shoulder helper, it sheared the
+    skin where its share faded and tore it). By where a point lies, not by the rest pose."""
+    col = {n: j for j, n in enumerate(names)}
+    mw = rig.matrix_world
+    for s in ("L", "R"):
+        j = col.get(f"deltoid.{s}")
+        if j is None or f"upperarm.{s}" not in col:
+            continue
+        b = rig.data.bones[f"upperarm.{s}"]
+        J, E = np.array(mw @ b.head_local), np.array(mw @ b.tail_local)
+        d = E - J
+        L = float(np.linalg.norm(d))
+        out = np.array(mw.to_3x3() @ rig.data.bones[f"deltoid.{s}"].matrix_local.to_3x3().col[1])
+        out /= max(np.linalg.norm(out), 1e-12)
+        x = ((P - J) @ d) / max(L * L, 1e-12)
+        rho = np.linalg.norm(P - J - np.outer(x, d), axis=1)
+        arm = (x > 0.2) & (x < 0.8) & (W[:, col[f"upperarm.{s}"]] > 0.3)
+        R = float(np.percentile(rho[arm], 75)) if arm.sum() >= 3 else 0.2 * L
+        r = np.linalg.norm(P - J, axis=1)
+        side = ((P - J) @ out) / np.maximum(r, 1e-12)
+        h = DELTOID_SHARE * (1 - _smooth((r / R - DELTOID_REACH[0]) / (DELTOID_REACH[1] - DELTOID_REACH[0])))
+        h *= _smooth((side - DELTOID_SIDE[0]) / (DELTOID_SIDE[1] - DELTOID_SIDE[0]))
+        h[~mask] = 0.0
+        arm_cols = [col[n] for n in (f"upperarm.{s}", f"upperarm_twist.{s}") if n in col]
+        m = (h > 1e-4) & (W[:, arm_cols].sum(1) > 0)
+        move = W[np.ix_(m, arm_cols)] * h[m][:, None]
+        W[np.ix_(m, arm_cols)] -= move
+        W[m, j] += move.sum(1)
 
 
 SWING_REACH = 1.3  # how far around its shoulder the helper's blend reaches, in upper arm lengths
