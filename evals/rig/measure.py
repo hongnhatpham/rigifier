@@ -180,8 +180,10 @@ POSES = ("arms_up", "reach", "squat", "twist", "sit", "kick_side", "arm_roll")
 # The shoulder follows the arm (key 21): raised, the clavicle's tail rises at least SHOULDER_RISE of
 # what the elbow rose; reaching, it comes forward at least SHOULDER_FORWARD of what the elbow did.
 # A shoulder that stays put (the rig before the automatic shoulder) reads 0; the automatic one
-# 0.16 to 0.19 and 0.15 to 0.2 on the characters it was calibrated on.
-SHOULDER_RISE, SHOULDER_FORWARD = 0.08, 0.08
+# 0.1 to 0.28 on the visible characters (0.08 caught a knight coming forward 0.078). Judged only
+# when the elbow moved SHOULDER_ELBOW of the upper arm's length that way: a posed copy whose arm
+# barely rose read 0 on one side and 238 on the other.
+SHOULDER_RISE, SHOULDER_FORWARD, SHOULDER_ELBOW = 0.05, 0.05, 0.25
 # Rolled 60 degrees, the deltoid's cap (skin a twentieth to a quarter of the way down the upper arm)
 # turns at most CAP_ROLL of the roll: without a twist helper it turned 0.6 to 0.75 with the arm.
 CAP_ROLL = 0.5
@@ -276,7 +278,8 @@ def reached(rig, kind, rest_hips):
             sign = 1 if kind == "arms_up" else -1  # up, or forward (-Y)
             name = f"shoulder.{s} {'rise' if kind == 'arms_up' else 'forward'} share"
             got[name] = sign * sh[k] / max(sign * el[k], 1e-9)
-            need[name] = SHOULDER_RISE if kind == "arms_up" else SHOULDER_FORWARD
+            if sign * el[k] >= SHOULDER_ELBOW * b[f"upperarm.{s}"].length * mw.to_scale()[0]:
+                need[name] = SHOULDER_RISE if kind == "arms_up" else SHOULDER_FORWARD
     short = sorted(k for k in need if got[k] < need[k])
     return {k: round(v, 3) for k, v in got.items()}, short
 
