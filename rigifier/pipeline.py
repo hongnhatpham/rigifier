@@ -277,12 +277,13 @@ def _arm_role(role):
 
 
 def _clear_generated(rig):
-    """In edit mode: delete every bone Rigifier made; return {user bone: parent} to restore."""
+    """In edit mode: delete the deform bones Rigifier made; return {user bone: parent} to restore.
+    The controls stay for controls.build, which rebuilds them within one edit session: deleted here,
+    leaving edit mode dropped their pose channels, and with them constraints the user had added."""
     eb = rig.data.edit_bones
-    made = [b for b in eb if skeleton.ROLE in b or controls.GEN in b
-            or (not b.use_deform and b.name.startswith(("c_", "mch_")))]
+    made = [b for b in eb if skeleton.ROLE in b]
     names = {b.name for b in made}
-    keep = {b.name: b.parent.name for b in eb if b.name not in names and b.parent}
+    keep = {b.name: b.parent.name for b in eb if b.name not in names and b.parent and not controls._generated(b)}
     for b in made:
         eb.remove(b)
     return keep

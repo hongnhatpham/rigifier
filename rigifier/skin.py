@@ -797,6 +797,9 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     if shared:
         rep.add(f"{shared} mesh(es) shared their data with another object; each now has its own")
     newly = [ob for ob in objects if ob.parent is None]
+    moved = _leave_other_rigs(objects, rig)
+    if moved:
+        rep.add(f"{moved} mesh(es) left another armature: parent or Armature modifier (kept, switched off)")
     for ob in objects:
         _parent(ob, rig)
     dg = context.evaluated_depsgraph_get()
@@ -2596,6 +2599,27 @@ def _hook(ob, rig):
     if cur != want:
         ob.modifiers.move(cur, want)
     _parent(ob, rig)
+
+
+def _leave_other_rigs(objects, rig):
+    """A mesh parented to another armature (or one of its bones) keeps where it stands but leaves
+    that parent, and Armature modifiers on other armatures are switched off (kept, for the user to
+    turn back on): otherwise that armature moved the mesh too, on top of this rig's skin. Returns
+    how many meshes changed."""
+    moved = 0
+    for ob in objects:
+        changed = False
+        if ob.parent is not None and ob.parent != rig and ob.parent.type == "ARMATURE":
+            mw = ob.matrix_world.copy()
+            ob.parent = None
+            ob.matrix_world = mw
+            changed = True
+        for m in ob.modifiers:
+            if m.type == "ARMATURE" and m.object is not None and m.object != rig and (m.show_viewport or m.show_render):
+                m.show_viewport = m.show_render = False
+                changed = True
+        moved += changed
+    return moved
 
 
 def _parent(ob, rig):

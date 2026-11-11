@@ -1498,7 +1498,10 @@ def main():
 
 
 REPIN = {"hip": 0.50, "knee": 0.27}  # where a user re-pins a hip and knee: share of height above the floor
-NUDGE = 2.0  # with no answer and no estimate: every joint moved this % of height toward the next
+# With no answer and no estimate: every joint moved this % of height toward the next. A stand-in, not
+# where a user would put the joints (reported as "nudge"); later, joints read from the mesh's own
+# landmarks (where the legs part, where a limb narrows at the knee and elbow) would be closer.
+NUDGE = 2.0
 
 
 def repin(res, out, how, poses, animator):
