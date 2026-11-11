@@ -2437,10 +2437,10 @@ def _upperarm_twist(W, P, rig, names, mask, max_influences=4):
         # waist. Fading out by distance from the axis and past the shoulder only gives that skin
         # back the arm's own turn, as before the helper.
         rho = np.linalg.norm(P - J - np.outer(x, d), axis=1)
-        own = (x > 0.3) & (x < 0.7) & (W[:, u] + W[:, t] > 0.5)
-        if own.sum() < 8:
-            continue
-        R = float(np.percentile(rho[own], 75))  # the arm's radius
+        own = (x > 0.2) & (x < 0.8) & (W[:, u] + W[:, t] > 0.5)
+        # The arm's radius; a low-poly arm may have only a ring or two mid-arm (it then skipped the
+        # helper altogether and its cap rolled whole), and an arm with none a fifth of its length.
+        R = float(np.percentile(rho[own], 75)) if own.sum() >= 3 else 0.2 * float(np.linalg.norm(d))
         f = 1 - _smooth((rho / R - UPPER_TWIST_REACH[0]) / (UPPER_TWIST_REACH[1] - UPPER_TWIST_REACH[0]))
         f *= _smooth((x - UPPER_TWIST_IN[0]) / (UPPER_TWIST_IN[1] - UPPER_TWIST_IN[0]))
         h = (1 - r) * f  # the helper's share of the arm's weight
