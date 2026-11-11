@@ -2,6 +2,8 @@
 
 A Blender extension (`rigifier/`) that rigs and skins a humanoid in one click and exports it for Unity, Unreal and Godot.
 
+A person drives Rigifier, as with AccuRig or Auto-Rig Pro: the click does as much as it can, and the user steps in where needed (repinning joints, posing). Agents may use it as a tool too, but work on agents rigging on their own belongs in `hongnhatpham/best-blender-mcp`, which aims at a fully agentic 3D workflow, not here (Hong, 11 November 2026).
+
 `DECISIONS.md` holds Hong's key design decisions. Read an area's lines before designing, planning or changing it; raise work that goes against a line instead of inferring past it; when Hong decides, add the line in the same commit as the work.
 
 ## Checking changes
@@ -21,7 +23,7 @@ A Blender extension (`rigifier/`) that rigs and skins a humanoid in one click an
 - `tools/dbg_hands.py` draws what finger detection saw.
 - `evals/rig/` is the answer key for skinning and joint placement (a hill climb): 66 visible characters (14 of them posed copies of artist rigs) rigged with one click, a case per character and check, a fifth held out in `hidden.jsonl` (see its README). Heavy runs go on the HP laptop (`hp-zbook`), not this machine: `python tools/hp.py bench [bench args]` syncs this branch and its uncommitted changes there, scores the suite and prints the headline (the share of characters with no defect); `python tools/hp.py sheets NAME ...` renders contact sheets back to `out/hp/`. `python tools/hp.py bench --sentinel` scores a fixed set of 14 characters of every kind (`SENTINEL` in `make_cases.py`) in about 6 minutes: run it first on each step and the full bench only on steps that hold. `python tools/hp.py regions NAME ...` prints each character's worst stretch and folds per joint region (armpit, top of shoulder, elbow, wrist, seat, groin, knee).
 
-Look at the renders after changing detection, controls or skinning; the numbers do not show a misplaced joint.
+This is visual work, so a visual check is a must for every change (Hong, 11 November 2026): render the result, open the pictures and look at them yourself before calling anything fixed, accepted or clean, and show the pictures in your report. A score never accepts a step alone: the numbers do not show a misplaced joint, a shoulder that does not follow, or shorts that crumple, and a character the suite calls clean can still look wrong.
 
 ## Building rigs
 

@@ -346,12 +346,17 @@ def apply_joints(context, rig, max_influences=4):
         up, sw = eb.get(f"upperarm.{s}"), eb.get(f"upperarm_swing.{s}")
         if up is not None and sw is not None:
             sw.head, sw.tail, sw.roll = up.head, skeleton.swing_tail(up.head, up.tail), up.roll
-        ut = eb.get(f"upperarm_twist.{s}")
-        if up is not None and ut is not None:  # over the shoulder half of the upper arm, as built
-            ut.head, ut.tail, ut.roll = up.head.copy(), 0.5 * (up.head + up.tail), up.roll
         fa, tw = eb.get(f"forearm.{s}"), eb.get(f"forearm_twist.{s}")
-        if fa is not None and tw is not None:  # over the wrist half of the forearm, as built
-            tw.head, tw.tail, tw.roll = 0.5 * (fa.head + fa.tail), fa.tail.copy(), fa.roll
+        mid = 0.5 * (fa.head + fa.tail) if fa is not None else None
+        # Over the wrist half of the forearm, as built; untouched when the forearm did not move, as
+        # rewriting it changes its numbers by rounding, and the skin by that much.
+        if tw is not None and ((tw.head - mid).length > 1e-6 * tol or (tw.tail - fa.tail).length > 1e-6 * tol):
+            tw.head, tw.tail, tw.roll = mid, fa.tail.copy(), fa.roll
+        ut = eb.get(f"upperarm_twist.{s}")
+        umid = 0.5 * (up.head + up.tail) if up is not None else None
+        # Over the shoulder half of the upper arm, as built; untouched when the upper arm did not move.
+        if ut is not None and ((ut.head - up.head).length > 1e-6 * tol or (ut.tail - umid).length > 1e-6 * tol):
+            ut.head, ut.tail, ut.roll = up.head.copy(), umid, up.roll
     bpy.ops.object.mode_set(mode="OBJECT")
     parts.save(rig, parts.sync_from_bones(rig, parts.load(rig)))
     meshes = skinned_meshes(rig)

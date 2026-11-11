@@ -69,13 +69,18 @@ def code_hash():
 MEASURE_ARGS = ("poses", "animator", "export")
 
 
-def measured(case):
-    """The character's measurement, made now or waited for if another case is making it."""
+def folder(case):
+    """Where the character's measurement (result.json, rigged.blend) is cached for this code."""
     src = os.path.join(DATA, case["source"])
     stamp = hashlib.sha1(json.dumps([DATA, case["source"], os.path.getsize(src), os.path.getmtime(src),
                                      case.get("props"), case.get("upright_x")]
                                     + [case[k] for k in MEASURE_ARGS if k in case]).encode()).hexdigest()[:8]  # the test file itself
-    out = os.path.join(CACHE, code_hash(), f"{case['character']}-{stamp}")
+    return os.path.join(CACHE, code_hash(), f"{case['character']}-{stamp}")
+
+
+def measured(case):
+    """The character's measurement, made now or waited for if another case is making it."""
+    out = folder(case)
     result = os.path.join(out, "result.json")
     lock = os.path.join(out, ".lock")
     os.makedirs(out, exist_ok=True)
