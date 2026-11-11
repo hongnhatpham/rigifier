@@ -916,6 +916,18 @@ def workflow_check(a):
     # 2. Re-rig with the rig active rigs only its own meshes.
     bpy.context.view_layer.objects.active = r
     out["rerig_takes_own_meshes"] = set(pipeline.character_meshes(bpy.context)) == set(pipeline.skinned_meshes(r))
+    # 2b. Re-skin with nothing moved keeps the skin exactly: the first skin read the meshes before
+    # parenting them to the rig and every Re-skin after, 1e-7 m apart, which flipped brain_stem's
+    # choices on the edge (72 points to another bone). This body had no choice on that edge, so here
+    # it guards the rule; out/partB's parity check showed brain_stem itself.
+    def weights():
+        return [{g.group: round(g.weight, 6) for g in v.groups} for v in body.data.vertices]
+
+    first = weights()
+    pipeline.reskin(bpy.context, r)
+    bpy.context.view_layer.objects.active = r
+    again = weights()
+    out["reskin_keeps_skin"] = first == again
     # 3. A user bone with a constraint, a locked weight group: both survive a re-rig.
     bpy.ops.object.mode_set(mode="EDIT")
     eb = r.data.edit_bones.new("prop_socket")

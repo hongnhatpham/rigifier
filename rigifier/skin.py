@@ -796,6 +796,8 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
             shared += 1
     if shared:
         rep.add(f"{shared} mesh(es) shared their data with another object; each now has its own")
+    for ob in objects:
+        _parent(ob, rig)
     dg = context.evaluated_depsgraph_get()
     for ob in objects:
         for m in ob.modifiers:
@@ -2588,6 +2590,14 @@ def _hook(ob, rig):
     cur = list(ob.modifiers).index(mod)
     if cur != want:
         ob.modifiers.move(cur, want)
+    _parent(ob, rig)
+
+
+def _parent(ob, rig):
+    """Parent a mesh to the rig where it stands. Done before skinning reads the mesh: parented, its
+    world matrix is rebuilt from its parts and comes out about 1e-7 m off, so a mesh read before and
+    after parenting gave the first skin and every Re-skin points that differ by that much, and a
+    choice on the edge (brain_stem: 72 points from one bone to another) flipped between them."""
     if ob.parent is None:
         mw = ob.matrix_world.copy()
         ob.parent = rig

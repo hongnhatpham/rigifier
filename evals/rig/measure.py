@@ -876,9 +876,15 @@ def regions(rig, meshes, P0, F, TF, EF, E):
     return out
 
 
-def deform(rig, meshes, height, poses=POSES):
+LAST_RIDERS = {}  # the points the last deform() watched for skin lag, per bone: {bone: point indices}
+
+
+def deform(rig, meshes, height, poses=POSES, riders=None):
     """Per pose (`poses`, all of them by default): tears along edges, gaps between pieces that touched at rest, small rigid pieces that
-    bend, and surface area that collapses or smears; plus whether the pose was reached."""
+    bend, and surface area that collapses or smears; plus whether the pose was reached. `riders`: the
+    points to watch for skin lag (LAST_RIDERS of another measurement of the same meshes), so a rig
+    whose joints moved is held to the same skin as the rig it is compared with: chosen afresh along
+    a shortened thigh, the window took in shorts made to ride the pelvis (q_lis)."""
     from mathutils.kdtree import KDTree
     ctx = bpy.context
     hidden = []
@@ -999,6 +1005,7 @@ def deform(rig, meshes, height, poses=POSES):
     # part that merely sits near it (a hip beside a hanging hand, a chest beside an arm) does not.
     # Compared in the bone's own frame by distance along and from its axis, so a forearm twisting
     # its skin (as it should) is not counted.
+    given = riders
     nw = int(wid.max()) + 1
     mw = rig.matrix_world
     deform = [b for b in rig.data.bones if b.use_deform and b.get("rf_role") != "root"]
@@ -1046,6 +1053,10 @@ def deform(rig, meshes, height, poses=POSES):
         q = (np.linalg.inv(M) @ np.c_[pts, np.ones(len(pts))].T).T[:, :3]
         return q[:, 1], np.hypot(q[:, 0], q[:, 2])  # along the bone, out from its axis
 
+    if given is not None:
+        riders = {n: idx for n, idx in given.items() if n in rig.data.bones and len(idx) and idx.max() < len(P0)}
+    LAST_RIDERS.clear()
+    LAST_RIDERS.update(riders)
     rest_local = {n: local(n, P0[idx], False) for n, idx in riders.items()}
     # Crumpling counts on outside surfaces only: an edge when both its faces are outside.
     clock = {}
