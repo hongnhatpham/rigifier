@@ -275,6 +275,7 @@ def main():
     ap.add_argument("--rerig", action="store_true", help="shoulder: rig again even if a rig is saved")
     ap.add_argument("--follows", default="", help="shoulder: follow shares to compare (e.g. 0,0.2,0.4) -> tiles/")
     ap.add_argument("--refcmp", action="store_true", help="shoulder: render the reference poses -> refcmp/")
+    ap.add_argument("--cap-loss", default="", help="shoulder: where the cap sinks in this reference pose -> cap_loss.png")
     ap.add_argument("--kinds", default="", help="variants to make, comma separated (default: all)")
     ap.add_argument("--no-fingers", action="store_true")
     ap.add_argument("--method", default="heat", choices=["heat", "voxel"],
@@ -371,7 +372,8 @@ def main():
             print(f"== {n}")
             bad |= blender("shoulder", {**src, "out": os.path.join(OUT, "shoulder", a.tag, n), "rerig": a.rerig,
                                         **({"follows": [float(f) for f in a.follows.split(",")]} if a.follows else {}),
-                                        **({"refcmp": True} if a.refcmp else {})})
+                                        **({"refcmp": True} if a.refcmp else {}),
+                                        **({"cap_loss": a.cap_loss} if a.cap_loss else {})})
         sys.exit(bad)
     elif a.command == "export":
         bad = 0

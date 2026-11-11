@@ -268,9 +268,10 @@ def follow_tiles(rig, meshes, out, follows):
 # (toward the camera); the image's width / height; and the framing: (top, bottom) as
 # ("hands" | "head", offset in heights) and ("hips", offset).
 REF_POSES = {
-    "arms_up_front": ({"upper": lambda g: (g * 0.18, 0.02, 1.0), "fore": lambda g: (g * 0.12, 0.02, 1.0)},
+    # Fully overhead as the reference: upper arms straight up and parallel, beside the ears.
+    "arms_up_front": ({"upper": lambda g: (g * 0.06, 0.02, 1.0), "fore": lambda g: (g * 0.02, 0.02, 1.0)},
                       (0, -1, 0), 1024 / 1536, ("hands", 0.03), ("hips", -0.14)),
-    "arms_up_back": ({"upper": lambda g: (g * 0.18, 0.02, 1.0), "fore": lambda g: (g * 0.12, 0.02, 1.0)},
+    "arms_up_back": ({"upper": lambda g: (g * 0.06, 0.02, 1.0), "fore": lambda g: (g * 0.02, 0.02, 1.0)},
                      (0, 1, 0), 1024 / 1536, ("hands", 0.03), ("hips", -0.14)),
     "side_raise_front": ({"upper": lambda g: (g * 0.94, 0.0, 0.34), "fore": lambda g: (g * 0.87, 0.0, 0.5)},
                          (0, -1, 0), 1536 / 1024, ("hands", 0.06), ("hips", -0.06)),
@@ -341,6 +342,37 @@ def shoulder_widths(rig, meshes, rest_pts, pts, s):
     return out
 
 
+def shoulder_line(rig, P, s):
+    """The shoulder line seen from the front: the top edge of the body between the neck's surface and
+    the upper arm's inner edge (posed), fitted with a straight line; its slope in degrees (positive:
+    rising from the neck out toward the arm). P: every mesh point, posed as the rig stands now."""
+    mw = rig.matrix_world
+    pb = rig.pose.bones
+    h = float(rig["rf_height"])
+    g = 1.0 if s == "L" else -1.0
+    nh, nt = np.array(mw @ pb["neck"].head), np.array(mw @ pb["neck"].tail)
+    J = np.array(mw @ pb[f"upperarm.{s}"].head)
+    # The neck's radius: points within its height band, near its axis.
+    band = (P[:, 2] > nh[2]) & (P[:, 2] < nt[2]) & (np.abs(P[:, 1] - nh[1]) < 0.06 * h)
+    r_neck = float(np.percentile(np.abs(P[band, 0] - nh[0]), 90)) if band.sum() > 10 else 0.03 * h
+    x0, x1 = nh[0] + g * r_neck, J[0] - g * 0.04 * h  # from the neck's side to just inside the arm
+    lo, hi = min(x0, x1), max(x0, x1)
+    body = (P[:, 2] < nt[2]) & (np.abs(P[:, 1] - nh[1]) < 0.15 * h) & (P[:, 0] >= lo) & (P[:, 0] <= hi)
+    if body.sum() < 10 or hi - lo < 0.01 * h:
+        return None
+    bins = np.linspace(lo, hi, 9)
+    xs, zs = [], []
+    for a, b in zip(bins[:-1], bins[1:]):
+        m = body & (P[:, 0] >= a) & (P[:, 0] < b)
+        if m.any():
+            xs.append(g * ((a + b) / 2 - nh[0]))
+            zs.append(float(P[m, 2].max()))
+    if len(xs) < 3:
+        return None
+    k = np.polyfit(xs, zs, 1)[0]
+    return round(float(np.degrees(np.arctan(k))), 1)
+
+
 def refcmp(rig, meshes, out, poses=None):
     """Render each reference pose at its reference's view and framing: refcmp/<pose>.png and the
     shoulder widths (refcmp.json); tools/refcmp_sheet.py sets each beside its reference."""
@@ -365,6 +397,15 @@ def refcmp(rig, meshes, out, poses=None):
         set_ref_pose(rig, name)
         pts = _points(meshes)
         numbers[name] = {s: shoulder_widths(rig, meshes, rest_pts, pts, s) for s in "LR"}
+        if name.startswith("arms_up") or name == "side_raise_front":
+            P = np.concatenate(pts)
+            for s in "LR":
+                numbers[name][s]["line_deg"] = shoulder_line(rig, P, s)
+            set_pose(rig, "rest")
+            Pr = np.concatenate(rest_pts)
+            for s in "LR":
+                numbers[name][s]["line_deg_rest"] = shoulder_line(rig, Pr, s)
+            set_ref_pose(rig, name)
         P = np.concatenate(pts)
         hips = float((mw @ rig.pose.bones["pelvis"].head).z)
         ztop = (float(P[:, 2].max()) if top[0] == "hands" else float((mw @ rig.pose.bones["head"].tail).z)) + top[1] * h
@@ -383,6 +424,93 @@ def refcmp(rig, meshes, out, poses=None):
         bl._render(os.path.join(out, f"{name}.png"))
     set_pose(rig, "rest")
     return numbers
+
+
+SECTORS = ("top", "outside", "front", "back", "armpit", "inside")
+
+
+def cap_loss(rig, meshes, pose, out, s="L"):
+    """Where the shoulder's cap sinks in a reference pose: each point near the joint, posed, against
+    the same point carried rigidly by the upper arm (as if the cap were part of the arm), as the
+    loss of its distance from the joint in arm radii (positive: sunk in). Prints the loss by sector
+    of the cap (where the point lies around the joint at rest) and renders the rest and posed
+    shoulder coloured by it (blue none, red half an arm radius or more): cap_loss.png."""
+    mw = rig.matrix_world
+    b = rig.data.bones[f"upperarm.{s}"]
+    set_pose(rig, "rest")
+    P0 = np.concatenate(_points(meshes))
+    set_ref_pose(rig, pose)
+    P1 = np.concatenate(_points(meshes))
+    pb = rig.pose.bones[f"upperarm.{s}"]
+    M0 = np.array(mw @ b.matrix_local)
+    M1 = np.array(mw @ pb.matrix)
+    carry = M1 @ np.linalg.inv(M0)
+    Pr = P0 @ carry[:3, :3].T + carry[:3, 3]
+    J0, J1 = M0[:3, 3], M1[:3, 3]
+    d0 = M0[:3, 1] / np.linalg.norm(M0[:3, 1])
+    L = b.length * float(mw.to_scale()[0])
+    x = (P0 - J0) @ d0 / L
+    rho = np.linalg.norm(P0 - J0 - np.outer(x * L, d0), axis=1)
+    mid = (x > 0.3) & (x < 0.7) & (rho < 0.5 * L)
+    R = float(np.percentile(rho[mid], 75)) if mid.sum() > 3 else 0.2 * L
+    near = np.linalg.norm(P0 - J0, axis=1) < 2.0 * R
+    loss = (np.linalg.norm(Pr - J1, axis=1) - np.linalg.norm(P1 - J1, axis=1)) / R
+    loss[~near] = 0.0
+    # Sectors around the joint at rest, in the rig's axes and the arm's: along the arm's axis away
+    # from the body is the arm itself, so each near point is sorted by its direction from the joint.
+    g = 1.0 if s == "L" else -1.0
+    v = (P0 - J0) / np.maximum(np.linalg.norm(P0 - J0, axis=1), 1e-12)[:, None]
+    dirs = {"top": (0, 0, 1), "outside": (g, 0, 0), "front": (0, -1, 0), "back": (0, 1, 0),
+            "armpit": (0, 0, -1), "inside": (-g, 0, 0)}
+    best = np.argmax(np.stack([v @ np.array(dv, float) for dv in dirs.values()], 1), 1)
+    stats = {}
+    for i, name in enumerate(dirs):
+        m = near & (best == i)
+        if m.sum():
+            stats[name] = {"points": int(m.sum()), "mean": round(float(loss[m].mean()), 3),
+                           "p90": round(float(np.percentile(loss[m], 90)), 3)}
+    # Colour by loss and render rest and posed, from the front-outside and the back-outside.
+    off = 0
+    for m in meshes:
+        n = len(m.data.vertices)
+        lv = np.clip(loss[off:off + n] / 0.5, 0, 1)
+        off += n
+        me = m.data
+        attr = me.color_attributes.get("loss") or me.color_attributes.new("loss", "FLOAT_COLOR", "POINT")
+        cols = np.stack([0.25 + 0.75 * lv, 0.3 * (1 - lv) + 0.2, 0.9 * (1 - lv) + 0.1, np.ones_like(lv)], 1)
+        attr.data.foreach_set("color", cols.ravel())
+        me.color_attributes.active_color = attr
+    scene = bpy.context.scene
+    scene.display.shading.color_type = "VERTEX"
+    cam = scene.camera
+    if cam is None:
+        cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+        scene.collection.objects.link(cam)
+        scene.camera = cam
+    h = float(rig["rf_height"])
+    imgs = []
+    for posed in (False, True):
+        if posed:
+            set_ref_pose(rig, pose)
+        else:
+            set_pose(rig, "rest")
+        c = mw @ rig.pose.bones[f"upperarm.{s}"].head
+        for k, dv in enumerate(((0.5 * g, -1, 0.2), (0.5 * g, 1, 0.2))):
+            dv = Vector(dv).normalized()
+            cam.data.type = "ORTHO"
+            cam.location = c + dv * 5
+            cam.rotation_euler = (-dv).to_track_quat("-Z", "Y").to_euler()
+            cam.data.ortho_scale = 0.3 * h
+            scene.render.resolution_x = scene.render.resolution_y = 480
+            p = os.path.join(out, f"_loss_{int(posed)}{k}.png")
+            scene.render.engine = "BLENDER_WORKBENCH"
+            scene.render.filepath = p
+            bpy.ops.render.render(write_still=True)
+            imgs.append(bl._load(p))
+    bl._save(np.concatenate([bl._row(imgs[2:]), bl._row(imgs[:2])], 0), os.path.join(out, "cap_loss.png"))
+    scene.display.shading.color_type = "OBJECT"
+    set_pose(rig, "rest")
+    return stats
 
 
 def shoulder(a):
@@ -409,6 +537,11 @@ def shoulder(a):
                 if md.type == "ARMATURE":
                     md.use_deform_preserve_volume = False
         bpy.ops.wm.save_as_mainfile(filepath=blend)
+    if a.get("cap_loss"):
+        stats = {s: cap_loss(rig, list(meshes), a["cap_loss"], out, s) for s in "LR"}
+        json.dump(stats, open(os.path.join(out, "cap_loss.json"), "w"), indent=1)
+        bl.log("cap_loss", json.dumps(stats))
+        return
     if a.get("refcmp"):
         os.makedirs(os.path.join(out, "refcmp"), exist_ok=True)
         numbers = refcmp(rig, list(meshes), os.path.join(out, "refcmp"))

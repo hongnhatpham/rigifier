@@ -35,7 +35,9 @@ def main():
         d = ImageDraw.Draw(img)
         d.text((8, 8), f"{pose}: reference (drawn)", fill="black", font=font)
         d.text((ref.width + 28, 8), f"rig ({tag})", fill="black", font=font)
-        line = "   ".join(f"{s}: " + ", ".join(f"{k} {v:.2f}" for k, v in w.items()) for s, w in widths.items())
+        def fmt(k, v):
+            return f"{k} {v:.2f}" if isinstance(v, float) and not k.startswith("line") else f"{k} {v}"
+        line = "   ".join(f"{s}: " + ", ".join(fmt(k, v) for k, v in w.items()) for s, w in widths.items())
         d.text((8, H + 50), "shoulder width posed/rest  " + line, fill="black", font=font)
         img.save(os.path.join(out, f"{pose}.png"))
         print(os.path.join(out, f"{pose}.png"))
