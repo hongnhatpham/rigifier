@@ -341,10 +341,17 @@ def apply_joints(context, rig, max_influences=4):
         stub = b.get("rf_stub") if str(b.get(skeleton.ROLE, "")).partition(".")[0] in ("upperarm", "forearm") else None
         if stub is not None and ((b.head - Vector(stub[:3])).length > tol or (b.tail - Vector(stub[3:])).length > tol):
             rig["rf_no_arms"] = 0  # the user moved the stub arms onto real ones: trust them and skin them
-    for s in ("L", "R"):  # the shoulder helper stays on the upper arm as the user placed it
-        up, sw = rig.data.edit_bones.get(f"upperarm.{s}"), rig.data.edit_bones.get(f"upperarm_swing.{s}")
+    eb = rig.data.edit_bones
+    for s in ("L", "R"):  # the helpers stay on their limb bones as the user placed them
+        up, sw = eb.get(f"upperarm.{s}"), eb.get(f"upperarm_swing.{s}")
         if up is not None and sw is not None:
             sw.head, sw.tail, sw.roll = up.head, skeleton.swing_tail(up.head, up.tail), up.roll
+        fa, tw = eb.get(f"forearm.{s}"), eb.get(f"forearm_twist.{s}")
+        mid = 0.5 * (fa.head + fa.tail) if fa is not None else None
+        # Over the wrist half of the forearm, as built; untouched when the forearm did not move, as
+        # rewriting it changes its numbers by rounding, and the skin by that much.
+        if tw is not None and ((tw.head - mid).length > 1e-6 * tol or (tw.tail - fa.tail).length > 1e-6 * tol):
+            tw.head, tw.tail, tw.roll = mid, fa.tail.copy(), fa.roll
     bpy.ops.object.mode_set(mode="OBJECT")
     parts.save(rig, parts.sync_from_bones(rig, parts.load(rig)))
     meshes = skinned_meshes(rig)
