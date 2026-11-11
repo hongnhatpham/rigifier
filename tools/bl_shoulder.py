@@ -342,34 +342,63 @@ def shoulder_widths(rig, meshes, rest_pts, pts, s):
     return out
 
 
-def shoulder_line(rig, P, s):
+def head_free(meshes):
+    """Mask over every mesh point (in _points order): True where the head bone (and the eyes) hold
+    under half of the point, so the jaw, the face and hair riding the head never count."""
+    out = []
+    for m in meshes:
+        idx = {g.index for g in m.vertex_groups if g.name == "head" or g.name.startswith("eye.")}
+        share = np.zeros(len(m.data.vertices))
+        tot = np.zeros(len(m.data.vertices))
+        for v in m.data.vertices:
+            for g in v.groups:
+                tot[v.index] += g.weight
+                if g.group in idx:
+                    share[v.index] += g.weight
+        out.append(share < 0.5 * np.maximum(tot, 1e-12))
+    return np.concatenate(out)
+
+
+def shoulder_line(rig, P, s, keep=None):
     """The shoulder line seen from the front: the top edge of the body between the neck's surface and
     the upper arm's inner edge (posed), fitted with a straight line; its slope in degrees (positive:
-    rising from the neck out toward the arm). P: every mesh point, posed as the rig stands now."""
+    rising from the neck out toward the arm). P: every mesh point, posed as the rig stands now;
+    keep: the points that may count (head_free)."""
     mw = rig.matrix_world
     pb = rig.pose.bones
     h = float(rig["rf_height"])
     g = 1.0 if s == "L" else -1.0
     nh, nt = np.array(mw @ pb["neck"].head), np.array(mw @ pb["neck"].tail)
     J = np.array(mw @ pb[f"upperarm.{s}"].head)
-    # The neck's radius: points within its height band, near its axis.
-    band = (P[:, 2] > nh[2]) & (P[:, 2] < nt[2]) & (np.abs(P[:, 1] - nh[1]) < 0.06 * h)
-    r_neck = float(np.percentile(np.abs(P[band, 0] - nh[0]), 90)) if band.sum() > 10 else 0.03 * h
-    x0, x1 = nh[0] + g * r_neck, J[0] - g * 0.04 * h  # from the neck's side to just inside the arm
-    lo, hi = min(x0, x1), max(x0, x1)
-    body = (P[:, 2] < nt[2]) & (np.abs(P[:, 1] - nh[1]) < 0.15 * h) & (P[:, 0] >= lo) & (P[:, 0] <= hi)
-    if body.sum() < 10 or hi - lo < 0.01 * h:
-        return None
-    bins = np.linspace(lo, hi, 9)
+    body = (np.abs(P[:, 1] - nh[1]) < 0.15 * h) & (P[:, 2] < nt[2] + 0.15 * h)
+    if keep is not None:
+        body &= keep
+    # Step outward from the neck's axis in strips 0.6% of the height wide, reading the top edge.
+    step = 0.006 * h
     xs, zs = [], []
-    for a, b in zip(bins[:-1], bins[1:]):
-        m = body & (P[:, 0] >= a) & (P[:, 0] < b)
-        if m.any():
-            xs.append(g * ((a + b) / 2 - nh[0]))
-            zs.append(float(P[m, 2].max()))
-    if len(xs) < 3:
+    x = 0.0
+    while x < abs(J[0] - nh[0]) + 0.05 * h:
+        m = body & (np.abs(g * (P[:, 0] - nh[0]) - x) < 0.5 * step)
+        xs.append(x)
+        zs.append(float(P[m, 2].max()) if m.any() else np.nan)
+        x += step
+    z = np.array(zs)
+    # The neck's side: the first strip where the edge has dropped from the neck's height. The arm's
+    # inner edge: past that, the first strip where it jumps up again by over 3% of the height.
+    ok = ~np.isnan(z)
+    if ok.sum() < 6:
         return None
-    k = np.polyfit(xs, zs, 1)[0]
+    first = np.flatnonzero(ok)[0]
+    drop = [i for i in range(first + 1, len(z)) if ok[i] and z[i] < z[first] - 0.02 * h]
+    if not drop:
+        return None
+    i0 = drop[0]
+    up = [i for i in range(i0 + 1, len(z)) if ok[i] and ok[i - 1] and z[i] > z[i - 1] + 0.03 * h]
+    i1 = up[0] - 1 if up else len(z) - 1
+    idx = [i for i in range(i0, i1 + 1) if ok[i]]
+    if len(idx) < 3:
+        return None
+    k = np.polyfit(np.array(xs)[idx], z[idx], 1)[0]
     return round(float(np.degrees(np.arctan(k))), 1)
 
 
@@ -398,13 +427,14 @@ def refcmp(rig, meshes, out, poses=None):
         pts = _points(meshes)
         numbers[name] = {s: shoulder_widths(rig, meshes, rest_pts, pts, s) for s in "LR"}
         if name.startswith("arms_up") or name == "side_raise_front":
+            keep = head_free(meshes)
             P = np.concatenate(pts)
             for s in "LR":
-                numbers[name][s]["line_deg"] = shoulder_line(rig, P, s)
+                numbers[name][s]["line_deg"] = shoulder_line(rig, P, s, keep)
             set_pose(rig, "rest")
             Pr = np.concatenate(rest_pts)
             for s in "LR":
-                numbers[name][s]["line_deg_rest"] = shoulder_line(rig, Pr, s)
+                numbers[name][s]["line_deg_rest"] = shoulder_line(rig, Pr, s, keep)
             set_ref_pose(rig, name)
         P = np.concatenate(pts)
         hips = float((mw @ rig.pose.bones["pelvis"].head).z)
