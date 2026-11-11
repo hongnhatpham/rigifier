@@ -386,6 +386,56 @@ def _clear_pose(rig):
         p.scale = Vector((1, 1, 1))
 
 
+def straighten(rig):
+    """Adjust Joints as a user who leaves the limbs straight: each knee onto its hip-to-ankle line
+    and each elbow onto its shoulder-to-wrist line (as far along as before), then Apply Joints."""
+    pipeline.edit_joints(bpy.context, rig)
+    rig.data.use_mirror_x = False
+    eb = rig.data.edit_bones
+    for s in ("L", "R"):
+        for upper, lower in (("thigh", "shin"), ("upperarm", "forearm")):
+            u, lo = eb[f"{upper}.{s}"], eb[f"{lower}.{s}"]
+            a, c = u.head.copy(), lo.tail.copy()
+            p = a + (c - a) * ((lo.head - a).dot(c - a) / (c - a).length_squared)
+            lo.head = p
+            u.tail = p
+    pipeline.apply_joints(bpy.context, rig)
+
+
+def bend_check(rig):
+    """With the IK targets pulled in (each foot raised a third of the leg, each hand drawn halfway to
+    its shoulder), how far each knee goes forward and each elbow back of the line from the limb's
+    root to its end, as a share of height: positive is the way a body bends."""
+    ctx = bpy.context
+    pb, b = rig.pose.bones, rig.data.bones
+    h = float(rig["rf_height"])
+    _clear_pose(rig)
+    controls.set_ik(rig, "arm", 1)
+    controls.set_ik(rig, "leg", 1)
+    ctx.view_layer.update()
+    for s in ("L", "R"):
+        leg = b[f"thigh.{s}"].length + b[f"shin.{s}"].length
+        m = pb[f"c_foot_ik.{s}"].matrix.copy()
+        m.translation += Vector((0, 0, leg / 3))
+        pb[f"c_foot_ik.{s}"].matrix = m
+        ctx.view_layer.update()
+        m = pb[f"c_hand_ik.{s}"].matrix.copy()
+        m.translation = m.translation.lerp(pb[f"upperarm.{s}"].head, 0.5)
+        pb[f"c_hand_ik.{s}"].matrix = m
+        ctx.view_layer.update()
+    out = {}
+    for s in ("L", "R"):
+        for joint, upper, lower, way in (("knee", "thigh", "shin", -1), ("elbow", "upperarm", "forearm", 1)):
+            a, c, k = pb[f"{upper}.{s}"].head, pb[f"{lower}.{s}"].tail, pb[f"{upper}.{s}"].tail
+            off = k - (a + (c - a) * ((k - a).dot(c - a) / max((c - a).length_squared, 1e-12)))
+            out[f"{joint}.{s}"] = round(way * off.y / h, 4)  # knees forward (-Y), elbows back (+Y)
+    _clear_pose(rig)
+    controls.set_ik(rig, "arm", 0)
+    controls.set_ik(rig, "leg", 1)
+    ctx.view_layer.update()
+    return out
+
+
 def animator_check(rig):
     """Snap IK/FK on posed limbs, switch spaces, roll the foot: report how far things jump (mm)."""
     from rigifier import snap
@@ -985,6 +1035,20 @@ def workflow_check(a):
     off = max((tw.head_local - (fa.head_local + fa.tail_local) / 2).length, (tw.tail_local - fa.tail_local).length)
     out["twist_follows_elbow_mm"] = round(off * 1000, 3)
     out["twist_follows_elbow"] = off < 1e-4 * H
+    # 7. Legs and arms left straight in Adjust Joints: the IK still folds knees forward and elbows
+    # back, and the controls hold (rest, snaps, space switch, the foot rolled onto its toe tip).
+    straighten(r)
+    bends = bend_check(r)
+    an = animator_check(r)
+    tol = 0.1 * H  # mm: 0.1 mm per metre of height
+    drift = max(v[0] for v in rest_drift(r).values()) * 1000
+    tip = max(abs(c) for c in an["roll"]["toe_tip"]["tip"])
+    out["straight_limbs_bends"] = bends
+    out["straight_limbs_bend_right"] = min(bends.values()) > 0.02
+    out["straight_limbs_controls_mm"] = {"drift": round(drift, 4), "snap": max(an["snap"].values()),
+                                         "space": an["space_jump"], "toe_tip": tip}
+    out["straight_limbs_controls_hold"] = (drift < tol and max(an["snap"].values()) < tol and an["space_jump"] < tol
+                                          and tip < 0.5 * H and an["snap_switched"] and an["space_switched"])
     log("workflow", json.dumps(out))
     json.dump(out, open(os.path.join(a["out"], "workflow.json"), "w"), indent=1)
 
