@@ -161,11 +161,19 @@ def _pole_angle(base, ik, pole):
 BEND_MAX = math.radians(160)  # the most a knee or elbow folds under IK
 PREBEND = math.radians(2)  # where the IK solver starts folding a knee or elbow from
 
-def _hinge(rig, lower_pb, upper, lower, pole, root, target):
+def _distance(d, rig, name, a, b):
+    """A driver variable: the distance between bones `a` and `b` (their heads, world space)."""
+    v = d.variables.new()
+    v.name, v.type = name, "LOC_DIFF"
+    for t, bone in zip(v.targets, (a, b)):
+        t.id, t.bone_target = rig, bone
+
+
+def _hinge(rig, lower_pb, upper, lower, pole, root, target, ruler):
     """Let the IK fold the knee or elbow only about its own X axis and only the way a body bends
     (the joint toward the pole: knees forward, elbows back), whatever the rest pose: a leg left
     straight, or bent a little backwards, otherwise folded either way. `root` sits where the limb
-    starts, `target` is what its IK reaches for."""
+    starts, `target` is what its IK reaches for, `ruler` lies the limb's rest reach from `root`."""
     R = lower.matrix_local.to_3x3()
     out = pole - lower.head_local  # from the joint toward the pole
     # A turn about +X carries the tail toward +Z; a body moves the tail away from the pole.
@@ -184,43 +192,46 @@ def _hinge(rig, lower_pb, upper, lower, pole, root, target):
     # backwards into its limit and stalls. So as the target comes in from the limb's rest reach it
     # starts from a slight fold the body's way past straight (none at rest, so the rest pose stays
     # exact), held by a driver so Clear Pose cannot undo it.
-    reach = (lower.tail_local - upper.head_local).length
     start = (x_straight if fold < 0 else 0.0) + way * PREBEND
     lower_pb.rotation_mode = "XYZ"
     lower_pb.driver_remove("rotation_euler", 0)
     fc = lower_pb.driver_add("rotation_euler", 0)
     d = fc.driver
     d.type = "SCRIPTED"
-    v = d.variables.new()
-    v.name, v.type = "d", "LOC_DIFF"
-    for t, bone in zip(v.targets, (root, target)):
-        t.id, t.bone_target = rig, bone
-    d.expression = f"{start:.5f} * clamp(({reach:.6f} - d) * {1 / (0.02 * reach):.4f}, 0, 1)"
+    _distance(d, rig, "d", root, target)
+    _distance(d, rig, "r", root, ruler)  # the rest reach at the rig's present size
+    d.expression = f"{start:.5f} * clamp((1 - d / r) * 50, 0, 1)"  # full once 2% in
 
 
-def _auto_stretch(rig, pb, bones, chain, root, target, ctl):
+def _auto_stretch(rig, pb, bones, chain, root, target, ctl, ruler):
     """Lengthen the IK leg, both bones alike, only when its target lies past the leg's full length
     (rolled onto the toe tip with the hips held, a nearly straight leg fell 3.6 mm short and the
     planted toe slid). The `stretch` slider on the foot control turns it off. Blender's own IK
-    stretch lengthened the leg 4% in a plain squat, well within reach."""
-    full = sum(bones[n].length for n in chain)
+    stretch lengthened the leg 4% in a plain squat, well within reach. The upper bone stretches
+    evenly and the lower one inherits it, with the body's even scale. The reach is a ratio against
+    `ruler` (see build), so the rig may be any size."""
+    upper, lower = chain
+    full = bones[upper].length + bones[lower].length
+    reach = (bones[lower].tail_local - bones[upper].head_local).length
     _prop(pb[ctl], "stretch", 1.0, "Lengthen the leg when the foot is out of reach (0: never)", 0.0, 1.0)
-    for i, n in enumerate(chain):
-        if i:  # the lower bone takes its own stretch, not its parent's along the parent's axis
-            pb[n].bone.inherit_scale = "NONE"
-        pb[n].driver_remove("scale", 1)  # a rebuilt bone keeps the driver of its name
-        fc = pb[n].driver_add("scale", 1)
-        d = fc.driver
+    pb[lower].bone.inherit_scale = "FULL"
+    for axis in range(3):  # a rebuilt bone keeps the drivers of its name
+        pb[lower].driver_remove("scale", axis)
+        pb[upper].driver_remove("scale", axis)
+    # Evenly on every axis, not along the bone alone: the foot keeps its own size against a stretched
+    # shin, and against one stretched along itself only that needs a shear, which engine files (bone
+    # location, rotation, scale) cannot hold: the toes came back 4 mm off. Evenly, the leg thickens
+    # as much as it lengthens, a few per cent and only while it stretches.
+    for axis in range(3):
+        d = pb[upper].driver_add("scale", axis).driver
         d.type = "SCRIPTED"
-        v = d.variables.new()
-        v.name, v.type = "d", "LOC_DIFF"
-        for t, bone in zip(v.targets, (root, target)):
-            t.id, t.bone_target = rig, bone
+        _distance(d, rig, "d", root, target)
+        _distance(d, rig, "r", root, ruler)
         v = d.variables.new()
         v.name = "stretch"
         v.targets[0].id = rig
         v.targets[0].data_path = f'pose.bones["{ctl}"]["stretch"]'
-        d.expression = f"1 + stretch * max(d / {full:.6f} - 1, 0)"
+        d.expression = f"1 + stretch * max(d / r * {reach / full:.6f} - 1, 0)"
 
 
 def ours(bone):
@@ -324,6 +335,19 @@ def build(context, rig, verts=None):
         # Where each IK limb starts, outside its chain: how far its target has come in (see _hinge).
         new(f"mch_arm_root.{s}", roles[f"upperarm.{s}"], f"c_clavicle.{s}", length=0.2)
         new(f"mch_leg_root.{s}", roles[f"thigh.{s}"], "c_pelvis", length=0.2)
+        # And a ruler beside each root, its rest reach away, on the same parent: the reach measured
+        # against it is a ratio, true at any size (c_root or the rig scaled, glTF written in metres
+        # from a centimetre scene).
+        for limb, upper, lower, parent in (("arm", "upperarm", "forearm", f"c_clavicle.{s}"),
+                                           ("leg", "thigh", "shin", "c_pelvis")):
+            u, lo = roles[f"{upper}.{s}"], roles[f"{lower}.{s}"]
+            b = eb.new(f"mch_{limb}_ruler.{s}")
+            b.head = u.head + Vector((0, 0, (lo.tail - u.head).length))
+            b.tail = b.head + Vector((0, 0, 0.02 * height))
+            b.use_deform = False
+            b[GEN] = 1
+            b.parent = made[parent]
+            made[b.name] = b
         new(f"c_hand_fk.{s}", roles[f"hand.{s}"], f"c_forearm_fk.{s}", True)
         new(f"c_foot_fk.{s}", roles[f"foot.{s}"], f"c_shin_fk.{s}", True)
         new(f"mch_hand_space.{s}", roles[f"hand.{s}"])
@@ -507,12 +531,14 @@ def _setup_pose(rig, shapes, radii, height):
             ik.pole_angle = _pole_angle(bones[f"mch_{upper}_ik.{s}"], bones[f"mch_{lower}_ik.{s}"],
                                         bones[pole].head_local)
             ik.chain_count = 2
+            ruler = f"mch_{limb}_ruler.{s}"
             _hinge(rig, pb[f"mch_{lower}_ik.{s}"], bones[f"mch_{upper}_ik.{s}"], bones[f"mch_{lower}_ik.{s}"],
-                   bones[pole].head_local, f"mch_{limb}_root.{s}", ik.subtarget)
+                   bones[pole].head_local, f"mch_{limb}_root.{s}", ik.subtarget, ruler)
             put(f"mch_{limb}_root.{s}", "Mechanism")
+            put(ruler, "Mechanism")
             if limb == "leg":
                 _auto_stretch(rig, pb, bones, (f"mch_{upper}_ik.{s}", f"mch_{lower}_ik.{s}"),
-                              f"mch_{limb}_root.{s}", ik.subtarget, foot_ik)
+                              f"mch_{limb}_root.{s}", ik.subtarget, foot_ik, ruler)
             end_src = f"c_hand_ik.{s}" if limb == "arm" else f"mch_foot_ik.{s}"
             copy(f"{end}.{s}", f"c_{end}_fk.{s}", "COPY_ROTATION")
             switch(copy(f"{end}.{s}", end_src, "COPY_ROTATION"), ctl)

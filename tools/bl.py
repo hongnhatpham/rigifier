@@ -378,8 +378,10 @@ def _local(rig, name, axis, angle):
     return Quaternion((R.inverted() @ Vector(axis)).normalized(), angle)
 
 
-def _clear_pose(rig):
+def _clear_pose(rig, keep=()):
     for p in rig.pose.bones:
+        if p.name in keep:
+            continue
         p.location = Vector()
         p.rotation_quaternion = Quaternion()
         p.rotation_euler = (0, 0, 0)
@@ -400,6 +402,25 @@ def straighten(rig):
             lo.head = p
             u.tail = p
     pipeline.apply_joints(bpy.context, rig)
+
+
+def scaled_drift(rig):
+    """rest_drift for a rig whose c_root is scaled: each deform bone against its rest position carried
+    by c_root (metres in the rig's own space), worst of FK and IK."""
+    M = rig.pose.bones["c_root"].matrix @ rig.data.bones["c_root"].matrix_local.inverted()
+    worst = 0.0
+    for val in (0, 1):
+        for limb in ("arm", "leg"):
+            controls.set_ik(rig, limb, val)
+        bpy.context.view_layer.update()
+        for b in rig.data.bones:
+            if b.use_deform:
+                pb = rig.pose.bones[b.name]
+                worst = max(worst, (pb.head - M @ b.head_local).length, (pb.tail - M @ b.tail_local).length)
+    controls.set_ik(rig, "arm", 0)
+    controls.set_ik(rig, "leg", 1)
+    bpy.context.view_layer.update()
+    return worst
 
 
 def bend_check(rig):
@@ -436,15 +457,16 @@ def bend_check(rig):
     return out
 
 
-def animator_check(rig):
-    """Snap IK/FK on posed limbs, switch spaces, roll the foot: report how far things jump (mm)."""
+def animator_check(rig, keep=()):
+    """Snap IK/FK on posed limbs, switch spaces, roll the foot: report how far things jump (mm).
+    `keep`: pose bones it leaves as they are (c_root scaled, for the workflow check)."""
     from rigifier import snap
     ctx = bpy.context
     pb = rig.pose.bones
     h = float(rig["rf_height"])
     mm = lambda a, b: round((a - b).length * 1000, 3)  # noqa: E731
     out = {}
-    _clear_pose(rig)
+    _clear_pose(rig, keep)
     # Pose FK arms and IK legs away from rest, then snap each way and measure the hand / foot.
     for s, sign in (("L", 1), ("R", -1)):
         pb[f"c_upperarm_fk.{s}"].rotation_quaternion = _local(rig, f"upperarm.{s}", (0, 0, 1), -sign * 0.6)
@@ -495,7 +517,7 @@ def animator_check(rig):
         pb["c_spine_03"].rotation_quaternion = q
         ctx.view_layer.update()
     # Foot roll on a planted IK foot.
-    _clear_pose(rig)
+    _clear_pose(rig, keep)
     for s in ("L", "R"):
         pb[f"c_foot_ik.{s}"]["ik"] = 1.0
     ctx.view_layer.update()
@@ -521,7 +543,7 @@ def animator_check(rig):
     ctx.view_layer.update()
     out["roll"] = roll
     out["roll_moves_ankle_mm"] = moved  # a roll that drives nothing moves nothing, and slides nothing
-    _clear_pose(rig)
+    _clear_pose(rig, keep)
     controls.set_ik(rig, "arm", 0)
     controls.set_ik(rig, "leg", 1)
     for c in ("c_hand_ik.L", "c_hand_ik.R", "c_foot_ik.L", "c_foot_ik.R", "c_head", "c_upperarm_fk.L", "c_upperarm_fk.R"):
@@ -639,6 +661,28 @@ def rig(a):
 CHECK_FRAMES = range(1, 75)  # every frame of the test motion
 
 
+STRETCH_FRAME = 80  # past the test motion: the left foot pulled out of the leg's reach
+
+
+def _key_stretch(rig):
+    """Key the left IK foot control past the leg's full reach at STRETCH_FRAME (held as it was up to
+    frame 75), so the export check sees a stretched leg: engines that drop the deform bones' scale
+    (Unity's Humanoid does) would put the ankle where the unstretched leg ends. Returns the stretch
+    (thigh length over its rest length, less one) at that frame."""
+    pb = rig.pose.bones["c_foot_ik.L"]
+    leg = rig.data.bones["thigh.L"].length + rig.data.bones["shin.L"].length
+    scene = bpy.context.scene
+    scene.frame_set(75)
+    pb.keyframe_insert("location", frame=75)
+    m = pb.matrix.copy()
+    m.translation.z -= 0.08 * leg
+    pb.matrix = m
+    pb.keyframe_insert("location", frame=STRETCH_FRAME)
+    scene.frame_set(STRETCH_FRAME)
+    t = rig.pose.bones["thigh.L"]
+    return round((t.tail - t.head).length / rig.data.bones["thigh.L"].length - 1, 4)
+
+
 def _pose_positions(rig, engine, frames=CHECK_FRAMES):
     """World positions of every exported deform bone head at every frame, keyed by engine name.
     Unity and Godot files fold the helper bones (forearm twist, shoulder and hip swing) into their
@@ -671,13 +715,16 @@ def do_export(a):
             act = r.animation_data.action
             act.name = "TestMotion_export"
             act.use_fake_user = True
-            want = _pose_positions(r, engine)
+            stretch = _key_stretch(r)  # one frame past the test motion with the left leg stretched
+            want = _pose_positions(r, engine, list(CHECK_FRAMES) + [STRETCH_FRAME])
             bpy.context.scene.frame_set(1)
         path = os.path.join(a["out"], f"character_{engine.lower()}{export.EXT[engine]}")
         lines = export.export(bpy.context, r, engine, path)
         if a.get("motion") or a.get("keyer"):  # export() stopped the motion; the export keeps its own copy
             r.animation_data.action = None
         results[engine] = {"lines": lines, "check": _reimport(path, want)}
+        if a.get("motion"):
+            results[engine]["check"]["leg_stretched"] = stretch  # how far frame STRETCH_FRAME lengthens it
         log(engine, json.dumps(results[engine]["check"]))
         for act in list(bpy.data.actions):
             if act.name.startswith("TestMotion_export"):
@@ -729,15 +776,18 @@ def _reimport(path, want=None):
                 ad.action_slot = ad.action.slots[0]
         info["anim"] = ad.action.name if ad.action else None
         info["missing_bones"] = sorted({n for pos in want.values() for n in pos if n not in a.pose.bones})
-        worst = 0.0
+        worst, where = 0.0, None
         for f, pos in want.items():
             bpy.context.scene.frame_set(f)
             bpy.context.view_layer.update()
             for name, p in pos.items():
                 pb = a.pose.bones.get(name)
                 if pb is not None:
-                    worst = max(worst, float(np.linalg.norm(np.array(a.matrix_world @ pb.head) - p)))
+                    err = float(np.linalg.norm(np.array(a.matrix_world @ pb.head) - p))
+                    if err > worst:
+                        worst, where = err, [f, name]
         info["pose_error_mm"] = round(worst * scene.unit_settings.scale_length * 1000, 2)  # real millimetres
+        info["pose_error_at"] = where  # [frame, bone]
     meshes = [o for o in new if o.type == "MESH"]
     info["mesh_groups"] = sum(len(m.vertex_groups) for m in meshes)
     info["skinned_meshes"] = sum(1 for m in meshes if any(md.type == "ARMATURE" and md.object for md in m.modifiers)
@@ -1061,6 +1111,27 @@ def workflow_check(a):
                                          "space": an["space_jump"], "toe_tip": tip}
     out["straight_limbs_controls_hold"] = (drift < tol and max(an["snap"].values()) < tol and an["space_jump"] < tol
                                           and tip < 0.5 * H and an["snap_switched"] and an["space_switched"])
+    # 8. Scaled 2x, by c_root (how animators resize a character) and by the rig object: the rest pose
+    # holds, the snaps hold and the foot rolls on its pivots. The IK limbs measure their reach as a
+    # ratio (controls.build's rulers); measured in rig units they were the wrong length at rest.
+    for what, k in (("c_root", 2.0), ("object", 1.0)):  # k: how much the pose's units grow
+        _clear_pose(r)
+        if what == "c_root":
+            r.pose.bones["c_root"].scale = (2, 2, 2)
+        else:
+            r.scale = (2, 2, 2)
+        bpy.context.view_layer.update()
+        drift = scaled_drift(r) * 1000
+        an = animator_check(r, keep=("c_root",))
+        tol = 0.1 * H * k  # 0.1 mm per metre of the body's height in the pose's own units
+        tip = max(abs(c) for c in an["roll"]["toe_tip"]["tip"])
+        out[f"scaled_{what}_mm"] = {"drift": round(drift, 4), "snap": max(an["snap"].values()),
+                                     "space": an["space_jump"], "toe_tip": tip}
+        out[f"scaled_{what}_holds"] = (drift < tol and max(an["snap"].values()) < tol and an["space_jump"] < tol
+                                       and tip < 0.5 * H * k and an["snap_switched"] and an["space_switched"])
+        r.pose.bones["c_root"].scale = (1, 1, 1)
+        r.scale = (1, 1, 1)
+        bpy.context.view_layer.update()
     log("workflow", json.dumps(out))
     json.dump(out, open(os.path.join(a["out"], "workflow.json"), "w"), indent=1)
 
