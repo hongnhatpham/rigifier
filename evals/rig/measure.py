@@ -847,10 +847,12 @@ REGIONS = {"armpit": ("upperarm", ("clavicle", "spine_03")), "shoulder_top": ("u
 HELPS = {"forearm_twist": "forearm", "upperarm_twist": "upperarm", "upperarm_swing": "upperarm", "thigh_swing": "thigh"}
 
 
-def cap_roll(rig, s, P0, P):
+def cap_roll(rig, s, P0, P, skip=None):
     """How much of the upper arm's roll (about itself, since rest) the skin of the deltoid's cap takes:
     the median turn about the arm's axis of points a twentieth to a quarter of the way down it,
-    within 0.6 of its length of the axis. None when the arm did not roll or has no skin there."""
+    within 0.6 of its length of the axis, but `skip` (pieces that ride the upper arm whole, such as a
+    robot's shoulder plate, which should roll with it). None when the arm did not roll or has no
+    skin there."""
     mw = rig.matrix_world
     b, p = rig.data.bones[f"upperarm.{s}"], rig.pose.bones[f"upperarm.{s}"]
     J, E = np.array(mw @ b.head_local), np.array(mw @ b.tail_local)
@@ -865,6 +867,8 @@ def cap_roll(rig, s, P0, P):
     rad = P0 - J - np.outer((P0 - J) @ u, u)
     rr = np.linalg.norm(rad, axis=1)
     sel = (x > 0.05) & (x < 0.25) & (rr < 0.6 * L) & (rr > 1e-9)
+    if skip is not None:
+        sel &= ~skip
     if sel.sum() < 4 or abs(roll) < 1e-3:
         return None
     a = rad[sel] / rr[sel, None]
@@ -874,9 +878,8 @@ def cap_roll(rig, s, P0, P):
     return float(np.median(ang) / roll)
 
 
-def regions(rig, meshes, P0, F, TF, EF, E):
-    """{region.side: (its points, its edges (both ends in it), its two-face edges (both faces in it))}."""
-    mw = rig.matrix_world
+def role_weights(rig, meshes, n):
+    """{(base role, side): each point's share of its weight}, helpers counted as the bone they help."""
     role = {}
     for b in rig.data.bones:
         if b.use_deform and b.get("rf_role"):
@@ -896,11 +899,17 @@ def regions(rig, meshes, P0, F, TF, EF, E):
                     cols.append(c)
                     ws.append(g.weight)
         off += len(m.data.vertices)
-    flat = np.bincount(np.array(cols, np.int64) * len(P0) + np.array(pts, np.int64), np.array(ws),
-                       len(keys) * len(P0)).reshape(len(keys), len(P0)) if keys else np.zeros((0, len(P0)))
+    flat = np.bincount(np.array(cols, np.int64) * n + np.array(pts, np.int64), np.array(ws),
+                       len(keys) * n).reshape(len(keys), n) if keys else np.zeros((0, n))
     W = {k: flat[i] for i, k in enumerate(keys)}  # (base role, side) -> weight per point
     tot = flat.sum(0)
-    W = {k: np.divide(w, tot, out=np.zeros_like(w), where=tot > 0) for k, w in W.items()}
+    return {k: np.divide(w, tot, out=np.zeros_like(w), where=tot > 0) for k, w in W.items()}
+
+
+def regions(rig, meshes, P0, F, TF, EF, E):
+    """{region.side: (its points, its edges (both ends in it), its two-face edges (both faces in it))}."""
+    mw = rig.matrix_world
+    W = role_weights(rig, meshes, len(P0))
     zero = np.zeros(len(P0))
     out = {}
     for s in "LR":
@@ -1126,6 +1135,13 @@ def deform(rig, meshes, height, poses=POSES):
     pierce = Pierce(P0, F, lab, height)
     clock["interpenetration"] = 0.0
     named = regions(rig, meshes, P0, F, TF, EF, E)
+    # Pieces riding an upper arm whole (a robot's shoulder plate): the cap check leaves them out.
+    RW = role_weights(rig, meshes, len(P0))
+    whole = {}
+    for s in "LR":
+        on = RW.get(("upperarm", s), np.zeros(len(P0))) >= 0.98
+        bad = np.unique(lab[~on])
+        whole[s] = on & ~np.isin(lab, bad)
     res = {"outside": {"area": round(float(S0[tri_out].sum() / total), 4),
                        "edges": round(float(edge_out.mean()), 4) if len(edge_out) else 1.0,
                        "fold_edges": int(edge_out.sum()),  # how many edges the per mille counts are over
@@ -1141,7 +1157,7 @@ def deform(rig, meshes, height, poses=POSES):
             continue
         if kind == "arm_roll":
             for s in "LR":
-                share = cap_roll(rig, s, P0, P)
+                share = cap_roll(rig, s, P0, P, whole[s])
                 if share is not None:
                     got[f"cap.{s} roll kept off"] = round(1.0 - share, 3)
                     if share > CAP_ROLL:
