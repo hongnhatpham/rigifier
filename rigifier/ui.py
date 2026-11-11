@@ -330,6 +330,8 @@ def _selected_box(layout, context, rig):
         col.prop(pb, '["roll"]', text="Roll", slider=True)
         col.prop(pb, '["bank"]', text="Bank", slider=True)
         col.prop(pb, '["roll_break"]', text="Toe Break")
+        if "stretch" in pb:
+            col.prop(pb, '["stretch"]', text="Stretch", slider=True)
 
 
 def _ik_row(layout, rig, limb, label):

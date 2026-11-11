@@ -185,6 +185,16 @@ def _hinge(rig, lower_pb, upper, lower, pole, root, target, ruler):
     fold = -way * x_straight  # how far it is folded the body's way at rest (below 0: backwards)
     if fold < -TRUST_BEND:  # a digitigrade or mech leg bent backwards on purpose: that is its way
         way, fold = -way, -fold
+    plane = (lower.tail_local - lower.head_local).cross(out)
+    if plane.length < 1e-9 or abs(R.col[0].dot(plane.normalized())) < 0.7:
+        # Its own X axis is not across the bend (an arm built pointing forward, along the axis its
+        # roll aims at, gets an arbitrary one): a hinge about it would fold the wrong way, so the IK
+        # stays as free as before, with no hinge and no starting fold.
+        lower_pb.lock_ik_x = lower_pb.lock_ik_y = lower_pb.lock_ik_z = False
+        lower_pb.use_ik_limit_x = lower_pb.use_ik_limit_y = lower_pb.use_ik_limit_z = False
+        lower_pb.driver_remove("rotation_euler", 0)
+        lower_pb.rotation_euler = (0.0, 0.0, 0.0)
+        return
     # Every setting is set, not only the ones turned on: a rebuilt bone keeps the old pose channel
     # of its name. Left free to turn sideways, a knee bent a little backwards settled there.
     lower_pb.lock_ik_x, lower_pb.lock_ik_y, lower_pb.lock_ik_z = False, True, True
@@ -216,7 +226,9 @@ def _auto_stretch(rig, pb, bones, chain, root, target, ctl, ruler):
     upper, lower = chain
     full = bones[upper].length + bones[lower].length
     reach = (bones[lower].tail_local - bones[upper].head_local).length
-    _prop(pb[ctl], "stretch", 1.0, "Lengthen the leg when the foot is out of reach (0: never)", 0.0, 1.0)
+    # The user's own setting survives Apply Joints and Re-rig (a rebuilt bone keeps its pose channel).
+    _prop(pb[ctl], "stretch", float(pb[ctl].get("stretch", 1.0)),
+          "Lengthen the leg when the foot is out of reach (0: never)", 0.0, 1.0)
     pb[lower].bone.inherit_scale = "FULL"
     for axis in range(3):  # a rebuilt bone keeps the drivers of its name
         pb[lower].driver_remove("scale", axis)
@@ -388,7 +400,10 @@ def build(context, rig, verts=None):
             mid = lo.head
             axis = (lo.tail - u.head).normalized()
             out = Vector((0, sign, 0))
-            out = (out - axis * out.dot(axis)).normalized()
+            out = out - axis * out.dot(axis)
+            if out.length < 1e-3:  # a limb built along Y (arms reaching forward): the bend side is down
+                out = Vector((0, 0, -1)) - axis * axis.z
+            out = out.normalized()
             p = mid + out * (u.length + lo.length) * 0.6
             b = eb.new(f"c_{kind}_pole.{s}")
             b.head = p
