@@ -642,6 +642,10 @@ def _auto_shoulder(rig, pb, bones, copy, switch, put):
 DELTOID_START = 0.3  # radians the shoulder helper turns (about half the arm's swing) before the cap slides out
 DELTOID_PUSH = 0.25  # how far the cap slides out by then, as a share of the upper arm's length
 DELTOID_SPAN = 0.6  # radians of the shoulder helper's turn over which it does
+# Past a side raise (helper ~0.6 rad) toward overhead (~1.0 rad) the cap slides out further, so the
+# shoulder's top fills the corner against the raised arm without lifting a hump on a side raise:
+# (start, span) in radians of the helper's turn, then how much more, as a share of the arm's length.
+DELTOID_OVERHEAD = (0.65, 0.3, 0.25)
 
 
 def _deltoid(rig, pb, bones, s):
@@ -658,9 +662,11 @@ def _deltoid(rig, pb, bones, s):
     t = v.targets[0]
     t.id, t.bone_target = rig, f"upperarm_swing.{s}"
     t.transform_type, t.rotation_mode, t.transform_space = "ROT_W", "QUATERNION", "LOCAL_SPACE"
-    push = DELTOID_PUSH * bones[f"upperarm.{s}"].length
+    L = bones[f"upperarm.{s}"].length
+    start, span, more = DELTOID_OVERHEAD
     drv.expression = (f"clamp((2 * acos(clamp(abs(w), 0, 1)) - {DELTOID_START:.4f}) / {DELTOID_SPAN:.4f}, 0, 1)"
-                      f" * {push:.6f}")
+                      f" * {DELTOID_PUSH * L:.6f}"
+                      f" + clamp((2 * acos(clamp(abs(w), 0, 1)) - {start:.4f}) / {span:.4f}, 0, 1) * {more * L:.6f}")
 
 
 def _average(fc, rig, path):
