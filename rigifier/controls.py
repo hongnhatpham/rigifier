@@ -635,12 +635,12 @@ def _setup_pose(rig, shapes, radii, height):
             copy(f"{end}.{s}", f"c_{end}_fk.{s}", "COPY_ROTATION")
             switch(copy(f"{end}.{s}", end_src, "COPY_ROTATION"), ctl)
             if limb == "leg":  # a stretched leg (_auto_stretch) does not stretch the foot
+                # The foot's own size, never the shin's: snapped from a stretched IK leg, the FK shin
+                # carries the stretch (so the ankle stays put) and the foot took it from the shin, 8%
+                # bigger. Shaped as the rotation switch: its FK control's scale always, then the IK
+                # foot's (mch_foot_ik) blended over it by ik, so a blend mixes the two and nothing else.
+                copy(f"{end}.{s}", f"c_{end}_fk.{s}", "COPY_SCALE")
                 switch(copy(f"{end}.{s}", end_src, "COPY_SCALE"), ctl)
-                # In FK too: snapped from a stretched IK leg, the FK shin carries the stretch (so the
-                # ankle stays put) and the foot took it from the shin, 8% bigger. It takes its own FK
-                # control's scale instead, as the IK foot takes mch_foot_ik's.
-                fk_scale = copy(f"{end}.{s}", f"c_{end}_fk.{s}", "COPY_SCALE")
-                _driver(fk_scale.driver_add("influence"), "1 - ik", rig, {"ik": f'pose.bones["{ctl}"]["ik"]'})
             fk_coll = "Arm FK" if limb == "arm" else "Leg FK"
             ik_coll = "Arm IK" if limb == "arm" else "Leg IK"
             for seg in (upper, lower, end):

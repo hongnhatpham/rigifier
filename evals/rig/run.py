@@ -229,6 +229,8 @@ def judge(case, m):
                # moves come back too (an engine keeping heads but dropping scale fails here). Scale to
                # 1e-4 (a hundred times the files' float precision: 0.1 mm on a metre-long bone), skin
                # to the heads' line; both read 0.0 when added.
+               # and the frame must have stretched the leg (2% or more), or there was nothing to check
+               or (e[k].get("leg_stretched") or 0.0) < 0.02
                or e[k].get("stretch_scale_error") is None or e[k]["stretch_scale_error"] > 1e-4
                or e[k].get("stretch_skin_error_mm") is None or e[k]["stretch_skin_error_mm"] > 0.1 * H]
         return not bad, ("failed: " + ", ".join(bad) + "; " if bad else "") + json.dumps(e)

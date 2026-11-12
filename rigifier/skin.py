@@ -2611,9 +2611,9 @@ def _leave_other_rigs(objects, rig):
     for ob in objects:
         rec = {"ob": ob, "mods": []}
         up = ob.parent
-        while up is not None and not (up.type == "ARMATURE" and up != rig):
+        while up is not None and up != rig and up.type != "ARMATURE":  # up to this rig, or another
             up = up.parent
-        if up is not None:  # another armature somewhere above it
+        if up is not None and up != rig:  # another armature above it, before this rig
             rec["parent"] = (ob.parent, ob.parent_type, ob.parent_bone, ob.matrix_parent_inverse.copy(),
                              ob.matrix_basis.copy())
             mw = ob.matrix_world.copy()

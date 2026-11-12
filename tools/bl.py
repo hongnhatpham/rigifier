@@ -511,6 +511,22 @@ def animator_check(rig, keep=()):
         after = [ends(pb[b]) for b in ("foot.L", "toe.L")]
         worst[f"leg_stretched_{'to_ik' if to_ik else 'to_fk'}"] = max(mm(a, c) for x, y in zip(before, after)
                                                                       for a, c in zip(x, y))
+    # Halfway between IK and FK on that stretched leg, with the FK foot control scaled so the two
+    # differ: the foot's size sits halfway between the IK foot's and the FK control's, and takes
+    # nothing from the stretched shin. Read as how far that carries the foot's tip (mm).
+    pb["c_foot_fk.L"].scale = (1.2, 1.2, 1.2)
+    pb["c_foot_ik.L"]["ik"] = 0.5
+    rig.update_tag()
+    ctx.view_layer.update()
+    size = lambda n: sum(pb[n].matrix.to_scale()) / 3  # noqa: E731
+    mid = (size("c_foot_fk.L") + size("mch_foot_ik.L")) / 2
+    out["blend_scales"] = {"foot": round(size("foot.L"), 5), "fk": round(size("c_foot_fk.L"), 5),
+                           "ik": round(size("mch_foot_ik.L"), 5), "shin": round(size("shin.L"), 5)}
+    worst["leg_stretched_blend"] = round(abs(size("foot.L") - mid) * rig.data.bones["foot.L"].length * 1000, 3)
+    pb["c_foot_fk.L"].scale = (1, 1, 1)
+    pb["c_foot_ik.L"]["ik"] = 1.0
+    rig.update_tag()
+    ctx.view_layer.update()
     out["snap"] = worst
     out["snap_switched"] = all(switched)
     # Space switches keep the control (and so the hand/head) in place.
@@ -707,6 +723,7 @@ def _key_stretch(rig):
     pb = rig.pose.bones["c_foot_ik.L"]
     pb["ik"] = 1.0
     pb.location = (0.0, 0.0, 0.0)
+    rig.update_tag()  # a custom property set from Python: the drivers run on the next update
     bpy.context.view_layer.update()
     leg = rig.data.bones["thigh.L"].length + rig.data.bones["shin.L"].length
     m = pb.matrix.copy()
@@ -1350,6 +1367,24 @@ def workflow_check(a):
     pipeline.rig_character(bpy.context, pipeline.skinned_meshes(r))
     sides = {k: bool(v) for k, v in dict(r.get("rf_bend_back", {})).items()}
     out["rerig_decides_afresh"] = not any(sides.values()) and not r["rf_knees_back"] and min(bend_check(r).values()) > 0.02
+    # 15. The rig itself hangs under another armature: Re-skin leaves a mesh already on the rig as it
+    # is (parent, parent inverse, place); the walk up its parents stops at the rig.
+    home = r.matrix_world.copy()
+    r.location = (0.3 * H, 0.1 * H, 0.0)  # moved since the mesh was parented (it follows, as a child)
+    bpy.context.view_layer.update()
+    mw = r.matrix_world.copy()
+    r.parent = old
+    r.matrix_world = mw
+    bpy.context.view_layer.update()
+    keep = (body.parent, body.matrix_parent_inverse.copy(), body.matrix_world.copy())
+    pipeline.reskin(bpy.context, r)
+    bpy.context.view_layer.objects.active = r
+    bpy.context.view_layer.update()
+    same = lambda A, B: max(abs(x - y) for r1, r2 in zip(A, B) for x, y in zip(r1, r2)) < 1e-7  # noqa: E731
+    out["rig_under_armature_reskin_keeps"] = (body.parent == keep[0] == r and same(body.matrix_parent_inverse, keep[1])
+                                              and same(body.matrix_world, keep[2]))
+    r.parent = None
+    r.matrix_world = home
     log("workflow", json.dumps(out))
     json.dump(out, open(os.path.join(a["out"], "workflow.json"), "w"), indent=1)
 
