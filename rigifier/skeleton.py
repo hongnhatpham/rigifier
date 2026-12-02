@@ -12,7 +12,7 @@ ROLE = "rf_role"
 
 # Helper bones the rig drives from other bones (constraints, controls.py): they carry skin but get it
 # from a rule in skin.py, never from bone heat, and have no controls of their own.
-HELPERS = ("forearm_twist", "upperarm_swing")
+HELPERS = ("forearm_twist", "upperarm_swing", "upperarm_twist")
 SWING = 0.5  # share of the upper arm's swing (not its twist) the shoulder helper takes
 SWING_LENGTH = 0.3  # the helper reaches this share of the way down the upper arm
 
@@ -39,6 +39,7 @@ _SIDED = {
     "forearm": ("lowerarm_{s}", "{S}LowerArm", "{S}LowerArm"),
     "forearm_twist": ("lowerarm_twist_01_{s}", "{S}LowerArmTwist", "{S}LowerArmTwist"),
     "upperarm_swing": ("upperarm_swing_{s}", "{S}UpperArmSwing", "{S}UpperArmSwing"),
+    "upperarm_twist": ("upperarm_twist_01_{s}", "{S}UpperArmTwist", "{S}UpperArmTwist"),
     "hand": ("hand_{s}", "{S}Hand", "{S}Hand"),
     "thigh": ("thigh_{s}", "{S}UpperLeg", "{S}UpperLeg"),
     "shin": ("calf_{s}", "{S}LowerLeg", "{S}LowerLeg"),
@@ -96,6 +97,10 @@ def bone_table(joints):
             # arm raised overhead from hanging (about 150 degrees) never blends two bones that far
             # apart, which pinched the armpit flat.
             (f"upperarm_swing.{s}", f"clavicle.{s}", f"shoulder.{s}", f"swing_end.{s}", False, "back"),
+            # Upper-arm twist helper over the shoulder half of the upper arm: it undoes the arm's roll,
+            # and the arm's skin ramps from it at the shoulder onto the arm at the elbow, so a rolled
+            # arm turns its middle and leaves the deltoid's cap in place.
+            (f"upperarm_twist.{s}", f"upperarm.{s}", f"shoulder.{s}", f"upperarm_mid.{s}", False, "back"),
             (f"thigh.{s}", "pelvis", f"hip.{s}", f"knee.{s}", False, "front"),
             (f"shin.{s}", f"thigh.{s}", f"knee.{s}", f"ankle.{s}", True, "front"),
             (f"foot.{s}", f"shin.{s}", f"ankle.{s}", f"ball.{s}", True, "up"),
@@ -159,6 +164,7 @@ def build_deform(arm, joints, height):
     for s in ("L", "R"):
         if f"elbow.{s}" in joints:
             joints[f"forearm_mid.{s}"] = 0.5 * (Vector(joints[f"elbow.{s}"]) + Vector(joints[f"wrist.{s}"]))
+            joints[f"upperarm_mid.{s}"] = 0.5 * (Vector(joints[f"shoulder.{s}"]) + Vector(joints[f"elbow.{s}"]))
             joints[f"swing_end.{s}"] = swing_tail(Vector(joints[f"shoulder.{s}"]), Vector(joints[f"elbow.{s}"]))
     eb = arm.edit_bones
     made = {}

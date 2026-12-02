@@ -129,6 +129,19 @@ def snap_limb(context, rig, limb, side, to_ik):
             _update(context)
             changed.append(n)
         pb[ctl]["ik"] = 0.0
+        if limb == "arm" and f"mch_clavicle_auto.{side}" in pb:
+            # The automatic shoulder reads the FK arm differently from the IK one, so the shoulder
+            # settles a little elsewhere: follow the IK chain (which still solves to the hand from
+            # wherever the shoulder is) until the hand stays put.
+            _update(context, rig)
+            for _ in range(12):
+                for fk, mch in zip(spec["fk"][:2], ("mch_upperarm_ik", "mch_forearm_ik")):
+                    pb[f"{fk}.{side}"].matrix = pb[f"{mch}.{side}"].matrix.copy()
+                    _update(context)
+                pb[f"{spec['fk'][2]}.{side}"].matrix = pose[deform[2]]
+                _update(context, rig)
+                if (pb[deform[2]].matrix.translation - pose[deform[2]].translation).length < 1e-7:
+                    break
     _update(context, rig)
     _key(context, rig, changed, ctl, "ik", old)
     _show(rig, limb, to_ik)
@@ -144,8 +157,13 @@ def switch_space(context, rig, ctl, value):
     old = pb["space"]
     pb["space"] = int(value)
     _update(context, rig)
-    pb.matrix = m
-    _update(context)
+    # Setting the control can move what it hangs from (an FK arm moves the automatic shoulder it
+    # rides on): set it again until it holds.
+    for _ in range(6):
+        pb.matrix = m
+        _update(context, rig)
+        if all(abs(a - b) < 1e-7 for ra, rb in zip(pb.matrix, m) for a, b in zip(ra, rb)):
+            break
     _key(context, rig, [ctl], ctl, "space", old)
 
 

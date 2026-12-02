@@ -469,6 +469,10 @@ def animator_check(rig, keep=()):
     mm = lambda a, b: round((a - b).length * 1000, 3)  # noqa: E731
     out = {}
     _clear_pose(rig, keep)
+    out["default_ik"] = bool(pb["c_hand_ik.L"]["ik"] >= 0.5 and pb["c_foot_ik.L"]["ik"] >= 0.5)
+    controls.set_ik(rig, "arm", 0)
+    controls.set_ik(rig, "leg", 1)
+    ctx.view_layer.update()
     # Pose FK arms and IK legs away from rest, then snap each way and measure the hand / foot.
     for s, sign in (("L", 1), ("R", -1)):
         pb[f"c_upperarm_fk.{s}"].rotation_quaternion = _local(rig, f"upperarm.{s}", (0, 0, 1), -sign * 0.6)
@@ -578,7 +582,7 @@ def animator_check(rig, keep=()):
     out["roll"] = roll
     out["roll_moves_ankle_mm"] = moved  # a roll that drives nothing moves nothing, and slides nothing
     _clear_pose(rig, keep)
-    controls.set_ik(rig, "arm", 0)
+    controls.set_ik(rig, "arm", 1)
     controls.set_ik(rig, "leg", 1)
     for c in ("c_hand_ik.L", "c_hand_ik.R", "c_foot_ik.L", "c_foot_ik.R", "c_head", "c_upperarm_fk.L", "c_upperarm_fk.R"):
         pb[c]["space"] = 0

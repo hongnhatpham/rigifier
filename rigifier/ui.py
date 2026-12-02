@@ -295,7 +295,8 @@ def _limb_of(name):
 
 
 def _selected_box(layout, context, rig):
-    """Switches for the control the animator has selected: its limb's IK/FK, what it follows, foot roll."""
+    """Switches for the control the animator has selected: its limb's IK/FK, what it follows, foot roll,
+    how much a shoulder follows its arm."""
     pb = context.active_pose_bone
     if context.mode != "POSE" or pb is None or pb.id_data != rig:
         return
@@ -304,7 +305,7 @@ def _selected_box(layout, context, rig):
     part = next((p["name"] for p in parts.load(rig) if pb.name[2:] in parts.bone_names(p)), None)
     if part:
         limb = None
-    if not limb and not space_names and not part:
+    if not limb and not space_names and not part and "follow" not in pb:
         return
     box = layout.box()
     box.label(text=picker.friendly(pb.name), icon="BONE_DATA")
@@ -323,6 +324,8 @@ def _selected_box(layout, context, rig):
             op.bone, op.value = pb.name, i
     if "curl" in pb:
         box.prop(pb, '["curl"]', text="Curl", slider=True)
+    if "follow" in pb:  # the automatic shoulder (controls._auto_shoulder)
+        box.prop(pb, '["follow"]', text="Follow Arm", slider=True)
     if part:
         box.operator("rigifier.remove_part", text=f"Remove {part}", icon="X").name = part
     if "roll" in pb:

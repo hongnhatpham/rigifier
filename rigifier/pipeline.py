@@ -362,6 +362,11 @@ def apply_joints(context, rig, max_influences=4):
         # rewriting it changes its numbers by rounding, and the skin by that much.
         if tw is not None and ((tw.head - mid).length > 1e-6 * tol or (tw.tail - fa.tail).length > 1e-6 * tol):
             tw.head, tw.tail, tw.roll = mid, fa.tail.copy(), fa.roll
+        ut = eb.get(f"upperarm_twist.{s}")
+        umid = 0.5 * (up.head + up.tail) if up is not None else None
+        # Over the shoulder half of the upper arm, as built; untouched when the upper arm did not move.
+        if ut is not None and ((ut.head - up.head).length > 1e-6 * tol or (ut.tail - umid).length > 1e-6 * tol):
+            ut.head, ut.tail, ut.roll = up.head.copy(), umid, up.roll
     bpy.ops.object.mode_set(mode="OBJECT")
     parts.save(rig, parts.sync_from_bones(rig, parts.load(rig)))
     meshes = skinned_meshes(rig)

@@ -47,17 +47,18 @@ From the council's 0.3 review (Claude Opus 5.5/10, GPT 6.0 Astra 6/10), each gua
 
 ## Next
 
-First, ahead of the list below (Hong, 2026-11-11): skin, helper bones and controls that hold wherever the user pins the joints. The rig suite gets a case that moves the joints through Apply Joints (to the artist's joints, to estimated ones on characters without a rig, and by small nudges) and judges the skin there; then the skin's blend zones are anchored to the body's shape instead of bone-length shares. Climbs that only improve the first joint guess wait.
+Ahead of the older humanoid climbs (Hong, 2026-12-02): modular custom bone systems so users can easily build any character or creature rig, not only humanoids:
 
-1. **Skinning spike**, judged by numbers. First pass: distance through the body from all bones at once, two nearest bones per voxel (`skin.METHOD = "voxel"`). It runs in 3-4 s but loses to bone heat at the shoulder (chest skin follows a raised arm), so bone heat stays the default. Yardstick (`tools/dev.py yardstick`, artist-weighted Khronos samples): on CesiumMan bone heat matches the artist's main bone on 79.1% of vertices, voxel 79.5%, with weight error 0.235 vs 0.229 and bleed 15.8% vs 16.7%: a tie, while the realistic body's shoulder renders favour bone heat. It fails the bar (wins two of three numbers and the renders), so bone heat stays the default. Still to try: the four nearest bones per voxel, Geodesic Voxel Binding's falloff, a fine grid per hand, and more artist-weighted characters for the yardstick (the Quaternius pack downloads too slowly here).
-2. **Arms down, the rest**: fingers on hanging hands (the realistic arms-down body finds 3 of 5), and a bent-elbow (90°) variant in `joints`. The goblin's upper back takes upper-arm weight from bone heat (before and after 0.5).
-3. **Face lite**: jaw and eyelid bones, placed from the detected eyes.
-4. **Four-legged bodies**: one template, with joint error measured against rigged CC0 animals, plus a Generic export profile (Unity Generic, a custom Unreal skeleton, a plain Godot Skeleton3D).
-5. **Finding extra parts without the cursor**, only if a spike finds tails and ears reliably. The cursor stays the fallback.
-6. **Release hardening**: Blender 4.2 and 5.x, macOS and Linux, save/reload and reinstall tests, blind posing tests with students against Auto-Rig Pro and Rigify.
+1. **Modular rig core & best-fit IK/FK defaults**: adopt proven wins from `feat/shoulder` (automatic clavicle follow, upper-arm twist helper, coherent 4-weight pruning, garment easing), pause experimental deltoid/arm-root climbs, flip humanoid arms to IK by default, and introduce composable `rigifier/modules/` stored in the rig plan (`rf_parts` / `rf_modules`).
+2. **Custom bone modules & adjustable joint counts**:
+   - **Limb (`limb`)**: adjustable segment/joint count (`2..N` for human, digitigrade, spider/insect, alien limbs), full FK + N-bone IK + pole + bend-back hinge + stretch + zero-jump snapping (IK on by default).
+   - **Tentacle / Chain (`tentacle`)**: adjustable segments & IK handles, Spline-IK + FK + Curl + zero-jump snapping (IK on by default).
+   - **Cloth & Hair Sim (`hair`, `cloth`)**: 1D hair/ribbon strands and 2D cloth sheets/capes/skirts driven by hidden Blender Cloth proxy meshes + auto body colliders + presets + Sim/IK/FK blend (Live Sim on by default, IK/FK underneath) + clean bake/export.
+   - **Socket / Aim (`socket`, `aim`)**: rigid attachment bones (FK default) and look-at aim bones (IK/Aim default).
+   - **Custom / Creature Rig mode**: start a blank custom rig without humanoid detection, add/trace/resize/convert modules in Adjust Joints, generalize skinning & picker & Generic engine export.
+3. **Face lite**: jaw and eyelid bones, placed from the detected eyes (or added as modules).
+4. **Release hardening**: Blender 4.2 and 5.x, macOS and Linux, save/reload and reinstall tests, blind posing tests with students against Auto-Rig Pro and Rigify.
 
 ## Later or cut
 
-Retry on defect at click time (check the first rig, try other candidates only when a defect shows): on hold until a candidate rig exists that fixes characters the first rig fails; the proof test (headroom across past versions, then oracle rescues, then the exact retry rule, then held out once) is in the council's 2026-11-10 plan.
-
-Wheels, pistons, wing feather fans, spline-IK tentacles (chains with curl cover them), mechanical auto-hierarchy, rig presets, per-character weight tuning, and one-click fixes in an export check (a warning list comes first). Learned rigging and animation tools are later, per DECISIONS.md.
+Experimental deltoid/shoulder-slope climbs (`feat/shoulder` deltoid helper) and retry-on-defect at click time are paused until needed. Wheels, pistons, mechanical auto-hierarchy, per-character weight tuning, learned rigging and animation tools remain later, per DECISIONS.md.

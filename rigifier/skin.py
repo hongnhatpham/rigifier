@@ -34,6 +34,7 @@ SMOOTH = 4  # weight smoothing passes over a body of typical density (edges ~0.8
 EDGE = 0.0077  # that typical edge length, as a share of height
 LIGHT = 30000  # bodies with more points are solved on a decimated copy this size
 JUMP = 0.5  # weight change across one edge of a loose piece past which it is eased
+LAYER_JUMP = 0.25  # and of a garment (eased with two rings round it)
 TRACE = None  # a list to record (step, arrays) in after each skinning step (tools/dev.py repeat)
 
 
@@ -216,7 +217,7 @@ def _bone_segments(rig, names):
     segs = []
     for n in names:
         b = rig.data.bones[n]
-        if str(b.get(ROLE, "")).startswith("upperarm_swing"):
+        if str(b.get(ROLE, "")).startswith(("upperarm_swing", "upperarm_twist")):
             segs.append((FAR, FAR + 1.0))
             continue
         segs.append((np.array(mw @ b.head_local), np.array(mw @ b.tail_local)))
@@ -642,6 +643,39 @@ def clean(W, k, floor=0.01):
     return np.divide(W, s, out=np.zeros_like(W), where=s > 0)
 
 
+CLEAN_RINGS = 3  # rings over which a crowded point's bones are ranked together with its neighbours'
+CLEAN_FADE = 0.15  # a bone this close (share of the point's largest) above the cut fades out
+
+
+def clean_together(W, T, k, floor=0.01):
+    """clean(), with the bones a crowded point keeps chosen together with its neighbours.
+
+    Where more than k bones meet (the back of the armpit: three spine bones, the clavicle, the
+    shoulder helper and the arm), clean() cut each point to its own k largest, so neighbours kept
+    different bones and the back-to-arm blend stepped over one edge (generated_tnc: from 0.13 to
+    0.24 of the back's share, 37 tears raising the arms; 10 with this). Here a crowded point ranks
+    the bones it holds by their weight smoothed over CLEAN_RINGS rings of its surface, so a patch
+    drops the same bone, and a bone ranked near the cut fades out (by how far its smoothed weight is
+    above the first one cut, over CLEAN_FADE of the point's largest) instead of stepping. Points
+    with k bones or fewer are cut as clean() cuts them."""
+    tot = W.sum(1, keepdims=True)
+    Wn = np.divide(W, tot, out=np.zeros_like(W), where=tot > 0)
+    crowded = (Wn > 0).sum(1) > k
+    if W.shape[1] <= k or not crowded.any():
+        return clean(Wn, k, floor)
+    S = Wn.copy()
+    e = _edges(T)
+    _relax(S, T, _rings(T, crowded, CLEAN_RINGS, e), 2 * CLEAN_RINGS, e=e)
+    rows = np.flatnonzero(crowded)
+    held = Wn[rows] > 0
+    Sr = np.where(held, S[rows], 0.0)
+    cut = -np.partition(-Sr, k, axis=1)[:, k:k + 1]  # the largest smoothed weight that does not fit
+    top = Sr.max(1, keepdims=True)
+    f = np.clip((Sr - cut) / np.maximum(CLEAN_FADE * top, 1e-12), 0.0, 1.0)
+    Wn[rows] = Wn[rows] * f
+    return clean(Wn, k, floor)
+
+
 def _inside(bvh, tri_piece, p, dirs):
     """Pieces that contain point p, by ray parity voted over several directions."""
     votes = {}
@@ -962,6 +996,18 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     if layers:
         _follow(W, Vw, Tw, layers, Vb, Tb_local, W[bi])
         rep.add(f"{len(layers)} piece(s) of clothes follow the body under them")
+        # The body spot under a garment can jump between neighbouring points of it (a tank top's
+        # armhole edge, 4 mm apart, took the arm's side and the chest's side of the armpit), and
+        # raised, the edge spiked out: ease the jumps along the garment's own surface, as for loose
+        # pieces below.
+        worn_layer = np.isin(piece, list(layers))
+        Tl = Tw[worn_layer[Tw[:, 0]]]
+        e = _edges(Tl)
+        e = e[np.abs(W[e[:, 0]] - W[e[:, 1]]).sum(1) > LAYER_JUMP]
+        if len(e):
+            jumps = np.zeros(len(Vw), bool)
+            jumps[e.ravel()] = True
+            _relax(W, Tl, _rings(Tl, jumps, 2), 2 * passes(Vw, Tl, height), 0.5)
     _trace("clothes", W)
     # A small piece around a single bone (an eyeball) moves rigidly with it.
     stiff = np.zeros(len(Vw), bool)  # points of pieces that move rigidly with one bone
@@ -1118,10 +1164,13 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
     _trace("trim, plates, binding, twins", W)
 
     # 5. Clean, and give any vertex left without weights its nearest bone.
+    _upperarm_twist(W, Vw, rig, names, ~stiff, max_influences)
+    _trace("upper arm twist", W)
     parted = _hands_off_legs(W, names, Tw, worn)
     if parted:
         rep.add(f"{parted} points let go of a hand or a leg they lay against")
-    W = clean(W, max_influences)
+    _trace("hands off legs", W)
+    W = clean_together(W, Tw, max_influences)
     empty = W.sum(1) == 0
     if empty.any():
         owner = nearest_bone(Vw[empty], _bone_segments(rig, names))
@@ -1358,7 +1407,7 @@ def _fitted(W, V, T, rig, names, height, rep):
 ARMPIT = 0.04  # the band under the armpit (share of height) where keeping arm and body apart fades in
 CROTCH = 0.04  # the same band under the crotch, for legs pressed together
 LEG_BONES = ("thigh", "shin", "foot", "toe")
-ARM_BONES = ("upperarm", "forearm", "forearm_twist", "upperarm_swing", "hand", "thumb", "index", "middle", "ring", "pinky")
+ARM_BONES = ("upperarm", "forearm", "forearm_twist", "upperarm_swing", "upperarm_twist", "hand", "thumb", "index", "middle", "ring", "pinky")
 
 
 def mesh_key(objects):
@@ -1485,7 +1534,7 @@ def _keep_apart(W, P, T, rig, names, height, rep, systems):
         rep.add(f"kept touching limbs' skin apart on {fixed} points")
 
 
-HAND_BONES = ARM_BONES[4:]  # the hand and its fingers
+HAND_BONES = ("hand", "thumb", "index", "middle", "ring", "pinky")
 FOREARM_DOWN = ("forearm", "forearm_twist") + HAND_BONES
 
 
@@ -1946,7 +1995,7 @@ def _joint_pieces(W, P, piece, rig, names, stiff, skip):
     # The shoulder helper counts as the upper arm: a hanging arm's pauldron copies the body's
     # chest/helper/arm blend, and split three ways it never had two bones carrying 80%.
     as_arm = [(j, col[f"upperarm.{names[j][-1]}"]) for j in range(len(names))
-              if role[j] == "upperarm_swing" and f"upperarm.{names[j][-1]}" in col]
+              if role[j] in ("upperarm_swing", "upperarm_twist") and f"upperarm.{names[j][-1]}" in col]
     ids, inv, cnt = np.unique(piece, return_inverse=True, return_counts=True)
     big = int(np.argmax(cnt))
     for k, pc in enumerate(ids):
@@ -2304,7 +2353,8 @@ def _limb_cores(W, P, T, rig, names, stiff=None, arms=None, own_skin=None):
     np.maximum.at(span, e.ravel(), np.repeat(np.linalg.norm(P[e[:, 0]] - P[e[:, 1]], axis=1), 2))
     total = 0
     legs = ("thigh", "shin")
-    groups = {"thigh": (), "shin": (), "upperarm": ("upperarm_swing",), "forearm": ("forearm_twist",)}
+    groups = {"thigh": (), "shin": (), "upperarm": ("upperarm_swing", "upperarm_twist"),
+              "forearm": ("forearm_twist",)}
     for kind, s in [(k, s) for k in (groups if arms is not None else legs) for s in ("L", "R")]:
         j = col.get(f"{kind}.{s}")
         if j is None:
@@ -2403,6 +2453,60 @@ def _twist_ramp(W, P, rig, names):
         total = W[:, f] + W[:, t]
         W[:, t] = total * r
         W[:, f] = total * (1 - r)
+
+
+UPPER_TWIST = (0.25, 0.85)  # along the upper arm: skin before here rides the twist helper alone, after it the arm
+UPPER_TWIST_REACH = (1.3, 2.2)  # off the arm's axis, in arm radii, over which skin stops taking the helper
+UPPER_TWIST_IN = (-0.15, 0.0)  # and toward the body past the shoulder (upper arm lengths)
+
+
+def _smooth(x):
+    x = np.clip(x, 0.0, 1.0)
+    return x * x * (3 - 2 * x)
+
+
+def _upperarm_twist(W, P, rig, names, mask, max_influences=4):
+    """Hand each upper arm's weight to its twist helper by where it lies along the arm: all of it up
+    to UPPER_TWIST[0] of the way to the elbow (the deltoid's cap and the armpit), none past
+    UPPER_TWIST[1], so a rolled arm turns its middle and leaves the cap in place. Around the
+    shoulder the helper replaces the arm instead of joining it, so no point there gains a bone (a
+    fifth bone made the clean-up cut every weight of the point, the chest's too, and the armpit
+    tore); the hand-over happens down the arm, where few bones meet, and depends only on how far
+    along the arm a point lies (a split varying across the arm tore it rolled), and fades out on
+    trunk skin off the arm (below). Down the arm a point past the bones it may keep is left to the
+    clean-up's gradual cut (skipping such points, judged by weights the clean-up drops anyway, left
+    a ring round a hanging arm with and without the helper, which tore rolled). Last of the blends, on points not
+    riding one bone rigidly (`mask`); the practice poses (fit.py) never roll the arm."""
+    col = {n: j for j, n in enumerate(names)}
+    mw = rig.matrix_world
+    lo, hi = UPPER_TWIST
+    for s in ("L", "R"):
+        u, t = col.get(f"upperarm.{s}"), col.get(f"upperarm_twist.{s}")
+        if u is None or t is None:
+            continue
+        b = rig.data.bones[f"upperarm.{s}"]
+        J, E = np.array(mw @ b.head_local), np.array(mw @ b.tail_local)
+        d = E - J
+        x = ((P - J) @ d) / max(d @ d, 1e-12)
+        r = np.clip((x - lo) / (hi - lo), 0, 1)
+        r = r * r * (3 - 2 * r)
+        # Only the arm's own skin: the helper turns about the arm's axis, so trunk skin with some of
+        # the arm's weight (a hanging arm's side of the waist, a T pose's chest past the shoulder)
+        # sits far off it and was dragged a hand's width by a roll of 20 degrees, tearing at the
+        # waist. Fading out by distance from the axis and past the shoulder only gives that skin
+        # back the arm's own turn, as before the helper.
+        rho = np.linalg.norm(P - J - np.outer(x, d), axis=1)
+        own = (x > 0.2) & (x < 0.8) & (W[:, u] + W[:, t] > 0.5)
+        # The arm's radius; a low-poly arm may have only a ring or two mid-arm (it then skipped the
+        # helper altogether and its cap rolled whole), and an arm with none a fifth of its length.
+        R = float(np.percentile(rho[own], 75)) if own.sum() >= 3 else 0.2 * float(np.linalg.norm(d))
+        f = 1 - _smooth((rho / R - UPPER_TWIST_REACH[0]) / (UPPER_TWIST_REACH[1] - UPPER_TWIST_REACH[0]))
+        f *= _smooth((x - UPPER_TWIST_IN[0]) / (UPPER_TWIST_IN[1] - UPPER_TWIST_IN[0]))
+        h = (1 - r) * f  # the helper's share of the arm's weight
+        m = mask & (W[:, u] + W[:, t] > 0)
+        total = W[m, u] + W[m, t]
+        W[m, t] = total * h[m]
+        W[m, u] = total * (1 - h[m])
 
 
 SWING_REACH = 1.3  # how far around its shoulder the helper's blend reaches, in upper arm lengths

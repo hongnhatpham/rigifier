@@ -39,16 +39,24 @@ SIDES = ("L", "R")
 # Bone collections and whether they start visible.
 COLLECTIONS = {
     "Torso": True,
-    "Arm FK": True,
-    "Arm IK": False,
+    "Arm IK": True,
+    "Arm FK": False,
     "Leg IK": True,
     "Leg FK": False,
     "Fingers": True,
     "Parts": True,
+    "Parts IK": True,
+    "Parts FK": False,
     "Deform": False,
     "Mechanism": False,
 }
 COLOR = {"L": "THEME04", "R": "THEME01", None: "THEME09"}
+# Share of the elbow's rise above shoulder level that the shoulder joint follows (the clavicle's
+# "follow" property), and the part of that share it follows of the elbow's swing forward or back.
+# A real shoulder girdle lifts about 25 to 30 degrees with an arm overhead and comes forward about
+# half as far in a reach: 0.4 turns a stylised body's clavicle 24 degrees overhead and 11 in a reach.
+FOLLOW = 0.4
+FOLLOW_FORWARD = 0.5
 
 
 # --- widgets -----------------------------------------------------------------------------------
@@ -405,11 +413,23 @@ def build(context, rig, verts=None):
 
     floor = float(rig.get("rf_floor", 0.0))
     for s in SIDES:
-        new(f"c_clavicle.{s}", roles[f"clavicle.{s}"], "c_spine_03")
-        new(f"mch_arm_fk_space.{s}", roles[f"upperarm.{s}"])
+        cl, ua = roles[f"clavicle.{s}"], roles[f"upperarm.{s}"]
+        new(f"c_clavicle.{s}", cl, "c_spine_03")
+        # The automatic shoulder (see _auto_shoulder): the clavicle the arm hangs from, turned from
+        # the animator's toward a target that moves with where the elbow would be.
+        new(f"mch_clavicle_auto.{s}", cl, f"c_clavicle.{s}")
+        step = Vector((0, 0.03 * height, 0))
+        flat(f"mch_shoulder_target.{s}", cl.tail.copy(), step, f"c_clavicle.{s}")
+        level = Vector((ua.tail.x, ua.tail.y, max(ua.tail.z, ua.head.z)))
+        flat(f"mch_elbow_ref.{s}", level, step, f"c_clavicle.{s}")
+        new(f"mch_arm_fk_space.{s}", ua)
+        new(f"mch_arm_fk_shift.{s}", ua, f"mch_arm_fk_space.{s}")
+        new(f"mch_upperarm_fkref.{s}", ua, f"mch_arm_fk_space.{s}")
+        new(f"mch_upperarm_ikref.{s}", ua, f"c_clavicle.{s}")
+        new(f"mch_forearm_ikref.{s}", roles[f"forearm.{s}"], f"mch_upperarm_ikref.{s}", True)
         for kind in ("fk", "ik"):
             pre = "c" if kind == "fk" else "mch"
-            arm_parent = f"mch_arm_fk_space.{s}" if kind == "fk" else f"c_clavicle.{s}"
+            arm_parent = f"mch_arm_fk_shift.{s}" if kind == "fk" else f"mch_clavicle_auto.{s}"
             new(f"{pre}_upperarm_{kind}.{s}", roles[f"upperarm.{s}"], arm_parent)
             new(f"{pre}_forearm_{kind}.{s}", roles[f"forearm.{s}"], f"{pre}_upperarm_{kind}.{s}", True)
             new(f"{pre}_thigh_{kind}.{s}", roles[f"thigh.{s}"], "c_pelvis")
@@ -521,7 +541,8 @@ def _setup_pose(rig, shapes, radii, height):
         for fc in list(rig.animation_data.drivers):
             name = re.search(r'\.constraints\["(.*?)"\]', fc.data_path)
             ours_con = name and (name.group(1).startswith(CON) or not rig.get("rf_named_cons"))
-            if ours_con or fc.data_path.startswith('pose.bones["mch_'):
+            if ours_con or fc.data_path.startswith(('pose.bones["mch_',
+                                                    'pose.bones["upperarm_twist')):
                 rig.animation_data.drivers.remove(fc)
 
     for name, visible in COLLECTIONS.items():
@@ -596,12 +617,12 @@ def _setup_pose(rig, shapes, radii, height):
         put(n, "Torso")
 
     for s in SIDES:
-        copy(f"clavicle.{s}", f"c_clavicle.{s}")
+        copy(f"clavicle.{s}", f"mch_clavicle_auto.{s}")
         look(f"c_clavicle.{s}", "ring", rad(f"clavicle.{s}", 0.6))
         put(f"c_clavicle.{s}", "Torso")
 
         hand_ik, foot_ik = f"c_hand_ik.{s}", f"c_foot_ik.{s}"
-        pb[hand_ik]["ik"] = 0.0
+        pb[hand_ik]["ik"] = 1.0
         pb[foot_ik]["ik"] = 1.0
         for owner in (hand_ik, foot_ik):
             pb[owner].id_properties_ui("ik").update(min=0.0, max=1.0, soft_min=0.0, soft_max=1.0,
@@ -667,6 +688,18 @@ def _setup_pose(rig, shapes, radii, height):
             c.owner_space = c.target_space = "LOCAL"
             d = _con(pb[twist], "DAMPED_TRACK")
             d.target, d.subtarget, d.track_axis = rig, f"hand.{s}", "TRACK_Y"
+        utwist = f"upperarm_twist.{s}"
+        if utwist in pb:  # turn back the upper arm's roll (relative to the clavicle), nothing else
+            pb[utwist].rotation_mode = "YXZ"
+            drv = pb[utwist].driver_add("rotation_euler", 1).driver
+            drv.type = "SCRIPTED"
+            v = drv.variables.new()
+            v.name, v.type = "roll", "TRANSFORMS"
+            t = v.targets[0]
+            t.id, t.bone_target = rig, f"upperarm.{s}"
+            # Local space: the bone's turn from rest relative to its parent, constraints included.
+            t.transform_type, t.rotation_mode, t.transform_space = "ROT_Y", "SWING_TWIST_Y", "LOCAL_SPACE"
+            drv.expression = "-roll"
         swing, aim, tip = f"upperarm_swing.{s}", f"mch_swing_aim.{s}", f"mch_swing_tip.{s}"
         if swing in pb and aim in pb:
             # Half of the upper arm's swing, never its twist. The aim turns half of the way from
@@ -694,6 +727,7 @@ def _setup_pose(rig, shapes, radii, height):
                     put(n, "Fingers")
 
     _spaces(rig, pb, bones, put)
+    _auto_shoulder(rig, pb, bones, copy, switch, put)
     _foot_roll(rig, pb, put)
     parts.setup_pose(rig, parts.load(rig), pb, bones, copy, look, put, rad,
                      lambda fc, expr, v: _driver(fc, expr, rig, v))
@@ -751,6 +785,66 @@ def _spaces(rig, pb, bones, put):
             c.subtarget = stick_to
             c.head_tail = 1.0
         put(mch, "Mechanism")
+
+
+def _auto_shoulder(rig, pb, bones, copy, switch, put):
+    """The shoulder follows the arm: the clavicle turns toward a target that rises FOLLOW of the
+    elbow's rise above shoulder level and comes forward or back FOLLOW of the elbow's swing, so a
+    raised arm lifts the shoulder and a reach brings it forward. Sideways moves and a hanging arm
+    leave it alone, and at rest the target sits on the shoulder: the rest pose is untouched.
+
+    The elbow is read from copies of the arm hung from the animator's clavicle (an FK copy turned
+    by drivers on the FK control's rotation, an IK copy solved to the IK hand), so nothing reads
+    back the arm it moves. The FK arm keeps the animator's turn and only rides along with the
+    shoulder joint. `follow` on the clavicle control sets the share (0 turns it off); turning the
+    clavicle control still works on top."""
+    for s in SIDES:
+        ctl, auto, target, elbow = (f"c_clavicle.{s}", f"mch_clavicle_auto.{s}", f"mch_shoulder_target.{s}",
+                                    f"mch_elbow_ref.{s}")
+        fkref, ikref, foref = f"mch_upperarm_fkref.{s}", f"mch_upperarm_ikref.{s}", f"mch_forearm_ikref.{s}"
+        if auto not in pb:
+            continue
+        _prop(pb[ctl], "follow", FOLLOW, "Share of the arm's rise and swing the shoulder follows (0: off)", 0.0, 1.0)
+        d = _con(pb[auto], "DAMPED_TRACK")
+        d.target, d.subtarget, d.track_axis = rig, target, "TRACK_Y"
+        # Where the elbow is, from the animator's shoulder; below shoulder level counts as level.
+        pb[fkref].rotation_mode = "QUATERNION"
+        for i in range(4):
+            _average(pb[fkref].driver_add("rotation_quaternion", i), rig,
+                     f'pose.bones["c_upperarm_fk.{s}"].rotation_quaternion[{i}]')
+        ik = _con(pb[foref], "IK")
+        ik.target, ik.subtarget = rig, f"c_hand_ik.{s}"
+        ik.pole_target, ik.pole_subtarget = rig, f"c_arm_pole.{s}"
+        ik.pole_angle = _pole_angle(bones[ikref], bones[foref], bones[f"c_arm_pole.{s}"].head_local)
+        ik.chain_count = 2
+        copy(elbow, fkref, "COPY_LOCATION").head_tail = 1.0
+        c = copy(elbow, ikref, "COPY_LOCATION")
+        c.head_tail = 1.0
+        switch(c, f"c_hand_ik.{s}")
+        lim = _con(pb[elbow], "LIMIT_LOCATION")
+        lim.use_min_z, lim.min_z, lim.owner_space = True, 0.0, "LOCAL"
+        # The target takes `follow` of the elbow's rise and part of its forward move (both bones lie
+        # along the rig's axes at rest, so their local moves are rig-space moves), not its sideways move.
+        for axis, expr in (("z", "follow"), ("y", f"follow * {FOLLOW_FORWARD}")):
+            c = copy(target, elbow, "COPY_LOCATION")
+            c.use_offset = True
+            c.use_x, c.use_y, c.use_z = False, axis == "y", axis == "z"
+            c.target_space = c.owner_space = "LOCAL"
+            _driver(c.driver_add("influence"), expr, rig, {"follow": f'pose.bones["{ctl}"]["follow"]'})
+        copy(f"mch_arm_fk_shift.{s}", auto, "COPY_LOCATION").head_tail = 1.0
+        for n in (auto, target, elbow, fkref, ikref, foref, f"mch_arm_fk_shift.{s}"):
+            put(n, "Mechanism")
+
+
+def _average(fc, rig, path):
+    """A driver that passes one property through (no expression)."""
+    drv = fc.driver
+    drv.type = "AVERAGE"
+    v = drv.variables.new()
+    v.type = "SINGLE_PROP"
+    v.targets[0].id_type = "OBJECT"
+    v.targets[0].id = rig
+    v.targets[0].data_path = path
 
 
 def _foot_roll(rig, pb, put):
