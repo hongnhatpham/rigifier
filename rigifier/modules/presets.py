@@ -1029,10 +1029,10 @@ def _fit_to_mesh(
         hy = float(hind_fit["joints"][0][1])
         hz = float(hind_fit["joints"][0][2])
         body_h = np.array([cx, hy + 0.04 * S, hz], dtype=np.float64)
-        # Snap body_h to midline torso centroid at this Y if available.
-        t_sl = V_sub[(np.abs(V_sub[:, 0] - cx) < 0.22 * w) & (np.abs(V_sub[:, 1] - body_h[1]) < 0.12 * S) & (V_sub[:, 2] > z0 + 0.20 * h)]
+        # Snap body_h to midline torso centroid at this Y if available (above leg/belly clutter).
+        t_sl = V_sub[(np.abs(V_sub[:, 0] - cx) < 0.22 * w) & (np.abs(V_sub[:, 1] - body_h[1]) < 0.12 * S) & (V_sub[:, 2] > z0 + 0.35 * h)]
         if len(t_sl) >= 5:
-            body_h[2] = float(np.median(t_sl[:, 2]))
+            body_h[2] = float(np.percentile(t_sl[:, 2], 60))
         body_h = _pull_inside(bvh, kd, body_h, 0.08 * S, S)
         body_h[0] = cx
 
@@ -1093,9 +1093,9 @@ def _fit_to_mesh(
                 fy = float(front_fit["joints"][0][1])
                 fz = float(front_fit["joints"][0][2])
                 tip_t = np.array([cx, fy, fz], dtype=np.float64)
-                t_sl = V_sub[(np.abs(V_sub[:, 0] - cx) < 0.22 * w) & (np.abs(V_sub[:, 1] - fy) < 0.12 * S) & (V_sub[:, 2] > z0 + 0.20 * h)]
+                t_sl = V_sub[(np.abs(V_sub[:, 0] - cx) < 0.22 * w) & (np.abs(V_sub[:, 1] - fy) < 0.12 * S) & (V_sub[:, 2] > z0 + 0.35 * h)]
                 if len(t_sl) >= 5:
-                    tip_t[2] = float(np.median(t_sl[:, 2]))
+                    tip_t[2] = float(np.percentile(t_sl[:, 2], 60))
             fitted[idx] = _fit_chain_to_mesh(m, V_sub, bvh, kd, body_t, tip_t, cx, S, lock_midline_x=is_sym)
 
         elif kind == "tentacle" and name == "neck":

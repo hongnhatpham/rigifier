@@ -6,7 +6,7 @@ Select your character and press **Rig Character** for a humanoid — or pick a s
 
 ## Install
 
-Blender 4.2 or newer (tested on 5.2). Build the zip with `python tools/dev.py build`, then in Blender: Edit > Preferences > Get Extensions > the arrow menu > Install from Disk, and pick `dist/rigifier-0.5.0.zip`. The panel is in the 3D view sidebar (N), under the **Rigifier** tab.
+Blender 4.2 or newer (tested on 5.2). Build the zip with `python tools/dev.py build`, then in Blender: Edit > Preferences > Get Extensions > the arrow menu > Install from Disk, and pick `dist/rigifier-0.6.0.zip`. The panel is in the 3D view sidebar (N), under the **Rigifier** tab.
 
 ## Use
 
@@ -27,9 +27,9 @@ Your own work survives a rebuild: re-rigging keeps the same rig, its animation, 
 - **Best-fit FK/IK defaults without jumps.** Arms, legs, custom limbs, tentacles and aim bones start in **IK** by default; fingers and rigid sockets stay **FK**; cloth/hair chains start in **Live Sim** (with IK/FK underneath). Switching snaps with zero jump.
 - **Automatic shoulder follow.** Clavicles automatically lift and swing forward with the arm in both FK and IK (`Follow Arm` slider on the clavicle control; hand-posing still layers on top), paired with upper-arm and forearm twist helpers.
 - **Follow.** Select an IK hand to make it follow Root, Hips, Chest or Head. The head follows Neck or Root, FK arms Chest or Root, IK feet Root or Hips. Switching keeps the control in place.
-- **Foot roll.** Select an IK foot for Roll (back on the heel, onto the ball, then the toe tip past Toe Break) and Bank (onto the outer or inner edge). The foot stays planted on its pivot.
+- **Foot roll & finger macros.** Select an IK foot for Roll (back on the heel, onto the ball, then the toe tip past Toe Break) and Bank (onto the outer or inner edge); the foot stays planted on its pivot. Select a hand's `Pose` control (`c_hand_pose`) for `Fist`, `Spread`, and individual finger curls.
 - **Sensible defaults.** Elbows and knees bend and twist but don't bend sideways, finger joints only bend, and controls that shouldn't slide are locked.
-- **Picker.** In Pose Mode a picker floats in the corner of the 3D view: your character's own silhouette with a dot for every control (circles are FK, squares IK, diamonds poles; left blue, right red, middle yellow). Click to select, Shift-click to add; hover to see a control's name. Controls a limb is not using right now (FK while it is in IK) are dimmed. Hand L and Hand R show the fingers big enough to click. Limb, Key, Reset and Mirror act on the selection: select the whole limb, key it, put it back to rest, or copy its pose to the other side. Fold the picker to a small pill when it is in the way, or switch it off under Rigifier > Picker, where the same map is laid out as buttons.
+- **Picker.** In Pose Mode a picker floats in the corner of the 3D view: your character's own silhouette with a dot for every control (circles are FK, squares IK, diamonds poles; left blue, right red, middle yellow). Click to select, Shift-click to add; hover to see a control's name. Controls a limb is not using right now (FK while it is in IK) are dimmed. Hand L and Hand R show the fingers big enough to click; sprawling creatures switch automatically to a top-down plan view with `Front` / `Top` toggles and an `All` toggle on dense rigs (>36 controls) to reveal inactive FK chains. Limb, Key, Reset and Mirror act on the selection: select the whole limb, key it, put it back to rest, or copy its pose to the other side. Fold the picker to a small pill when it is in the way, or switch it off under Rigifier > Picker, where the same map is laid out as buttons.
 - **Works without the add-on.** The rig uses only constraints and simple drivers, so a `.blend` keeps working in a Blender without Rigifier, even with Python auto-run off.
 
 The character can be in a T or A pose or have its arms hanging at the sides. If it faces away from Blender's front view, faces sideways, or lies on its back or front, Rigifier turns it to stand facing front for you, since engines expect that, and says so. When it cannot tell front from back (no feet to read, such as trousers down to the floor), it says so too: check the character faces front.
@@ -56,7 +56,7 @@ Export profile defaults to **Auto** (Humanoid for humanoid rigs, Generic for cre
 
 - Auto-detection for **Rig Character** expects an upright humanoid (T, A, or arms-down pose). For four-legged animals, spiders, dragons, tentacles, or arbitrary creatures, pick a **Creature Preset** or **Blank Custom Rig**, then refine in **Adjust Joints**.
 - Face rigging covers eyes, eyelids (`Blink` slider + upper/lower controls), and `Jaw` (Face Lite — no lips or brows yet).
-- Skin weights are Blender's bone heat plus ARAP practice-pose fitting; extreme folds (deep squats, arms overhead) can show standard linear-skinning creases.
+- Skin weights are Blender's bone heat plus practice-pose fitting; extreme folds (deep squats, arms overhead) can show standard linear-skinning creases.
 - Subdivision and multires modifiers are applied on export, so a heavy viewport mesh exports heavy.
 
 ## Development

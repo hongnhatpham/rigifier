@@ -852,7 +852,7 @@ class VIEW3D_PT_rigifier(bpy.types.Panel):
         box.label(text="3. Export", icon="EXPORT")
         box.row().prop(s, "engine", expand=True)
         box.row().prop(s, "export_profile", expand=True)
-        box.prop(s, "export_path", text="")
+        box.prop(s, "export_path", text="File")
         box.prop(s, "animations")
         col = box.column()
         col.scale_y = 1.4

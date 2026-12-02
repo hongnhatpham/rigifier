@@ -45,19 +45,23 @@ From the council's 0.3 review (Claude Opus 5.5/10, GPT 6.0 Astra 6/10), each gua
   - Against 0.4, stretched edges per mille in arms-up / reach / squat / twist: stylized arms-down 4.39 / 3.36 / 3.18 / 2.44 → 1.73 / 0.28 / 0.21 / 0.46 (worst stretch 210× → 10×); realistic arms-down, 680 000 points, 1.70 / 1.91 / 1.26 / 1.08 → 1.40 / 0.66 / 0.27 / 0.55 (worst 354× → 72×), rigged in 96 s instead of 186 s. Every other character stays level or improves (sum over 18 characters and 4 poses 149.5 → 136.5, most of it the blockouts' boxy shoulders); dense A- and T-pose bodies take 45 s instead of 33 s. Drift, unweighted points, export pose error and joint error are unchanged.
   - Tried and dropped: carrying the arm/body split up into the armpit. It halved the stretched edges when raising the arms but put the armpit's whole opening on one ring of edges (worst 708×).
 
+## Done in 0.6
+
+- **Modular rig core & best-fit IK/FK defaults**: automatic clavicle follow (`Follow Arm`), upper-arm and forearm twist helpers, coherent 4-weight pruning, garment easing, humanoid arms in IK by default, and composable `rigifier/modules/` stored in the rig plan (`rf_parts`).
+- **Composable custom bone modules**:
+  - **Limb (`limb`)**: adjustable `2..12` segments (human, digitigrade, spider/insect, alien limbs), full FK + N-bone IK + pole + `Bend Back` hinge + stretch + optional Foot/Paw Roll or Hand/Claw end-effector + zero-jump snapping (IK by default).
+  - **Tentacle / Chain (`tentacle`)**: adjustable `2..24` segments & Spline-IK handles + FK + Curl working in both IK and FK + zero-jump snapping (IK by default).
+  - **Zero-cycle Hair & Cloth Sim (`hair`, `cloth`)**: 1D hair/ribbon strands and 2D cloth sheets/capes/skirts driven by hidden Blender Cloth proxy meshes + automatic body colliders + presets + Sim/IK/FK blend (Live Sim by default, IK/FK underneath) + 1-click Bake to FK.
+  - **Aim & Socket (`aim`, `socket`)**: look-at IK aim bones (IK default) and rigid attachment bones (FK default).
+- **Mesh-aware creature presets**: Quadruped, Spider/Arachnid, Dragon/Winged, Octopus, and Blank Custom Rig with mesh-fitted initial joints, live add/resize/convert in Adjust Joints, and generalized skinning.
+- **Generic 3-engine export**: Auto / Humanoid / Generic export profiles for Unity, Unreal and Godot, with Cloth/Hair simulation warmup before baking and custom skeleton preservation.
+- **Finger Macros**: `Fist`, `Spread`, and per-finger curl sliders on `c_hand_pose` (mirrored across sides).
+- **Face Lite**: `Jaw`, aim eyes, and `Blink` + upper/lower eyelid controls placed from detected eyeballs.
+- **Top-down dense creature picker**: automatic top-down plan projection for sprawling creatures, clickable `Front` / `Top` view toggle, and `All` toggle to reveal inactive FK chains on dense rigs (>36 controls).
+
 ## Next
 
-Ahead of the older humanoid climbs (Hong, 2026-12-02): modular custom bone systems so users can easily build any character or creature rig, not only humanoids:
-
-1. **Modular rig core & best-fit IK/FK defaults**: adopt proven wins from `feat/shoulder` (automatic clavicle follow, upper-arm twist helper, coherent 4-weight pruning, garment easing), pause experimental deltoid/arm-root climbs, flip humanoid arms to IK by default, and introduce composable `rigifier/modules/` stored in the rig plan (`rf_parts` / `rf_modules`).
-2. **Custom bone modules & adjustable joint counts**:
-   - **Limb (`limb`)**: adjustable segment/joint count (`2..N` for human, digitigrade, spider/insect, alien limbs), full FK + N-bone IK + pole + bend-back hinge + stretch + zero-jump snapping (IK on by default).
-   - **Tentacle / Chain (`tentacle`)**: adjustable segments & IK handles, Spline-IK + FK + Curl + zero-jump snapping (IK on by default).
-   - **Cloth & Hair Sim (`hair`, `cloth`)**: 1D hair/ribbon strands and 2D cloth sheets/capes/skirts driven by hidden Blender Cloth proxy meshes + auto body colliders + presets + Sim/IK/FK blend (Live Sim on by default, IK/FK underneath) + clean bake/export.
-   - **Socket / Aim (`socket`, `aim`)**: rigid attachment bones (FK default) and look-at aim bones (IK/Aim default).
-   - **Custom / Creature Rig mode**: start a blank custom rig without humanoid detection, add/trace/resize/convert modules in Adjust Joints, generalize skinning & picker & Generic engine export.
-3. **Face lite**: jaw and eyelid bones, placed from the detected eyes (or added as modules).
-4. **Release hardening**: Blender 4.2 and 5.x, macOS and Linux, save/reload and reinstall tests, blind posing tests with students against Auto-Rig Pro and Rigify.
+- **Release hardening**: Blender 4.2 live CI, macOS and Linux verification, save/reload and reinstall tests, and blind posing tests with students against Auto-Rig Pro and Rigify.
 
 ## Later or cut
 

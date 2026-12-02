@@ -1172,7 +1172,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         if parted:
             rep.add(f"{parted} points let go of a hand or a leg they lay against")
         _trace("hands off legs", W)
-        _face_lite_weights(W, Vw, rig, names, stiff, height)
+        _face_lite_weights(W, Vw, rig, names, stiff, height, Tw)
         _trace("face lite", W)
     _isolate_sim_bones(W, Vw, Tw, piece, held, rig, names, height)
     W = clean_together(W, Tw, max_influences)
@@ -2537,7 +2537,7 @@ def _smooth(x):
     return x * x * (3 - 2 * x)
 
 
-def _face_lite_weights(W, P, rig, names, stiff, height):
+def _face_lite_weights(W, P, rig, names, stiff, height, T=None):
     """Assign smooth face-lite weights for `jaw` and `eyelid_upper/lower.{L,R}` from `head`.
 
     Only non-rigid vertices weighted mainly to `head` are affected, transferring a smooth share
@@ -2568,12 +2568,35 @@ def _face_lite_weights(W, P, rig, names, stiff, height):
         rel_j = P - jh
         along = rel_j @ jd_u
         above = rel_j @ jup
-        fz = _smooth((0.12 * jaw_len - above) / max(0.24 * jaw_len, 1e-4 * height))
-        fy = _smooth((along - 0.15 * jaw_len) / max(0.45 * jaw_len, 1e-4 * height))
-        fx = 1.0 - _smooth((np.abs(P[:, 0] - jh[0]) - 0.55 * jaw_len) / max(0.55 * jaw_len, 1e-4 * height))
+        ax = np.abs(P[:, 0] - jh[0])
+        # Keep mouth separation crisp at the lips, then widen the vertical falloff and gently lower
+        # the transition plane onto the cheeks so opening the jaw stretches smoothly without a crease.
+        cheek_t = _smooth((ax - 0.22 * jaw_len) / max(0.38 * jaw_len, 1e-4 * height))
+        z_band = np.maximum((0.16 + 0.48 * cheek_t) * jaw_len, 1e-4 * height)
+        z_mid = (-0.04 - 0.18 * cheek_t) * jaw_len
+        fz = _smooth((z_mid + 0.5 * z_band - above) / z_band)
+        fy = _smooth((along - 0.10 * jaw_len) / max(0.55 * jaw_len, 1e-4 * height))
+        fx = 1.0 - _smooth((ax - 0.55 * jaw_len) / max(0.55 * jaw_len, 1e-4 * height))
         head_share = W[:, head_j] / np.maximum(tot, 1e-12)
         fh = _smooth((head_share - 0.60) / 0.35)
-        w_jaw = fz * fy * fx * fh
+        w_raw = np.where(on_head, fz * fy * fx, 0.0)
+        if T is not None and len(T):
+            # Smooth jaw falloff along head mesh edges on the cheeks only, leaving center lips crisp
+            # and never pulling from or bleeding into rigid eyeballs or neck vertices.
+            head_tri = on_head[T].all(1)
+            if head_tri.any():
+                th = T[head_tri]
+                e = np.concatenate([th[:, [0, 1]], th[:, [1, 2]], th[:, [2, 0]]])
+                e = np.concatenate([e, e[:, ::-1]])
+                n = len(P)
+                deg = np.bincount(e[:, 0], minlength=n).astype(np.float64)
+                alpha = 0.5 * _smooth((ax - 0.18 * jaw_len) / max(0.14 * jaw_len, 1e-4 * height))
+                has = on_head & (deg > 0) & (alpha > 0.0)
+                if has.any():
+                    for _ in range(4):
+                        avg = np.bincount(e[:, 0], weights=w_raw[e[:, 1]], minlength=n)
+                        w_raw[has] = (1.0 - alpha[has]) * w_raw[has] + alpha[has] * (avg[has] / deg[has])
+        w_jaw = w_raw * fh
         m = on_head & (w_jaw > 1e-4)
         if m.any():
             take = W[m, head_j] * w_jaw[m]

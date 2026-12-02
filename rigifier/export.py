@@ -512,7 +512,7 @@ TIPS = {
     "UNITY": ["Unity: Rig > Animation Type: Humanoid", "Model > tick Bake Axis Conversion"],
     # Twist and shoulder helpers are folded into the bones they follow for Unity and Godot (their
     # retargeting leaves extra bones still, FOLDS) and kept for Unreal, which plays them as keyed.
-    "UNREAL": ["Unreal: import as Skeletal Mesh", "UE mannequin clips retarget by name"],
+    "UNREAL": ["Unreal: import as Skeletal Mesh", "UE5: retarget mannequin clips via IK Retargeter"],
     "GODOT": ["Godot: Advanced Import > Skeleton3D", "Bone Map: SkeletonProfileHumanoid"],
 }
 

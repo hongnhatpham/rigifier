@@ -35,13 +35,31 @@ LEG_KEYS = ("thigh", "shin", "foot", "knee_pole", "toe")
 # Names and groups -------------------------------------------------------------------------------
 
 def side_of(name):
-    return name[-1] if name.endswith((".L", ".R")) else "C"
+    if name.endswith((".L", ".R")):
+        return name[-1]
+    if ".L_" in name:
+        return "L"
+    if ".R_" in name:
+        return "R"
+    return "C"
+
+
+def _twin_name(name):
+    s = side_of(name)
+    if s == "C":
+        return None
+    other = "R" if s == "L" else "L"
+    if name.endswith(f".{s}"):
+        return name[:-1] + other
+    return name.replace(f".{s}_", f".{other}_", 1)
 
 
 def base_of(name):
-    """'c_index_02.L' -> 'index_02'."""
+    """'c_index_02.L' -> 'index_02'; 'c_leg1_01.L_fk' -> 'leg1_01_fk'."""
     b = name[2:] if name.startswith("c_") else name
-    return b[:-2] if side_of(name) != "C" else b
+    if b.endswith((".L", ".R")):
+        return b[:-2]
+    return b.replace(".L_", "_").replace(".R_", "_")
 
 
 def is_finger(name):
@@ -192,8 +210,10 @@ class Dot:
 class Map:
     """One tab of the picker: dots and a silhouette, in pixels at UI scale 1 (y up)."""
 
-    def __init__(self, w, h, dots, mask):
+    def __init__(self, w, h, dots, mask, is_top=False, dense=False):
         self.w, self.h, self.dots, self.mask = w, h, dots, mask
+        self.is_top = is_top
+        self.dense = dense
         self.texture = None
 
 
@@ -277,7 +297,7 @@ def _relax(dots, w, h, mirror_x=None):
         index = {(tuple(d.names), d.side): i for i, d in enumerate(dots)}
         for i, d in enumerate(dots):
             if d.side == "L":
-                twin = index.get((tuple(x[:-1] + "R" for x in d.names), "R"))
+                twin = index.get((tuple(_twin_name(x) or x for x in d.names), "R"))
                 if twin is not None:
                     off = (abs(P[i, 0] - mirror_x) + abs(P[twin, 0] - mirror_x)) / 2
                     y = (P[i, 1] + P[twin, 1]) / 2
@@ -287,18 +307,43 @@ def _relax(dots, w, h, mirror_x=None):
         d.x, d.y = float(x), float(y)
 
 
-def body_map(rig, surf):
-    """The whole body seen from the front, every control but the fingers.
-    On dense creature rigs (many custom modules), inactive FK dots stay hidden so IK/Pole/Sim
-    controls remain uncluttered and easy to click."""
-    names = [n for n in controls_of(rig) if not is_finger(n)]
-    dense = len(names) > 36
-    if dense:
-        names = [n for n in names if live(rig, n) or n in ("c_root", "c_body")]
+def is_sprawling(rig):
+    """True when the rig reads better from above (sprawling creatures) than from the front."""
     bones = rig.data.bones
-    pts = [np.array([[bones[n].head_local.x, bones[n].head_local.z] for n in names])]
-    pts += [co[:, [0, 2]] for co, _ in surf]
-    allp = np.concatenate([p for p in pts if len(p)])
+    if "pelvis" in bones and not rig.get("rf_kind"):
+        return False
+    if str(rig.get("rf_kind", "")) in ("arachnid", "octopus", "quadruped"):
+        return True
+    names = [n for n in controls_of(rig) if not is_finger(n)]
+    if len(names) < 2:
+        return False
+    pts = np.array([[bones[n].head_local.x, bones[n].head_local.y, bones[n].head_local.z] for n in names])
+    span = pts.max(0) - pts.min(0)
+    return bool(max(span[0], span[1]) > 1.05 * max(span[2], 1e-6))
+
+
+def body_map(rig, surf, view_mode="AUTO", show_all=False):
+    """The whole body seen from the front (or from above for sprawling creatures), every control
+    but the fingers. On dense creature rigs (>36 controls), inactive FK dots stay hidden unless
+    `show_all` is enabled, keeping IK/Pole/Sim controls uncluttered and easy to click."""
+    all_names = [n for n in controls_of(rig) if not is_finger(n)]
+    dense = len(all_names) > 36
+    if dense and not show_all:
+        names = [n for n in all_names if live(rig, n) or n in ("c_root", "c_body")]
+    else:
+        names = all_names
+    use_top = (view_mode == "TOP") or (view_mode == "AUTO" and is_sprawling(rig))
+
+    def proj(arr):
+        return np.stack([arr[:, 0], -arr[:, 1]], 1) if use_top else arr[:, [0, 2]]
+
+    bones = rig.data.bones
+    pts = []
+    if names:
+        pts.append(np.array([[bones[n].head_local.x,
+                              -bones[n].head_local.y if use_top else bones[n].head_local.z] for n in names]))
+    pts += [proj(co) for co, _ in surf]
+    allp = np.concatenate([p for p in pts if len(p)]) if any(len(p) for p in pts) else np.zeros((1, 2))
     lo, hi = allp.min(0), allp.max(0)
     span = np.maximum(hi - lo, 1e-6)
     lo, hi = lo - span * 0.03, hi + span * 0.03
@@ -311,13 +356,14 @@ def body_map(rig, surf):
     def px(p):
         return np.stack([(p[:, 0] - lo[0]) * k, (p[:, 1] - lo[1]) * k + root_band], 1)
 
-    mask = _mask([(px(co[:, [0, 2]]), tri) for co, tri in surf], w, h + root_band)
+    mask = _mask([(px(proj(co)), tri) for co, tri in surf], w, h + root_band)
     dots = []
     for n in names:
         kind = kind_of(n)
         if kind == "ROOT":
             continue
-        x, y = px(np.array([[bones[n].head_local.x, bones[n].head_local.z]]))[0]
+        hl = bones[n].head_local
+        x, y = px(np.array([[hl.x, -hl.y if use_top else hl.z]]))[0]
         small = dense or _part_of(rig, n) or base_of(n) in ("eye", "eyelid_upper", "eyelid_lower", "jaw")
         r = RADIUS["SMALL"] if small else RADIUS.get(kind, RADIUS["FK"])
         heavy = kind in ("FK", "HIPS") and not small
@@ -326,7 +372,7 @@ def body_map(rig, surf):
     _relax(dots, w, h + root_band, mirror_x=mid)
     if "c_root" in rig.data.bones:
         dots.append(Dot(["c_root"], w / 2, root_band * 0.45, "ROOT", "C", 3.0, 0.0))
-    return Map(w, h + root_band, dots, mask)
+    return Map(w, h + root_band, dots, mask, is_top=use_top, dense=dense)
 
 
 def _hand_frame(rig, s):
@@ -393,14 +439,17 @@ def hand_map(rig, surf, s, w, h):
 _cache = {}
 
 
-def maps(rig):
-    """Body and hand maps for a rig, rebuilt when its controls or meshes change."""
+def maps(rig, view_mode="AUTO", show_all=False):
+    """Body and hand maps for a rig, rebuilt when its controls, meshes or view options change."""
+    all_body = [n for n in controls_of(rig) if not is_finger(n)]
+    live_sig = tuple(live(rig, n) for n in all_body) if (len(all_body) > 36 and not show_all) else ()
     key = (rig.name, rig.data.name, len(rig.data.bones), rig.get("rf_parts", ""),
-           tuple(len(o.data.vertices) for o in pipeline.skinned_meshes(rig)))
+           tuple(len(o.data.vertices) for o in pipeline.skinned_meshes(rig)),
+           view_mode, bool(show_all), live_sig)
     got = _cache.get(rig.name)
     if got is None or got[0] != key:
         surf = _surfaces(rig)
-        body = body_map(rig, surf)
+        body = body_map(rig, surf, view_mode=view_mode, show_all=show_all)
         hands = {f"HAND_{s}": hand_map(rig, surf, s, WIDTH - 2 * PAD, body.h) for s in ("L", "R")}
         got = (key, {"BODY": body, **hands})
         _cache[rig.name] = got
@@ -411,6 +460,11 @@ def maps(rig):
 
 TABS = (("BODY", "Body", "The whole body"), ("HAND_L", "Hand L", "The left hand's fingers"),
         ("HAND_R", "Hand R", "The right hand's fingers"))
+VIEW_MODES = (
+    ("AUTO", "Auto", "Top view for sprawling creatures, front view for upright bodies"),
+    ("FRONT", "Front", "Front view"),
+    ("TOP", "Top", "Top-down plan view"),
+)
 
 
 def _rig(context):
@@ -532,8 +586,7 @@ def mirror(rig, names):
     Twins are built as mirror images, so a pose mirrors in each bone's own space."""
     done = []
     for n in names:
-        s = side_of(n)
-        twin = n[:-1] + ("R" if s == "L" else "L") if s != "C" else None
+        twin = _twin_name(n)
         if twin is None or twin not in rig.pose.bones:
             continue
         a, b = rig.pose.bones[n], rig.pose.bones[twin]
@@ -605,6 +658,38 @@ class RIGIFIER_OT_picker_fold(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class RIGIFIER_OT_picker_view(bpy.types.Operator):
+    """Switch the picker between Front and Top-down projection"""
+
+    bl_idname = "rigifier.picker_view"
+    bl_label = "Picker View"
+
+    mode: StringProperty(default="")
+
+    def execute(self, context):
+        st = context.window_manager.rigifier_picker
+        if self.mode in ("AUTO", "FRONT", "TOP"):
+            st.view_mode = self.mode
+        else:
+            st.view_mode = {"AUTO": "FRONT", "FRONT": "TOP", "TOP": "AUTO"}.get(st.view_mode, "AUTO")
+        _cache.clear()
+        redraw(context)
+        return {"FINISHED"}
+
+
+class RIGIFIER_OT_picker_show_all(bpy.types.Operator):
+    """Show or hide inactive FK controls on dense rigs"""
+
+    bl_idname = "rigifier.picker_show_all"
+    bl_label = "Show All Controls"
+
+    def execute(self, context):
+        st = context.window_manager.rigifier_picker
+        st.show_all = not st.show_all
+        redraw(context)
+        return {"FINISHED"}
+
+
 class RIGIFIER_OT_picker_still(bpy.types.Operator):
     """Rigifier picker"""
 
@@ -620,6 +705,9 @@ class PickerState(bpy.types.PropertyGroup):
                        description="Show the control picker in the corner of the 3D view in Pose Mode")
     tab: EnumProperty(items=TABS, default="BODY")
     folded: BoolProperty(default=False)
+    view_mode: EnumProperty(items=VIEW_MODES, default="AUTO")
+    show_all: BoolProperty(name="All", default=False,
+                           description="Show all controls including inactive FK chains on dense rigs")
 
 
 # Panel fallback ---------------------------------------------------------------------------------
@@ -653,7 +741,14 @@ def draw_panel(layout, context, rig):
     """The picker as buttons: the humanoid laid out like the body, a row per extra part, the
     fingers as letters."""
     bones = rig.data.bones
-    m = maps(rig)
+    st = context.window_manager.rigifier_picker
+    m = maps(rig, view_mode=st.view_mode, show_all=st.show_all)
+    body = m["BODY"]
+    if rig.get("rf_kind") or body.is_top or body.dense:
+        row = layout.row(align=True)
+        row.prop(st, "view_mode", expand=True)
+        if body.dense:
+            layout.prop(st, "show_all", text="Show All Controls")
     placed = set()
     col = layout.column(align=True)
     for cells in PANEL_ROWS:
@@ -709,6 +804,8 @@ CLASSES = (
     RIGIFIER_OT_mirror_pose,
     RIGIFIER_OT_picker_tab,
     RIGIFIER_OT_picker_fold,
+    RIGIFIER_OT_picker_view,
+    RIGIFIER_OT_picker_show_all,
     RIGIFIER_OT_picker_still,
 )
 

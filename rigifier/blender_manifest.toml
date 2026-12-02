@@ -1,9 +1,9 @@
 schema_version = "1.0.0"
 
 id = "rigifier"
-version = "0.5.0"
+version = "0.6.0"
 name = "Rigifier"
-tagline = "One-click humanoid rig, skin and game engine export"
+tagline = "One-click humanoid & modular creature rig, skin & engine export"
 maintainer = "Hong Nhat Pham"
 type = "add-on"
 

@@ -472,10 +472,12 @@ def new_custom_rig(context, objects=None, name="Custom", preset="custom", max_in
     if meshes:
         lines = skin.skin(context, rig, meshes, max_influences=max_influences)
         _rebuild_sim_colliders(context, rig, meshes)
-    label = dict((k, lbl) for k, lbl, _ in parts.presets_mod.PRESETS).get(preset, preset.capitalize())
-    hint = ("Fitted to mesh — use Adjust Joints to refine, or add/resize modules below" if meshes
-            else "Use Adjust Joints to fit your mesh, or add/resize modules below")
-    summary = [f"{label}: {sum(1 for b in arm.bones if b.use_deform)} bones, {len(preset_mods)} module(s)", hint]
+    short_names = {"quadruped": "Quadruped", "arachnid": "Arachnid", "winged": "Winged",
+                   "octopus": "Octopus", "custom": "Custom"}
+    short_lbl = short_names.get(preset, preset.capitalize())
+    n_bones = sum(1 for b in arm.bones if b.use_deform)
+    hint = "Mesh fitted — Adjust Joints" if meshes else "Adjust Joints to fit mesh"
+    summary = [f"{short_lbl}: {n_bones} bones, {len(preset_mods)} mods", hint]
     rig["rf_summary"] = "\n".join(summary)
     return rig, summary + lines
 

@@ -794,7 +794,7 @@ def _setup_pose(rig, scene, shapes, radii, height):
         if hand_pose in pb:
             look(hand_pose, "square", max(bones[f"hand.{s}"].length * 0.35, 0.015 * height))
             put(hand_pose, "Fingers")
-            _prop(pb[hand_pose], "fist", 0.0, "Curl all four fingers into a fist (+) or extend (-)", -0.5, 1.5)
+            _prop(pb[hand_pose], "fist", 0.0, "Curl fingers and thumb into a fist (+) or extend (-)", -0.5, 1.5)
             _prop(pb[hand_pose], "spread", 0.0, "Spread fingers apart (+) or pinch together (-)", -1.0, 1.0)
             _prop(pb[hand_pose], "thumb_curl", 0.0, "Curl the thumb (+) or open (-)", -0.5, 1.5)
             for f in ("index", "middle", "ring", "pinky"):
@@ -805,7 +805,15 @@ def _setup_pose(rig, scene, shapes, radii, height):
                 to_idx = bones[f"index_01.{s}"].head_local - bones[f"pinky_01.{s}"].head_local
                 if to_idx.length > 1e-6:
                     spread_sign = -1.0 if x_ax.dot(to_idx) > 0 else 1.0
+            thumb_oppose_sign = 1.0 if s == "L" else -1.0
+            if f"thumb_01.{s}" in bones and f"index_01.{s}" in bones and f"pinky_01.{s}" in bones:
+                tx_ax = bones[f"thumb_01.{s}"].matrix_local.to_3x3().col[0]
+                to_pinky = bones[f"pinky_01.{s}"].head_local - bones[f"index_01.{s}"].head_local
+                if to_pinky.length > 1e-6:
+                    thumb_oppose_sign = 1.0 if tx_ax.dot(to_pinky) < 0 else -1.0
             spread_coefs = {"index": 0.28, "middle": 0.05, "ring": -0.12, "pinky": -0.30}
+            thumb_curl_cfg = {1: (0.40, 32.0), 2: (0.55, 42.0), 3: (0.50, 42.0)}
+            finger_curl_deg = {1: 62.0, 2: 76.0, 3: 47.0}
             for f in FINGER_BONES:
                 for i in (1, 2, 3):
                     mch = f"mch_{f}_0{i}_macro.{s}"
@@ -814,11 +822,24 @@ def _setup_pose(rig, scene, shapes, radii, height):
                     put(mch, "Mechanism")
                     pb[mch].rotation_mode = "XYZ"
                     if f == "thumb":
-                        ang = math.radians(35 if i == 1 else 45)
-                        _driver(pb[mch].driver_add("rotation_euler", 0), f"-thumb_curl * {ang:.6f}", rig,
-                                {"thumb_curl": f'pose.bones["{hand_pose}"]["thumb_curl"]'})
+                        fist_k, deg = thumb_curl_cfg[i]
+                        ang = math.radians(deg)
+                        if i == 1:
+                            # YXZ applies Y pronation around the thumb shaft first (zero shift),
+                            # then X flexion and Z opposition across the curled fingers.
+                            pb[mch].rotation_mode = "YXZ"
+                            pron = thumb_oppose_sign * math.radians(55.0)
+                            opp = thumb_oppose_sign * math.radians(28.0)
+                            _driver(pb[mch].driver_add("rotation_euler", 1), f"fist * {pron:.6f}", rig,
+                                    {"fist": f'pose.bones["{hand_pose}"]["fist"]'})
+                            _driver(pb[mch].driver_add("rotation_euler", 2), f"fist * {opp:.6f}", rig,
+                                    {"fist": f'pose.bones["{hand_pose}"]["fist"]'})
+                        _driver(pb[mch].driver_add("rotation_euler", 0),
+                                f"-(thumb_curl + {fist_k:.2f} * fist) * {ang:.6f}", rig,
+                                {"thumb_curl": f'pose.bones["{hand_pose}"]["thumb_curl"]',
+                                 "fist": f'pose.bones["{hand_pose}"]["fist"]'})
                     else:
-                        ang = math.radians(75 if i == 1 else (90 if i == 2 else 65))
+                        ang = math.radians(finger_curl_deg[i])
                         _driver(pb[mch].driver_add("rotation_euler", 0), f"-(fist + fcurl) * {ang:.6f}", rig,
                                 {"fist": f'pose.bones["{hand_pose}"]["fist"]',
                                  "fcurl": f'pose.bones["{hand_pose}"]["{f}_curl"]'})

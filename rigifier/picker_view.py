@@ -142,12 +142,14 @@ class View:
             for r in context.area.regions:
                 if r.type == "UI" and r.width > 1:
                     right -= r.width
-        maps = picker.maps(rig)
+        maps = picker.maps(rig, view_mode=st.view_mode, show_all=st.show_all)
         tab = st.tab if maps.get(st.tab) is not None else "BODY"
         self.tab, self.folded = tab, st.folded
+        self.view_mode, self.show_all = st.view_mode, st.show_all
         self.map = maps[tab]
         self.tabs = [(t, name) for t, name, _ in picker.TABS if maps.get(t) is not None]
         self.has_hand = len(self.tabs) > 1
+        self.show_creature_bar = (not self.has_hand) and bool(rig.get("rf_kind") or self.map.is_top or self.map.dense)
         area_h = maps["BODY"].h  # every tab keeps the body's height, so the panel does not jump
         m = 10 * s
         self.parts = [Part("rigifier.picker_still", {}, None)]  # 0: the background
@@ -163,28 +165,49 @@ class View:
         self.box = (x0, y0, w, h)
         self.parts[0].box = self.box
         top = y0 + h - picker.PAD * s
-        # Header: tabs (when there are hands to show) and the fold button.
+        # Header: tabs (when there are hands to show) or creature view toggles, and the fold button.
         hh = 18 * s
         fold = (x0 + w - picker.PAD * s - hh, top - hh, hh, hh)
         self.parts.append(Part("rigifier.picker_fold", {}, fold, label="fold"))
+        self.tabs_box = (x0 + picker.PAD * s, top - hh, w - 2 * picker.PAD * s - hh - 4 * s, hh)
+        self.view_box = None
+        self.all_box = None
         if self.has_hand:
-            tw = (w - 2 * picker.PAD * s - hh - 4 * s) / len(self.tabs)
+            tw = self.tabs_box[2] / len(self.tabs)
             for i, (t, name) in enumerate(self.tabs):
                 b = (x0 + picker.PAD * s + i * tw, top - hh, tw, hh)
                 self.parts.append(Part("rigifier.picker_tab", {"tab": t}, b, label=name))
-        self.tabs_box = (x0 + picker.PAD * s, top - hh, w - 2 * picker.PAD * s - hh - 4 * s, hh)
+        elif self.show_creature_bar:
+            tx, ty, tw, th = self.tabs_box
+            if self.map.dense:
+                gap = 4 * s
+                aw = 36 * s
+                vw = tw - aw - gap
+                self.view_box = (tx, ty, vw, th)
+                self.all_box = (tx + vw + gap, ty, aw, th)
+                fw = vw * 0.54
+                self.parts.append(Part("rigifier.picker_view", {"mode": "FRONT"}, (tx, ty, fw, th), label="Front"))
+                self.parts.append(Part("rigifier.picker_view", {"mode": "TOP"}, (tx + fw, ty, vw - fw, th), label="Top"))
+                self.parts.append(Part("rigifier.picker_show_all", {}, self.all_box, label="All"))
+            else:
+                self.view_box = (tx, ty, tw, th)
+                fw = tw / 2
+                self.parts.append(Part("rigifier.picker_view", {"mode": "FRONT"}, (tx, ty, fw, th), label="Front"))
+                self.parts.append(Part("rigifier.picker_view", {"mode": "TOP"}, (tx + fw, ty, tw - fw, th), label="Top"))
         # The map.
         mx = x0 + (w - self.map.w * s) / 2
         my = y0 + (picker.FOOT + picker.PAD + (area_h - self.map.h) / 2) * s
         self.map_box = (mx, my, self.map.w * s, self.map.h * s)
+        self.dim = []
         for d in self.map.dots:
             cx, cy = mx + d.x * s, my + d.y * s
             r = (d.r + 2.0) * s
             box = (cx - r * (8 if d.kind == "ROOT" else 1.7 if d.kind == "HIPS" else 1), cy - r,
                    2 * r * (8 if d.kind == "ROOT" else 1.7 if d.kind == "HIPS" else 1), 2 * r)
-            if picker.live(rig, d.names[0]):
+            if picker.live(rig, d.names[0]) or (self.show_all and self.map.dense):
                 self.parts.append(Part("rigifier.pick", {"bones": ",".join(d.names)}, box, dot=(d, cx, cy)))
-        self.dim = [(d, mx + d.x * s, my + d.y * s) for d in self.map.dots if not picker.live(rig, d.names[0])]
+            else:
+                self.dim.append((d, cx, cy))
         # Footer: actions, then the legend.
         bw = (w - 2 * picker.PAD * s - 6 * s) / 4
         by = y0 + picker.PAD * s + 14 * s
@@ -234,6 +257,12 @@ class View:
         tx, ty, tw, th = self.tabs_box
         if self.has_hand:
             _fill(_round_rect(tx, ty, tw, th, 6 * s), TAB_BACK)
+        elif self.show_creature_bar:
+            vx, vy, vw, vh = self.view_box
+            _fill(_round_rect(vx, vy, vw, vh, 6 * s), TAB_BACK)
+            if self.all_box is not None:
+                ax, ay, aw, ah = self.all_box
+                _fill(_round_rect(ax, ay, aw, ah, 6 * s), TAB_BACK)
         else:
             _text(tx + 2 * s, ty + 5 * s, "Picker", 10.5 * s, TEXT)
         for i, p in enumerate(self.parts):
@@ -244,6 +273,20 @@ class View:
                     _fill(_round_rect(bx + 2 * s, by + 2 * s, bw - 4 * s, bh - 4 * s, 4 * s),
                           TAB_ON if on else (0.2, 0.2, 0.2, 1.0))
                 _text(bx + bw / 2, by + bh / 2, p.label, 10 * s, TEXT if on else MUTED, center=True)
+            elif p.op == "rigifier.picker_view":
+                bx, by, bw, bh = p.box
+                on = (p.props["mode"] == "TOP") == self.map.is_top
+                if on or hover == i:
+                    _fill(_round_rect(bx + 2 * s, by + 2 * s, bw - 4 * s, bh - 4 * s, 4 * s),
+                          TAB_ON if on else (0.2, 0.2, 0.2, 1.0))
+                _text(bx + bw / 2, by + bh / 2, p.label, 9.5 * s, TEXT if on else MUTED, center=True)
+            elif p.op == "rigifier.picker_show_all":
+                bx, by, bw, bh = p.box
+                on = self.show_all
+                if on or hover == i:
+                    _fill(_round_rect(bx + 2 * s, by + 2 * s, bw - 4 * s, bh - 4 * s, 4 * s),
+                          TAB_ON if on else (0.2, 0.2, 0.2, 1.0))
+                _text(bx + bw / 2, by + bh / 2, p.label, 9.5 * s, TEXT if on else MUTED, center=True)
             elif p.op == "rigifier.picker_fold":
                 bx, by, bw, bh = p.box
                 if hover == i:
@@ -263,18 +306,20 @@ class View:
             _fill(_shape(d.kind, cx, cy, d.r * s), (*picker.COLORS[d.side], 0.22))
         active = self.rig.data.bones.active
         order = [i for i, p in enumerate(self.parts) if p.dot is not None]
-        order.sort(key=lambda i: i == hover)
+        order.sort(key=lambda i: (picker.live(self.rig, self.parts[i].dot[0].names[0]), i == hover))
         for i in order:
             d, cx, cy = self.parts[i].dot
             n = d.names[0]
+            is_live = picker.live(self.rig, n)
             r = d.r * s * (1.35 if i == hover else 1.0)
             sel = all(picker.is_selected(self.rig, x) for x in d.names)
             if sel:
                 ring = 2.2 * s if active is not None and active.name == n else 1.6 * s
                 _fill(_shape(d.kind, cx, cy, r + ring), (1.0, 1.0, 1.0, 1.0))
-            else:
+            elif is_live or i == hover:
                 _fill(_shape(d.kind, cx, cy, r + 1.0 * s), STROKE)
-            _fill(_shape(d.kind, cx, cy, r), (*picker.COLORS[d.side], 1.0))
+            alpha = 1.0 if (is_live or sel or i == hover) else 0.32
+            _fill(_shape(d.kind, cx, cy, r), (*picker.COLORS[d.side], alpha))
         # Footer buttons and legend.
         for i, p in enumerate(self.parts):
             if p.dot is None and p.op in ("rigifier.select_limb", "rigifier.key_selected",

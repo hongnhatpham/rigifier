@@ -151,22 +151,26 @@ def _camera(view, lo, hi, res_long=900):
     cam.data.type = "ORTHO"
     c = (lo + hi) / 2
     size = hi - lo
+    d = max(12.0, float(np.linalg.norm(size)) * 2.5)
     if view == "front":
-        cam.location = (c[0], lo[1] - 10, c[2])
+        cam.location = (c[0], lo[1] - d, c[2])
         cam.rotation_euler = (math.pi / 2, 0, 0)
         w, h = size[0], size[2]
     elif view == "side":
-        cam.location = (hi[0] + 10, c[1], c[2])
+        cam.location = (hi[0] + d, c[1], c[2])
         cam.rotation_euler = (math.pi / 2, 0, math.pi / 2)
         w, h = size[1], size[2]
     elif view == "three":
-        d = 12
-        cam.location = (c[0] + d * 0.6, c[1] - d * 0.8, c[2] + d * 0.15)
-        cam.rotation_euler = (math.radians(82), 0, math.radians(37))
+        pitch = math.radians(8)
+        yaw = math.radians(37)
+        cam.location = (c[0] + d * math.sin(yaw) * math.cos(pitch),
+                        c[1] - d * math.cos(yaw) * math.cos(pitch),
+                        c[2] + d * math.sin(pitch))
+        cam.rotation_euler = (math.pi / 2 - pitch, 0, yaw)
         w, h = max(size[0], size[1]) * 1.1, size[2]
     w, h = max(w, 0.2 * h), h
     cam.data.ortho_scale = max(w, h) * 1.08
-    cam.data.clip_end = 100
+    cam.data.clip_end = max(100.0, d * 4.0)
     scene.render.resolution_x = int(res_long * min(1, w / h) * 1.08) if w < h else res_long
     scene.render.resolution_y = res_long if w < h else int(res_long * h / w * 1.08)
 
@@ -2337,7 +2341,10 @@ def modules_check(a):
         viz = _bone_viz(pr, posed=False)
         pts_p = np.array([pr.matrix_world @ b.head_local for b in pr.data.bones if b.use_deform] +
                          [pr.matrix_world @ b.tail_local for b in pr.data.bones if b.use_deform])
-        lo_p, hi_p = pts_p.min(0) - Vector((0.15, 0.15, 0.05)), pts_p.max(0) + Vector((0.15, 0.15, 0.15))
+        span_p = np.maximum(pts_p.max(0) - pts_p.min(0), 0.2)
+        pad_p = float(np.max(span_p))
+        lo_p = pts_p.min(0) - Vector((0.18, 0.18, 0.18)) * pad_p
+        hi_p = pts_p.max(0) + Vector((0.18, 0.18, 0.18)) * pad_p
         _camera("three", lo_p, hi_p, 650)
         pp = os.path.join(tmp, f"preset_{pid}.png")
         _render(pp)
