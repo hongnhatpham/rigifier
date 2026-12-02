@@ -13,6 +13,7 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 from . import detect, modules
+from .modules import presets as presets_mod
 from .modules import (
     BuildContext,
     KINDS,
@@ -108,7 +109,7 @@ def _body_segments(rig):
 
 
 def make_part(V, T, tip, height, rig, centre_x, name="", kind="tentacle", segments=0,
-              grid_cols=3, mirror=True):
+              grid_cols=3, mirror=True, end_effector="none"):
     """Trace one module (and its mirror twin when symmetric) from `tip` in world space."""
     if kind not in VALID_KINDS:
         kind = "tentacle"
@@ -143,6 +144,8 @@ def make_part(V, T, tip, height, rig, centre_x, name="", kind="tentacle", segmen
         "side": ("L" if off > 0 else "R") if sided else "",
         "radius": r,
     }
+    if kind == "limb":
+        raw["end_effector"] = end_effector
     if kind == "cloth":
         raw["sim"] = {"grid_cols": max(2, int(grid_cols)), "width": max(0.18 * height, 4.0 * r)}
     part = normalize(raw)
@@ -161,7 +164,7 @@ def make_part(V, T, tip, height, rig, centre_x, name="", kind="tentacle", segmen
 
 
 def spawn_part(rig, origin, height, centre_x, kind="limb", name="", segments=0,
-               grid_cols=3, parent="", mirror=False):
+               grid_cols=3, parent="", mirror=False, end_effector="none"):
     """Spawn a custom module directly at `origin` (world space), without mesh tracing.
     Returns module dicts with joints in world space (caller converts to rig space)."""
     if kind not in VALID_KINDS:
@@ -197,6 +200,8 @@ def spawn_part(rig, origin, height, centre_x, kind="limb", name="", segments=0,
         "side": side,
         "radius": r,
     }
+    if kind == "limb":
+        raw["end_effector"] = end_effector
     if kind == "cloth":
         raw["sim"] = {"grid_cols": max(2, int(grid_cols)), "width": max(0.22 * height, 4.0 * r)}
     part = normalize(raw)

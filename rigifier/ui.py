@@ -15,6 +15,12 @@ ENGINE_ITEMS = (
 )
 
 PART_KIND_ITEMS = tuple((k, label, desc) for k, label, desc in parts.KINDS)
+PRESET_ITEMS = tuple((k, label, desc) for k, label, desc in parts.presets_mod.PRESETS)
+END_EFFECTOR_ITEMS = (
+    ("none", "None", "Plain tip IK control"),
+    ("foot", "Foot / Paw Roll", "Planted reverse-foot roll, bank & toe break"),
+    ("hand", "Hand / Claw", "Dedicated wrist/hand orientation decoupled from limb stretch"),
+)
 
 SIM_PRESET_ITEMS = (
     ("hair", "Hair", "Elastic hair strands, ponytails, braids"),
@@ -55,6 +61,14 @@ class RigifierSettings(bpy.types.PropertyGroup):
     part_mirror: BoolProperty(
         name="Mirror", default=True,
         description="Also add the mirrored left/right twin when placed off the centre line",
+    )
+    part_end_effector: EnumProperty(
+        name="End", items=END_EFFECTOR_ITEMS, default="none",
+        description="Optional foot-roll or hand sub-module at the tip of a custom limb",
+    )
+    rig_preset: EnumProperty(
+        name="Preset", items=PRESET_ITEMS, default="quadruped",
+        description="Starter modular creature rig preset",
     )
 
 
@@ -102,17 +116,21 @@ class RIGIFIER_OT_rig(bpy.types.Operator):
 
 
 class RIGIFIER_OT_new_custom_rig(bpy.types.Operator):
-    """Start a blank modular rig (no humanoid required) for creatures, props, cloth or custom limbs"""
+    """Create a modular custom or creature rig (Quadruped, Spider, Dragon, Octopus, or Blank)"""
 
     bl_idname = "rigifier.new_custom_rig"
-    bl_label = "New Custom Rig"
+    bl_label = "Create Creature / Custom Rig"
     bl_options = {"REGISTER", "UNDO"}
+
+    preset: StringProperty(default="", options={"SKIP_SAVE"})
 
     def execute(self, context):
         s = _settings(context)
+        preset = self.preset or s.rig_preset
         meshes = pipeline.character_meshes(context)
         try:
-            _, summary = pipeline.new_custom_rig(context, meshes, max_influences=s.max_influences)
+            _, summary = pipeline.new_custom_rig(context, meshes, preset=preset,
+                                                 max_influences=s.max_influences)
         except Exception as e:  # noqa: BLE001
             return _failed(self, "Creating custom rig", e)
         self.report({"INFO"}, summary[0])
@@ -297,6 +315,7 @@ class RIGIFIER_OT_add_part(bpy.types.Operator):
                 context, rig, tuple(context.scene.cursor.location), s.part_name.strip(),
                 max_influences=s.max_influences, kind=kind, segments=s.part_segments,
                 grid_cols=s.part_grid_cols, spawn=self.spawn, mirror=s.part_mirror,
+                end_effector=s.part_end_effector if kind == "limb" else "none",
             )
         except Exception as e:  # noqa: BLE001
             return _failed(self, "Adding module", e)
@@ -404,6 +423,29 @@ class RIGIFIER_OT_part_bend_back(bpy.types.Operator):
                                         max_influences=_settings(context).max_influences)
         except Exception as e:  # noqa: BLE001
             return _failed(self, "Updating bend direction", e)
+        return {"FINISHED"}
+
+
+class RIGIFIER_OT_part_end_effector(bpy.types.Operator):
+    """Switch the end-effector sub-module (None, Foot/Paw Roll, Hand/Claw) on a custom limb"""
+
+    bl_idname = "rigifier.part_end_effector"
+    bl_label = "End Effector"
+    bl_options = {"REGISTER", "UNDO"}
+
+    name: StringProperty()
+    end_effector: EnumProperty(items=END_EFFECTOR_ITEMS)
+
+    @classmethod
+    def poll(cls, context):
+        return _active_rig(context) is not None
+
+    def execute(self, context):
+        try:
+            pipeline.set_part_end_effector(context, _active_rig(context), self.name, self.end_effector,
+                                           max_influences=_settings(context).max_influences)
+        except Exception as e:  # noqa: BLE001
+            return _failed(self, "Updating end-effector", e)
         return {"FINISHED"}
 
 
@@ -550,6 +592,11 @@ def _draw_module_box(box, rig, mod, pb=None):
             row.operator("rigifier.update_collider", text="Collider", icon="MOD_PHYSICS")
         if "stretch" in pctl:
             box.prop(pctl, '["stretch"]', text="Stretch", slider=True)
+        if "roll" in pctl:
+            col = box.column(align=True)
+            col.prop(pctl, '["roll"]', text="Roll", slider=True)
+            col.prop(pctl, '["bank"]', text="Bank", slider=True)
+            col.prop(pctl, '["roll_break"]', text="Toe Break")
         if "curl" in pctl:
             box.prop(pctl, '["curl"]', text="Curl", slider=True)
         if "space" in pctl and kind == "limb":
@@ -563,6 +610,12 @@ def _draw_module_box(box, rig, mod, pb=None):
         bb = bool(mod.get("bend_back", False))
         op = box.operator("rigifier.part_bend_back", text="Bend Back", depress=bb)
         op.name, op.value = mod["name"], not bb
+        ee = mod.get("end_effector", "none")
+        row = box.row(align=True)
+        row.label(text="End")
+        for ek, elbl in (("none", "None"), ("foot", "Foot"), ("hand", "Hand")):
+            op = row.operator("rigifier.part_end_effector", text=elbl, depress=(ee == ek))
+            op.name, op.end_effector = mod["name"], ek
 
     row = box.row(align=True)
     row.label(text="Type")
@@ -658,7 +711,9 @@ class VIEW3D_PT_rigifier(bpy.types.Panel):
         col.scale_y = 1.5
         col.operator("rigifier.rig", text="Re-rig Humanoid" if rig else "Rig Character", icon="PLAY")
         if not rig:
-            box.operator("rigifier.new_custom_rig", text="New Custom / Creature Rig", icon="ADD")
+            sub = box.column(align=True)
+            sub.prop(s, "rig_preset", text="")
+            sub.operator("rigifier.new_custom_rig", text="Create Creature / Custom Rig", icon="ADD")
         row = box.row(align=True)
         row.prop(s, "fingers", toggle=True)
         row.prop(s, "max_influences")
@@ -693,6 +748,8 @@ class VIEW3D_PT_rigifier(bpy.types.Panel):
             row.prop(s, "part_segments")
             if s.part_kind == "cloth":
                 row.prop(s, "part_grid_cols")
+        if s.part_kind == "limb":
+            sub.prop(s, "part_end_effector", text="End")
         row = sub.row(align=True)
         op = row.operator("rigifier.add_part", text="Trace at Cursor", icon="CURSOR")
         op.spawn = False
@@ -773,6 +830,7 @@ CLASSES = (
     RIGIFIER_OT_resize_part,
     RIGIFIER_OT_convert_part,
     RIGIFIER_OT_part_bend_back,
+    RIGIFIER_OT_part_end_effector,
     RIGIFIER_OT_part_preset,
     RIGIFIER_OT_bake_sim,
     RIGIFIER_OT_update_collider,

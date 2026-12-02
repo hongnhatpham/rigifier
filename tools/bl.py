@@ -2282,6 +2282,44 @@ def modules_check(a):
         "exports": exp_ok,
     }
     log("modules creature", json.dumps(report["creature"]))
+
+    # --- 3. One-click Creature Presets + Foot-Roll & Hand End-Effector verification ---
+    preset_imgs = []
+    preset_report = {}
+    for pid in ("quadruped", "arachnid", "winged", "octopus"):
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        pr, _ = pipeline.new_custom_rig(bpy.context, objects=[], preset=pid)
+        bpy.context.scene.frame_set(1)
+        bpy.context.view_layer.update()
+        pd = rest_drift(pr)
+        ps = all(fc.driver.type != "SCRIPTED" or fc.driver.is_simple_expression
+                 for fc in (pr.animation_data.drivers if pr.animation_data else ()))
+        extra = {}
+        if pid == "quadruped":
+            # Verify reverse-foot roll keeps ball & toe planted on custom 3-joint digitigrade hind_leg.L!
+            p = pr.pose.bones
+            toe0 = p["hind_leg_toe.L"].tail.copy()
+            p["c_hind_leg_ik.L"]["roll"] = 0.45
+            pr.update_tag()
+            bpy.context.view_layer.update()
+            extra["foot_roll_toe_err_mm"] = mm(toe0, p["hind_leg_toe.L"].tail)
+            p["c_hind_leg_ik.L"]["roll"] = 0.0
+            pr.update_tag()
+            bpy.context.view_layer.update()
+        viz = _bone_viz(pr, posed=False)
+        pts_p = np.array([pr.matrix_world @ b.head_local for b in pr.data.bones if b.use_deform] +
+                         [pr.matrix_world @ b.tail_local for b in pr.data.bones if b.use_deform])
+        lo_p, hi_p = pts_p.min(0) - Vector((0.15, 0.15, 0.05)), pts_p.max(0) + Vector((0.15, 0.15, 0.15))
+        _camera("three", lo_p, hi_p, 650)
+        pp = os.path.join(tmp, f"preset_{pid}.png")
+        _render(pp)
+        preset_imgs.append(_load(pp))
+        bpy.data.objects.remove(viz, do_unlink=True)
+        preset_report[pid] = {"bones": sum(1 for b in pr.data.bones if b.use_deform),
+                              "drift": pd, "simple_drivers": ps, **extra}
+    _save(_row(preset_imgs), os.path.join(out, "presets_sheet.png"))
+    report["presets"] = preset_report
+    log("modules presets", json.dumps(preset_report))
     json.dump(report, open(os.path.join(out, "modules.json"), "w"), indent=1)
 
 

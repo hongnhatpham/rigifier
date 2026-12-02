@@ -182,7 +182,8 @@ def normalize(mod: dict) -> dict:
         if len(m["joints"]) < 3:
             m["joints"] = resample_joints(m["joints"], 2)
         m.setdefault("bend_back", False)
-        m.setdefault("end_effector", "none")
+        if m.get("end_effector") not in ("none", "foot", "hand"):
+            m["end_effector"] = "none"
         m.setdefault("ik_default", True)
     elif kind == "tentacle":
         if len(m["joints"]) < 2:
@@ -328,6 +329,8 @@ def mirror_module(mod: dict, centre_x: float = 0.0) -> dict:
     elif m["side"] == "R":
         twin["side"] = "L"
     twin["joints"] = [[2.0 * centre_x - j[0], j[1], j[2]] for j in m["joints"]]
+    if "end_joints" in m and m["end_joints"]:
+        twin["end_joints"] = [[2.0 * centre_x - j[0], j[1], j[2]] for j in m["end_joints"]]
     if "columns" in m:
         twin["columns"] = [[[2.0 * centre_x - j[0], j[1], j[2]] for j in col] for col in reversed(m["columns"])]
     pp = m["parent"]

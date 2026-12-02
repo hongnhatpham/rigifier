@@ -399,9 +399,10 @@ def _mesh_points(context, meshes):
         return detect.gather(meshes, dg)
 
 
-def new_custom_rig(context, objects=None, name="Custom", max_influences=4):
-    """Create a blank modular Rigifier rig (root + core body bone) for arbitrary creatures/props,
-    without humanoid detection. Users then add limbs, tentacles, cloth/hair sim, or sockets."""
+def new_custom_rig(context, objects=None, name="Custom", preset="custom", max_influences=4):
+    """Create a modular Rigifier rig from a creature preset (`custom`, `quadruped`, `arachnid`,
+    `winged`, `octopus`) without humanoid detection. Every module is immediately editable in
+    Adjust Joints (repin, resize joint counts, swap end-effectors or types)."""
     if context.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
     meshes = list(objects) if objects is not None else character_meshes(context)
@@ -410,21 +411,21 @@ def new_custom_rig(context, objects=None, name="Custom", max_influences=4):
         lo, hi = Vw.min(0), Vw.max(0)
         height = max(float(hi[2] - lo[2]), float(np.linalg.norm(hi - lo)) * 0.5, 0.2)
         floor = float(lo[2])
-        cx, cy = float((lo[0] + hi[0]) * 0.5), float((lo[1] + hi[1]) * 0.5)
-        cz = float((lo[2] + hi[2]) * 0.5)
         base_name = max(meshes, key=lambda o: len(o.data.vertices)).name
         home = next((c for c in meshes[0].users_collection
                      if c != context.scene.collection and _included(context.view_layer, c)), None)
     else:
         Vw = None
-        height, floor, cx, cy, cz = 1.8, 0.0, 0.0, 0.0, 0.9
-        base_name, home = name, None
+        lo, hi = parts.presets_mod.DEFAULT_LO, parts.presets_mod.DEFAULT_HI
+        height, floor = float(hi[2] - lo[2]), float(lo[2])
+        base_name, home = (name if name != "Custom" else preset.capitalize()), None
 
+    core_bones, preset_mods = parts.presets_mod.build_preset(preset, lo, hi)
     arm = bpy.data.armatures.new(f"{base_name}_rig")
     rig = bpy.data.objects.new(f"{base_name}_rig", arm)
     (home or context.scene.collection).objects.link(rig)
     rig[MARK] = 1
-    rig["rf_kind"] = "custom"
+    rig["rf_kind"] = preset
     rig["rf_height"] = height
     rig["rf_floor"] = floor
 
@@ -435,30 +436,37 @@ def new_custom_rig(context, objects=None, name="Custom", max_influences=4):
     rig.hide_set(False)
     bpy.ops.object.mode_set(mode="EDIT")
     eb = arm.edit_bones
+    rh, rt = core_bones["root"]
     rb = eb.new("root")
-    rb.head = Vector((cx, cy, floor))
-    rb.tail = rb.head + Vector((0.0, 0.1 * height, 0.0))
+    rb.head, rb.tail = Vector(rh), Vector(rt)
     rb.align_roll(Vector((0.0, 0.0, 1.0)))
     rb["rf_z"] = (0.0, 0.0, 1.0)
     rb.use_deform = True
     rb[skeleton.ROLE] = "root"
 
+    bh, bt = core_bones["body"]
     bb = eb.new("body")
-    bb.head = Vector((cx, cy, cz - 0.1 * height))
-    bb.tail = Vector((cx, cy, cz + 0.15 * height))
-    bb.align_roll(Vector((0.0, -1.0, 0.0)))
-    bb["rf_z"] = (0.0, -1.0, 0.0)
+    bb.head, bb.tail = Vector(bh), Vector(bt)
+    bz = Vector((0.0, 0.0, 1.0)) if abs((bb.tail - bb.head).normalized().z) < 0.7 else Vector((0.0, -1.0, 0.0))
+    bb.align_roll(bz)
+    bb["rf_z"] = tuple(bz)
     bb.use_deform = True
     bb[skeleton.ROLE] = "body"
     bb.parent = rb
+
+    parts.save(rig, preset_mods)
+    if preset_mods:
+        parts.build_deform(arm, preset_mods, height)
     bpy.ops.object.mode_set(mode="OBJECT")
 
     controls.build(context, rig, Vw)
     lines = []
     if meshes:
         lines = skin.skin(context, rig, meshes, max_influences=max_influences)
-    summary = [f"Custom rig ready, {sum(1 for b in arm.bones if b.use_deform)} bones",
-               "Add Limb, Tentacle, Hair/Cloth Sim or Socket modules below"]
+        _rebuild_sim_colliders(context, rig, meshes)
+    label = dict((k, lbl) for k, lbl, _ in parts.presets_mod.PRESETS).get(preset, preset.capitalize())
+    summary = [f"{label}: {sum(1 for b in arm.bones if b.use_deform)} bones, {len(preset_mods)} module(s)",
+               "Use Adjust Joints to fit your mesh, or add/resize modules below"]
     rig["rf_summary"] = "\n".join(summary)
     return rig, summary + lines
 
@@ -504,23 +512,26 @@ def _to_rig_space(rig, mods):
     inv = rig.matrix_world.inverted()
     for p in mods:
         p["joints"] = [list(inv @ Vector(j)) for j in p["joints"]]
+        if p.get("end_joints"):
+            p["end_joints"] = [list(inv @ Vector(j)) for j in p["end_joints"]]
         if "columns" in p:
             p["columns"] = [[list(inv @ Vector(j)) for j in col] for col in p["columns"]]
 
 
 def add_part(context, rig, tip, name="", max_influences=4, kind="tentacle", segments=0,
-             grid_cols=3, spawn=False, mirror=True, parent=""):
+             grid_cols=3, spawn=False, mirror=True, parent="", end_effector="none"):
     """Add a custom bone module (trace from mesh at `tip`, or spawn directly at `tip`)."""
     meshes = skinned_meshes(rig)
     cx = _rig_centre_x(rig)
     height = float(rig.get("rf_height", 1.8))
     if spawn or not meshes:
         new = parts.spawn_part(rig, tip, height, cx, kind=kind, name=name, segments=segments,
-                               grid_cols=grid_cols, parent=parent, mirror=mirror)
+                               grid_cols=grid_cols, parent=parent, mirror=mirror,
+                               end_effector=end_effector)
     else:
         V, T = _mesh_points(context, meshes)
         new = parts.make_part(V, T, tip, height, rig, cx, name=name, kind=kind, segments=segments,
-                              grid_cols=grid_cols, mirror=mirror)
+                              grid_cols=grid_cols, mirror=mirror, end_effector=end_effector)
     if not new:
         return None
     _to_rig_space(rig, new)
@@ -591,6 +602,24 @@ def set_part_bend_back(context, rig, name, bend_back, max_influences=4):
         return []
     parts.save(rig, plan)
     return rebuild_parts(context, rig, max_influences)
+
+
+def set_part_end_effector(context, rig, name, end_effector, max_influences=4):
+    """Switch the end-effector sub-module (`none`, `foot`, `hand`) on a custom limb and its twin."""
+    if end_effector not in ("none", "foot", "hand"):
+        return []
+    plan = parts.load(rig)
+    changed = []
+    for p in plan:
+        if (p["name"] == name or parts.mod_key(p) == name) and p["kind"] == "limb":
+            if p.get("end_effector") != end_effector:
+                p["end_effector"] = end_effector
+                p.pop("end_joints", None)
+                changed.append(p)
+    if not changed:
+        return []
+    parts.save(rig, plan)
+    return rebuild_parts(context, rig, max_influences, {b for p in changed for b in parts.bone_names(p)})
 
 
 def set_part_preset(rig, name, preset):

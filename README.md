@@ -1,8 +1,8 @@
 # Rigifier
 
-One-click humanoid rigging and skinning for Blender, with export that just works in Unity, Unreal and Godot.
+One-click humanoid and modular creature rigging for Blender, with automatic skinning, custom bone modules (N-joint limbs, Spline-IK tentacles, Cloth & Hair simulation), and export that just works in Unity, Unreal and Godot.
 
-Select your character and press **Rig Character**. Rigifier finds the joints itself (no markers to place), builds an animator rig with IK/FK limbs, fingers and eyes, skins every mesh, and gets out of your way. Press **Export for Unity / Unreal / Godot** and the file lands ready for that engine's humanoid tools.
+Select your character and press **Rig Character** for a humanoid — or pick a starter preset (**Quadruped**, **Spider / Arachnid**, **Dragon / Winged**, **Octopus**, or **Blank Custom Rig**) to rig any creature or prop. Press **Export for Unity / Unreal / Godot** and the file lands ready for the engine.
 
 ## Install
 
@@ -10,16 +10,22 @@ Blender 4.2 or newer (tested on 5.2). Build the zip with `python tools/dev.py bu
 
 ## Use
 
-1. **Rig.** Select the character's meshes (or nothing, to rig every visible mesh) and press **Rig Character**. Body, clothes, eyes, hair and props can all be separate objects.
-2. **Check.** **Play Test Motion** bends every joint so you can see the skin hold up. If a joint is off, **Adjust Joints**, move it (mirrored left to right), then **Apply Joints**: controls and skin rebuild to match.
-3. **Add parts.** For a tail, ear, horn, antenna or extra limb, put the 3D cursor on its tip (Shift+Right-click) and press **Add Part**. Rigifier traces it into the body and adds the mirror twin when there is one (both ears at once). Each part gets FK controls and a Curl slider. Select a part's control to remove it.
+1. **Rig.** Select your character's meshes (or nothing, to rig every visible mesh) and press **Rig Character** (humanoid) or pick a preset and press **Create Creature / Custom Rig**. Body, clothes, eyes, hair and props can all be separate objects.
+2. **Custom bone modules.** Add any custom bone module onto a humanoid or custom rig — either **Trace at Cursor** (Shift+Right-click a mesh tip) or **Spawn at Cursor**:
+   - **Limb (IK/FK):** adjustable **`2..12` joint segments** (human, digitigrade, spider, insect, alien limbs), N-bone IK + pole + `Bend Back` toggle + stretch + optional **Foot / Paw Roll** or **Hand / Claw** end-effector. IK on by default.
+   - **Tentacle / Tail:** adjustable **`2..24` segments** & Spline-IK handles + FK + Curl working in both IK and FK. IK on by default.
+   - **Hair / Ribbon Sim & Cloth Sheet / Cape:** 1D strands and 2D cloth grids driven by hidden Blender Cloth proxy meshes + automatic body colliders + presets (*Hair*, *Light Cloth*, *Heavy Cape*, *Stiff*), Sim / IK / FK blend, and 1-click **Bake to FK**. Live Sim on by default with IK/FK underneath.
+   - **Aim / Look-At & Rigid Socket:** look-at IK target bones (eyes, turrets; IK on by default) and rigid attachment bones (weapons, hats, props; FK by default).
+   - Select any module in Pose Mode or **Adjust Joints** to add/remove joints live (`-`/`+`), swap end-effectors, or convert between module types.
+3. **Check.** **Play Test Motion** bends every humanoid joint so you can see the skin hold up. If a joint is off, **Adjust Joints**, move it (mirrored left to right), then **Apply Joints**: controls and skin rebuild to match.
 4. **Export.** Pick the engine and press **Export**. Leave the file field empty to save next to the `.blend`.
 
-Your own work survives a rebuild: re-rigging keeps the same rig, its animation, and bones you added (with their constraints). Weight groups you lock in Blender keep their weights, and Add Part only re-weights the skin the new part moves. With the rig selected, Re-rig uses that character's meshes only.
+Your own work survives a rebuild: re-rigging keeps the same rig, its animation, and bones you added (with their constraints). Weight groups you lock in Blender keep their weights, and adding/resizing a module only re-weights the skin it reaches. With the rig selected, Re-rig uses that character's meshes only.
 
 ## Posing
 
-- **FK/IK without jumps.** The Arms and Legs buttons, or the ones for a selected limb, switch while keeping the pose exactly where it is.
+- **Best-fit FK/IK defaults without jumps.** Arms, legs, custom limbs, tentacles and aim bones start in **IK** by default; fingers and rigid sockets stay **FK**; cloth/hair chains start in **Live Sim** (with IK/FK underneath). Switching snaps with zero jump.
+- **Automatic shoulder follow.** Clavicles automatically lift and swing forward with the arm in both FK and IK (`Follow Arm` slider on the clavicle control; hand-posing still layers on top), paired with upper-arm and forearm twist helpers.
 - **Follow.** Select an IK hand to make it follow Root, Hips, Chest or Head. The head follows Neck or Root, FK arms Chest or Root, IK feet Root or Hips. Switching keeps the control in place.
 - **Foot roll.** Select an IK foot for Roll (back on the heel, onto the ball, then the toe tip past Toe Break) and Bank (onto the outer or inner edge). The foot stays planted on its pivot.
 - **Sensible defaults.** Elbows and knees bend and twist but don't bend sideways, finger joints only bend, and controls that shouldn't slide are locked.
