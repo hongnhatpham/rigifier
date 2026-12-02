@@ -255,7 +255,7 @@ def names(given):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["fixtures", "variants", "rig", "parts", "workflow", "yardstick", "joints", "export", "build", "ui",
+    ap.add_argument("command", choices=["fixtures", "variants", "rig", "parts", "modules", "workflow", "yardstick", "joints", "export", "build", "ui",
                                             "picker", "orient", "repeat", "posed", "list"])
     ap.add_argument("--processes", action="store_true", help="repeat: rig in two Blender processes, not one session")
     ap.add_argument("--jobs", type=int, default=4, help="orient: Blender processes at a time")
@@ -329,6 +329,10 @@ def main():
         os.makedirs(out, exist_ok=True)
         sys.exit(blender("parts", {"human": os.path.join(FIXTURES, "male_stylized.blend"),
                                    "goblin": os.path.join(FIXTURES, "goblin.blend"), "out": out}))
+    elif a.command == "modules":
+        out = os.path.join(OUT, "modules")
+        os.makedirs(out, exist_ok=True)
+        sys.exit(blender("modules", {"human": os.path.join(FIXTURES, "male_stylized.blend"), "out": out}))
     elif a.command == "rig":
         bad = 0
         for n in names(a.names):

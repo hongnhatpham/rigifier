@@ -170,3 +170,24 @@ def switch_space(context, rig, ctl, value):
 def is_ik(rig, limb, side):
     p = rig.pose.bones.get(f"{LIMBS[limb]['ctl']}.{side}")
     return p is not None and p.get("ik", 0.0) >= 0.5
+
+
+def snap_module(context, rig, mod_or_key, to_ik):
+    """Switch any custom rig module between FK and IK without jumping."""
+    from . import modules
+    m = mod_or_key if isinstance(mod_or_key, dict) else modules.find_module(rig, mod_or_key)
+    if m is None:
+        return False
+    ctl = modules.primary_control(rig, m)
+    old = rig.pose.bones[ctl].get("ik", 1.0) if (ctl and ctl in rig.pose.bones) else (0.0 if to_ik else 1.0)
+    ok = modules.snap_module(context, rig, m, to_ik)
+    if ok and ctl and ctl in rig.pose.bones:
+        changed = [n for n in rig.pose.bones.keys() if rig.data.bones[n].get(modules.MOD_TAG) == modules.mod_key(m)
+                   and n.startswith("c_")]
+        _key(context, rig, changed, ctl, "ik", old)
+    return ok
+
+
+def is_module_ik(rig, mod_or_key):
+    from . import modules
+    return modules.is_module_ik(rig, mod_or_key)

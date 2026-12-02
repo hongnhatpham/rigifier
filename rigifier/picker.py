@@ -51,7 +51,7 @@ def is_finger(name):
 def kind_of(name):
     if name == "c_root":
         return "ROOT"
-    if name == "c_hips":
+    if name in ("c_hips", "c_body") or name.endswith("_sim"):
         return "HIPS"
     if "pole" in name:
         return "POLE"
@@ -91,6 +91,10 @@ def controls_of(rig):
 
 
 def _part_of(rig, name):
+    if name in rig.data.bones:
+        tag = rig.data.bones[name].get(parts.MOD_TAG)
+        if tag:
+            return tag.rsplit(".", 1)[0] if tag.endswith((".L", ".R")) else tag
     for p in parts.load(rig):
         if name[2:] in parts.bone_names(p):
             return p["name"]
@@ -115,6 +119,18 @@ def group_of(rig, name):
 
 def live(rig, name):
     """False for controls of a limb's unused mode: FK controls while the limb is in IK, and back."""
+    if name in rig.data.bones and rig.data.bones[name].get(parts.MOD_TAG):
+        mod = parts.find_module(rig, name)
+        if mod is not None:
+            ik = parts.is_module_ik(rig, mod)
+            if ik is not None:
+                if name.endswith("_sim"):
+                    return True
+                is_ik_ctl = "_ik" in name or "_pole" in name
+                is_fk_ctl = "_fk" in name
+                if is_ik_ctl or is_fk_ctl:
+                    return ik == is_ik_ctl
+        return True
     side = side_of(name)
     if side == "C":
         return True
@@ -501,7 +517,7 @@ class RIGIFIER_OT_reset_selected(bpy.types.Operator):
         return {"FINISHED"}
 
 
-MIRROR_PROPS = ("curl", "roll", "bank", "roll_break", "stretch")
+MIRROR_PROPS = ("curl", "roll", "bank", "roll_break", "stretch", "sim", "follow")
 
 
 def mirror(rig, names):

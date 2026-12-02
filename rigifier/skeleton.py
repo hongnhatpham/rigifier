@@ -65,8 +65,11 @@ def engine_name(role: str, engine: str) -> str:
     i = ENGINES.index(engine)
     if role in _CENTRE:
         return _CENTRE[role][i]
-    base, side = role.rsplit(".", 1)
-    return _SIDED[base][i].format(s=side.lower(), S="Left" if side == "L" else "Right")
+    if "." in role:
+        base, side = role.rsplit(".", 1)
+        if base in _SIDED:
+            return _SIDED[base][i].format(s=side.lower(), S="Left" if side == "L" else "Right")
+    return f"{role[:-2]}_{role[-1].lower()}" if role.endswith((".L", ".R")) else role
 
 
 # (role, parent, head joint, tail joint, connected, roll target)

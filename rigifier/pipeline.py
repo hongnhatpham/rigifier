@@ -31,7 +31,7 @@ def rig_of(ob):
 
 
 def skinned_meshes(rig):
-    return [o for o in bpy.data.objects if o.type == "MESH" and rig_of(o) == rig]
+    return [o for o in bpy.data.objects if o.type == "MESH" and not o.get("rf_owner") and rig_of(o) == rig]
 
 
 def _box(o):
@@ -51,7 +51,7 @@ def _overlaps(o, others):
 def character_meshes(context):
     """What to rig: with a rig active, its own meshes (plus selected meshes that touch them);
     otherwise the selected meshes, or every visible mesh that is not a floor or another rig's."""
-    sel = [o for o in context.selected_objects if o.type == "MESH"]
+    sel = [o for o in context.selected_objects if o.type == "MESH" and not o.get("rf_owner")]
     rig = rig_of(context.active_object)
     if rig is not None:  # re-rig: its own meshes, plus selected loose meshes that touch them
         own = skinned_meshes(rig)
@@ -59,7 +59,7 @@ def character_meshes(context):
     if sel:
         return sel
     cand = [o for o in context.visible_objects
-            if o.type == "MESH" and not o.name.startswith("WGT-") and rig_of(o) is None]
+            if o.type == "MESH" and not o.name.startswith("WGT-") and not o.get("rf_owner") and rig_of(o) is None]
     if not cand:
         return []
     lows = {o: _box(o)[0][2] for o in cand}
@@ -300,6 +300,7 @@ def _clear_generated(rig):
 
 def _remove_rig(rig, keep_objects):
     """Delete an old Rigifier rig, keeping the meshes and any animation it had."""
+    parts.cleanup_aux(rig)
     if rig.animation_data and rig.animation_data.action:
         rig.animation_data.action.use_fake_user = True
     for o in bpy.data.objects:
@@ -398,6 +399,78 @@ def _mesh_points(context, meshes):
         return detect.gather(meshes, dg)
 
 
+def new_custom_rig(context, objects=None, name="Custom", max_influences=4):
+    """Create a blank modular Rigifier rig (root + core body bone) for arbitrary creatures/props,
+    without humanoid detection. Users then add limbs, tentacles, cloth/hair sim, or sockets."""
+    if context.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    meshes = list(objects) if objects is not None else character_meshes(context)
+    if meshes:
+        Vw, _ = _mesh_points(context, meshes)
+        lo, hi = Vw.min(0), Vw.max(0)
+        height = max(float(hi[2] - lo[2]), float(np.linalg.norm(hi - lo)) * 0.5, 0.2)
+        floor = float(lo[2])
+        cx, cy = float((lo[0] + hi[0]) * 0.5), float((lo[1] + hi[1]) * 0.5)
+        cz = float((lo[2] + hi[2]) * 0.5)
+        base_name = max(meshes, key=lambda o: len(o.data.vertices)).name
+        home = next((c for c in meshes[0].users_collection
+                     if c != context.scene.collection and _included(context.view_layer, c)), None)
+    else:
+        Vw = None
+        height, floor, cx, cy, cz = 1.8, 0.0, 0.0, 0.0, 0.9
+        base_name, home = name, None
+
+    arm = bpy.data.armatures.new(f"{base_name}_rig")
+    rig = bpy.data.objects.new(f"{base_name}_rig", arm)
+    (home or context.scene.collection).objects.link(rig)
+    rig[MARK] = 1
+    rig["rf_kind"] = "custom"
+    rig["rf_height"] = height
+    rig["rf_floor"] = floor
+
+    context.view_layer.objects.active = rig
+    for o in context.selected_objects:
+        o.select_set(False)
+    rig.select_set(True)
+    rig.hide_set(False)
+    bpy.ops.object.mode_set(mode="EDIT")
+    eb = arm.edit_bones
+    rb = eb.new("root")
+    rb.head = Vector((cx, cy, floor))
+    rb.tail = rb.head + Vector((0.0, 0.1 * height, 0.0))
+    rb.align_roll(Vector((0.0, 0.0, 1.0)))
+    rb["rf_z"] = (0.0, 0.0, 1.0)
+    rb.use_deform = True
+    rb[skeleton.ROLE] = "root"
+
+    bb = eb.new("body")
+    bb.head = Vector((cx, cy, cz - 0.1 * height))
+    bb.tail = Vector((cx, cy, cz + 0.15 * height))
+    bb.align_roll(Vector((0.0, -1.0, 0.0)))
+    bb["rf_z"] = (0.0, -1.0, 0.0)
+    bb.use_deform = True
+    bb[skeleton.ROLE] = "body"
+    bb.parent = rb
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    controls.build(context, rig, Vw)
+    lines = []
+    if meshes:
+        lines = skin.skin(context, rig, meshes, max_influences=max_influences)
+    summary = [f"Custom rig ready, {sum(1 for b in arm.bones if b.use_deform)} bones",
+               "Add Limb, Tentacle, Hair/Cloth Sim or Socket modules below"]
+    rig["rf_summary"] = "\n".join(summary)
+    return rig, summary + lines
+
+
+def _rebuild_sim_colliders(context, rig, meshes):
+    plan = parts.load(rig)
+    has_sim = any(m["kind"] in ("hair", "cloth") and m.get("sim", {}).get("use_colliders", True) for m in plan)
+    if has_sim and meshes:
+        from .modules import sim as sim_mod
+        sim_mod.ensure_body_collider(context, rig, meshes)
+
+
 def rebuild_parts(context, rig, max_influences=4, only_near=None):
     """Recreate every part's bones from the plan, then the controls and the skin."""
     if context.mode != "OBJECT":
@@ -412,23 +485,45 @@ def rebuild_parts(context, rig, max_influences=4, only_near=None):
     parts.build_deform(rig.data, parts.load(rig), float(rig["rf_height"]))
     bpy.ops.object.mode_set(mode="OBJECT")
     meshes = skinned_meshes(rig)
-    V, _ = _mesh_points(context, meshes)
+    V = _mesh_points(context, meshes)[0] if meshes else None
     controls.build(context, rig, V)
-    return skin.skin(context, rig, meshes, max_influences=max_influences, only_near=only_near)
+    lines = skin.skin(context, rig, meshes, max_influences=max_influences, only_near=only_near) if meshes else []
+    _rebuild_sim_colliders(context, rig, meshes)
+    return lines
 
 
-def add_part(context, rig, tip, name="", max_influences=4):
-    """Trace a part from a point near its tip (the 3D cursor), add it (and its mirror twin)."""
-    meshes = skinned_meshes(rig)
-    V, T = _mesh_points(context, meshes)
+def _rig_centre_x(rig):
     mw = rig.matrix_world
-    cx = float((mw @ rig.data.bones["pelvis"].head_local).x) if "pelvis" in rig.data.bones else 0.0
-    new = parts.make_part(V, T, tip, float(rig["rf_height"]), rig, cx, name)
+    for bn in ("pelvis", "body", "root"):
+        if bn in rig.data.bones:
+            return float((mw @ rig.data.bones[bn].head_local).x)
+    return float(mw.translation.x)
+
+
+def _to_rig_space(rig, mods):
+    inv = rig.matrix_world.inverted()
+    for p in mods:
+        p["joints"] = [list(inv @ Vector(j)) for j in p["joints"]]
+        if "columns" in p:
+            p["columns"] = [[list(inv @ Vector(j)) for j in col] for col in p["columns"]]
+
+
+def add_part(context, rig, tip, name="", max_influences=4, kind="tentacle", segments=0,
+             grid_cols=3, spawn=False, mirror=True, parent=""):
+    """Add a custom bone module (trace from mesh at `tip`, or spawn directly at `tip`)."""
+    meshes = skinned_meshes(rig)
+    cx = _rig_centre_x(rig)
+    height = float(rig.get("rf_height", 1.8))
+    if spawn or not meshes:
+        new = parts.spawn_part(rig, tip, height, cx, kind=kind, name=name, segments=segments,
+                               grid_cols=grid_cols, parent=parent, mirror=mirror)
+    else:
+        V, T = _mesh_points(context, meshes)
+        new = parts.make_part(V, T, tip, height, rig, cx, name=name, kind=kind, segments=segments,
+                              grid_cols=grid_cols, mirror=mirror)
     if not new:
         return None
-    inv = mw.inverted()  # the plan keeps joints in the rig's own space, like its bones
-    for p in new:
-        p["joints"] = [list(inv @ Vector(j)) for j in p["joints"]]
+    _to_rig_space(rig, new)
     plan = parts.load(rig)
     taken = {p["name"] for p in plan}
     base = new[0]["name"]
@@ -440,11 +535,87 @@ def add_part(context, rig, tip, name="", max_influences=4):
     parts.save(rig, plan + new)
     lines = rebuild_parts(context, rig, max_influences, {b for p in new for b in parts.bone_names(p)})
     sides = " and ".join(p["side"] for p in new if p["side"])
-    return [f"Added {new[0]['name']}" + (f" ({sides})" if sides else "")
-            + f", {len(new[0]['joints']) - 1} joints"] + lines
+    segs = len(new[0]["joints"]) - 1
+    extra = f"{len(new[0]['columns'])}x{segs}" if new[0]["kind"] == "cloth" else f"{segs} joints"
+    return [f"Added {new[0]['kind']} '{new[0]['name']}'" + (f" ({sides})" if sides else "")
+            + f", {extra}"] + lines
 
 
 def remove_part(context, rig, name, max_influences=4):
     plan = [p for p in parts.load(rig) if p["name"] != name]
     parts.save(rig, plan)
     return rebuild_parts(context, rig, max_influences)
+
+
+def resize_part(context, rig, name, segments, grid_cols=None, max_influences=4):
+    """Change the segment/joint count (and cloth columns) of a module and its mirror twin."""
+    plan = parts.load(rig)
+    changed = []
+    out = []
+    for p in plan:
+        if p["name"] == name or parts.mod_key(p) == name:
+            p = parts.resample_module(p, segments, grid_cols=grid_cols)
+            changed.append(p)
+        out.append(p)
+    if not changed:
+        return []
+    parts.save(rig, out)
+    return rebuild_parts(context, rig, max_influences, {b for p in changed for b in parts.bone_names(p)})
+
+
+def convert_part(context, rig, name, new_kind, max_influences=4):
+    """Convert an existing module (and its mirror twin) to another custom bone type."""
+    plan = parts.load(rig)
+    changed = []
+    out = []
+    for p in plan:
+        if p["name"] == name or parts.mod_key(p) == name:
+            p = parts.convert_module(p, new_kind)
+            changed.append(p)
+        out.append(p)
+    if not changed:
+        return []
+    parts.save(rig, out)
+    return rebuild_parts(context, rig, max_influences, {b for p in changed for b in parts.bone_names(p)})
+
+
+def set_part_bend_back(context, rig, name, bend_back, max_influences=4):
+    """Toggle backward hinge bend (digitigrade/mech/insect) on a custom limb module."""
+    plan = parts.load(rig)
+    changed = False
+    for p in plan:
+        if (p["name"] == name or parts.mod_key(p) == name) and p["kind"] == "limb":
+            p["bend_back"] = bool(bend_back)
+            changed = True
+    if not changed:
+        return []
+    parts.save(rig, plan)
+    return rebuild_parts(context, rig, max_influences)
+
+
+def set_part_preset(rig, name, preset):
+    """Live-update the cloth/hair physics preset on a sim module (and its mirror twin)."""
+    from .modules import sim as sim_mod
+    for p in parts.load(rig):
+        if (p["name"] == name or parts.mod_key(p) == name) and p["kind"] in ("hair", "cloth"):
+            sim_mod.set_preset(rig, p, preset)
+
+
+def bake_part_sim(context, rig, name, frame_start=None, frame_end=None):
+    """Bake cloth/hair simulation to FK keyframes for a module (and its mirror twin)."""
+    from .modules import sim as sim_mod
+    baked = 0
+    for p in parts.load(rig):
+        if (p["name"] == name or parts.mod_key(p) == name) and p["kind"] in ("hair", "cloth"):
+            sim_mod.bake_sim_to_fk(context, rig, p, frame_start, frame_end)
+            baked += 1
+    return baked
+
+
+def update_body_collider(context, rig):
+    """Rebuild the automatic collision proxy mesh for cloth/hair simulation."""
+    meshes = skinned_meshes(rig)
+    if not meshes:
+        return None
+    from .modules import sim as sim_mod
+    return sim_mod.ensure_body_collider(context, rig, meshes)

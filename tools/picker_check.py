@@ -153,7 +153,7 @@ def click_head(ctx):
 @step_fn
 def shift_arm(ctx):
     check("click selects the head", selected() == {"c_head"} and rig().data.bones.active.name == "c_head")
-    move(where(is_dot("c_upperarm_fk.L")))
+    move(where(is_dot("c_hand_ik.L")))
 
 
 @step_fn
@@ -163,7 +163,7 @@ def shift_click(ctx):
 
 @step_fn
 def background_click(ctx):
-    check("shift-click adds the arm", selected() == {"c_head", "c_upperarm_fk.L"})
+    check("shift-click adds the IK hand", selected() == {"c_head", "c_hand_ik.L"})
     shot("picker_hover.png")
     move(background())
 
@@ -175,7 +175,7 @@ def background_click2(ctx):
 
 @step_fn
 def dim_click(ctx):
-    check("a click on the picker's background keeps the selection", selected() == {"c_head", "c_upperarm_fk.L"})
+    check("a click on the picker's background keeps the selection", selected() == {"c_head", "c_hand_ik.L"})
     p = where(is_op("rigifier.picker_tab"))
     check("the rig has a Hand tab", p is not None)
     v = view()
@@ -230,6 +230,7 @@ def mirror(ctx):
     check("the picker opens again", not bpy.context.window_manager.rigifier_picker.folded)
     bpy.context.window_manager.rigifier_picker.tab = "BODY"
     r = rig()
+    addon("controls").set_ik(r, "arm", 0)
     addon("picker").select(r, ["c_upperarm_fk.L", "c_forearm_fk.L"])
     from mathutils import Euler
     for n, e in (("c_upperarm_fk.L", (0.3, 0.5, -0.7)), ("c_forearm_fk.L", (-0.4, 0.2, 0.1))):
@@ -307,6 +308,7 @@ def done(ctx):
     got = selected()
     check("Select Limb selects the arm's FK chain", {"c_clavicle.L", "c_upperarm_fk.L", "c_forearm_fk.L",
                                                      "c_hand_fk.L"} <= got and "c_hand_ik.L" not in got)
+    addon("controls").set_ik(rig(), "arm", 1)
     move(where(is_dot("c_head")))
     shot("picker_end.png")
 

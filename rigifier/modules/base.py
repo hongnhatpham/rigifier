@@ -127,6 +127,12 @@ def mod_key(mod: dict) -> str:
     return f"{mod['name']}{suffix_of(mod)}"
 
 
+def ctl_name(prefix: str, mod: dict, tag: str = "") -> str:
+    """Blender-friendly control/mechanism bone name with .L/.R ALWAYS at the end so side
+    colouring, picker mirroring, and X-mirror work natively (e.g. 'c_spider_leg_ik.L')."""
+    return f"{prefix}_{mod['name']}{tag}{suffix_of(mod)}"
+
+
 def normalize(mod: dict) -> dict:
     """Return a normalized copy of a module dict, upgrading legacy v0.5 rf_parts dicts cleanly."""
     m = dict(mod)

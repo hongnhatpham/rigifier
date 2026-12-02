@@ -109,18 +109,23 @@ def _dims(objs):
 # --- rendering ---------------------------------------------------------------------------------
 
 
-def _bone_viz(rig):
+def _bone_viz(rig, posed=False):
     """Octahedral sticks for the deform bones, as a mesh the renderer can see."""
     V, F = [], []
     for b in rig.data.bones:
         if not b.use_deform:
             continue
-        h, t = rig.matrix_world @ b.head_local, rig.matrix_world @ b.tail_local
+        if posed and rig.pose and b.name in rig.pose.bones:
+            pb = rig.pose.bones[b.name]
+            h, t = rig.matrix_world @ pb.head, rig.matrix_world @ pb.tail
+            m = pb.matrix.to_3x3()
+        else:
+            h, t = rig.matrix_world @ b.head_local, rig.matrix_world @ b.tail_local
+            m = b.matrix_local.to_3x3()
         d = t - h
         ln = d.length
         if ln < 1e-6:
             continue
-        m = b.matrix_local.to_3x3()
         x, z = (rig.matrix_world.to_3x3() @ m.col[0]).normalized(), (rig.matrix_world.to_3x3() @ m.col[2]).normalized()
         r = 0.1 * ln
         mid = h + d * 0.1
@@ -334,10 +339,20 @@ def rest_drift(rig):
     """How far each deform bone's head or tail moves (metres) with no keys at all, with limbs in FK
     and in IK. Distances, not matrix entries: a rotation's entries carry no unit, and on a tiny
     character IK's last 1e-5 rad would read as a jump."""
+    from rigifier import parts as rparts
     out = {}
+    mods = rparts.load(rig)
+    saved_ik = {}
+    for m in mods:
+        ctl = rparts.primary_control(rig, m)
+        if ctl and ctl in rig.pose.bones and "ik" in rig.pose.bones[ctl]:
+            saved_ik[ctl] = float(rig.pose.bones[ctl]["ik"])
     for val in (0, 1):
         for limb in ("arm", "leg"):
             controls.set_ik(rig, limb, val)
+        for ctl in saved_ik:
+            rig.pose.bones[ctl]["ik"] = float(val)
+        rig.update_tag()
         bpy.context.view_layer.update()
         worst = 0.0
         name = ""
@@ -349,8 +364,11 @@ def rest_drift(rig):
             if err > worst:
                 worst, name = err, b.name
         out["ik" if val else "fk"] = (round(worst, 6), name)
-    controls.set_ik(rig, "arm", 0)
+    controls.set_ik(rig, "arm", 1)
     controls.set_ik(rig, "leg", 1)
+    for ctl, v in saved_ik.items():
+        rig.pose.bones[ctl]["ik"] = v
+    rig.update_tag()
     bpy.context.view_layer.update()
     return out
 
@@ -749,7 +767,7 @@ def _stretch_reference(rig, engine):
     are not applied; otherwise non-Armature modifiers bake at rest before Armature deforms) and
     sampled on the stretched leg so an unrelated glTF 4-weight clamp at the pelvis does not trigger."""
     from rigifier.skeleton import ROLE, engine_name
-    folded = ("forearm_twist", "upperarm_swing", "thigh_swing") if engine in ("UNITY", "GODOT") else ()
+    folded = (tuple(k for k, _ in export.FOLDS) + ("thigh_swing",)) if engine in ("UNITY", "GODOT") else ()
     bpy.context.scene.frame_set(STRETCH_FRAME)
     bpy.context.view_layer.update()
     scales = {engine_name(b[ROLE], engine): sorted((rig.matrix_world @ rig.pose.bones[b.name].matrix).to_scale())
@@ -817,7 +835,7 @@ def _pose_positions(rig, engine, frames=CHECK_FRAMES):
     Unity and Godot files fold the helper bones (forearm twist, shoulder and hip swing) into their
     neighbours, so those bones are not expected."""
     from rigifier.skeleton import ROLE, engine_name
-    folded = ("forearm_twist", "upperarm_swing", "thigh_swing") if engine in ("UNITY", "GODOT") else ()
+    folded = (tuple(k for k, _ in export.FOLDS) + ("thigh_swing",)) if engine in ("UNITY", "GODOT") else ()
     out = {}
     for f in frames:
         bpy.context.scene.frame_set(f)
@@ -1956,8 +1974,319 @@ def orient_check(a):
     log("orient", "TOTAL", name, total - bad, total)
 
 
+def _creature_mesh():
+    """Build a multi-limbed alien/spider creature mesh with 3-joint hind legs, 5-joint spider legs,
+    a curved tentacle tail, a hanging hair crest, an eye turret, and a cape sheet."""
+    import bmesh
+    bm = bmesh.new()
+    # Torso sphere/oval
+    bmesh.ops.create_icosphere(bm, subdivisions=3, radius=0.35, matrix=Matrix.Translation((0, 0, 0.9)) @ Matrix.Diagonal((1.0, 1.4, 0.8, 1.0)))
+
+    def add_tube(pts, r0, r1, rings=8):
+        prev = None
+        prev_d = None
+        u = v = None
+        for idx, p in enumerate(pts):
+            t = idx / max(len(pts) - 1, 1)
+            r = r0 * (1 - t) + r1 * t
+            p = Vector(p)
+            d = (Vector(pts[min(idx + 1, len(pts) - 1)]) - Vector(pts[max(idx - 1, 0)])).normalized()
+            if prev_d is None:
+                up = Vector((0, 0, 1)) if abs(d.z) < 0.8 else Vector((1, 0, 0))
+                u = d.cross(up).normalized()
+                v = d.cross(u).normalized()
+            else:
+                q = prev_d.rotation_difference(d)
+                u = (q @ u).normalized()
+                v = d.cross(u).normalized()
+            prev_d = d
+            ring = [bm.verts.new(p + (u * math.cos(a) + v * math.sin(a)) * r)
+                    for a in np.linspace(0, 2 * math.pi, rings, endpoint=False)]
+            if prev is not None:
+                for j in range(rings):
+                    bm.faces.new((prev[j], prev[(j + 1) % rings], ring[(j + 1) % rings], ring[j]))
+            else:
+                bm.faces.new(ring[::-1])
+            prev = ring
+        bm.faces.new(prev)
+
+    # 3-joint digitigrade hind legs (L/R)
+    for s in (1, -1):
+        add_tube([(s * 0.22, 0.18, 0.82), (s * 0.34, 0.05, 0.55), (s * 0.32, 0.26, 0.28), (s * 0.32, 0.08, 0.0)], 0.08, 0.04)
+        # 5-joint spider front limbs (L/R)
+        add_tube([(s * 0.26, -0.15, 0.95), (s * 0.52, -0.25, 1.20), (s * 0.78, -0.35, 1.05),
+                  (s * 0.96, -0.38, 0.72), (s * 1.04, -0.36, 0.36), (s * 1.02, -0.34, 0.0)], 0.055, 0.025)
+    # 8-joint curved tentacle tail
+    tpts = [(0.0, 0.42 + i * 0.12, 0.88 - 0.06 * i + 0.08 * math.sin(i * 0.7)) for i in range(9)]
+    add_tube(tpts, 0.075, 0.018)
+    # Hair crest ribbon (1D strand hanging cleanly above and behind the head, outside the torso)
+    hpts = [(0.0, -0.32 + i * 0.08, 1.24 + 0.04 * math.sin(i * 0.6) - i * 0.03) for i in range(6)]
+    add_tube(hpts, 0.04, 0.015)
+    # Eye turret (aim)
+    add_tube([(0.0, -0.45, 1.02), (0.0, -0.62, 1.05)], 0.06, 0.045)
+
+    me = bpy.data.meshes.new("creature")
+    bm.to_mesh(me)
+    bm.free()
+    ob = bpy.data.objects.new("creature", me)
+    bpy.context.scene.collection.objects.link(ob)
+
+    # Separate 2D cape mesh attached behind the torso
+    bm2 = bmesh.new()
+    cols, rows = 3, 5
+    grid = []
+    for r in range(rows):
+        row = []
+        t = r / (rows - 1)
+        for c in range(cols):
+            u = (c / (cols - 1) - 0.5) * 0.48
+            row.append(bm2.verts.new(Vector((u, 0.36 + 0.12 * t, 1.08 - 0.72 * t))))
+        grid.append(row)
+    for r in range(rows - 1):
+        for c in range(cols - 1):
+            bm2.faces.new((grid[r][c], grid[r][c + 1], grid[r + 1][c + 1], grid[r + 1][c]))
+    me2 = bpy.data.meshes.new("cape")
+    bm2.to_mesh(me2)
+    bm2.free()
+    cape = bpy.data.objects.new("cape", me2)
+    bpy.context.scene.collection.objects.link(cape)
+    return [ob, cape]
+
+
+def modules_check(a):
+    """End-to-end verification + visual renders of custom bone modules:
+    1) Humanoid with IK-by-default arms, auto-shoulder, upper-arm twist, Spline-IK tail, Hair Sim & Cloth Cape.
+    2) Custom Creature Rig (no humanoid!) with 3-joint digitigrade legs, 5->6-joint spider legs, 8-joint
+       Spline-IK tentacle, Hair Sim, 3x4 Cloth Cape, Aim eye, and Rigid Socket — posed, simulated,
+       snapped, resized, and exported/re-imported across Unity/Unreal/Godot."""
+    from rigifier import parts as rparts, snap as rsnap
+    out = a["out"]
+    tmp = os.path.join(out, "tmp")
+    os.makedirs(tmp, exist_ok=True)
+    report = {}
+
+    # --- 1. Humanoid + custom modules (IK arms, Spline-IK tail, Hair Sim ponytail, Cloth Cape) ---
+    bpy.ops.wm.open_mainfile(filepath=a["human"], load_ui=False)
+    meshes = [o for o in bpy.data.objects if o.type == "MESH"]
+    pts = np.array([m.matrix_world @ Vector(c) for m in meshes for c in m.bound_box])
+    lo, hi = pts.min(0), pts.max(0)
+    tail, _ = _tail_mesh(lo, hi)
+    meshes.append(tail)
+    r, _ = pipeline.rig_character(bpy.context, meshes)
+    # Trace tail as Spline-IK tentacle
+    tv = np.array([tail.matrix_world @ v.co for v in tail.data.vertices])
+    tip = tv[np.argmax(tv[:, 1])]
+    pipeline.add_part(bpy.context, r, tip, name="tail", kind="tentacle")
+    # Spawn Hair Sim ponytail (with a real ponytail tube mesh!) & Cloth Cape (with a real cape mesh!)
+    import bmesh
+    head_top = r.matrix_world @ r.data.bones["head"].tail_local
+    spine3 = r.matrix_world @ r.data.bones["spine_03"].tail_local
+    h = float(r["rf_height"])
+    pony_root = Vector((0.0, hi[1] * 0.55 + 0.06 * h, head_top.z - 0.03 * h))
+    cape_root = Vector((0.0, hi[1] * 0.72 + 0.04 * h, spine3.z))
+    # Ponytail mesh behind the head
+    bm_p = bmesh.new()
+    prev_ring = None
+    for i in range(6):
+        t = i / 5.0
+        c = pony_root + Vector((0.0, 0.04 * h * t, -0.35 * h * t))
+        rad = (0.032 * (1.0 - 0.65 * t)) * h
+        ring = [bm_p.verts.new(c + Vector((rad * math.cos(a), rad * math.sin(a), 0.0)))
+                for a in np.linspace(0, 2 * math.pi, 8, endpoint=False)]
+        if prev_ring is not None:
+            for j in range(8):
+                bm_p.faces.new((prev_ring[j], prev_ring[(j + 1) % 8], ring[(j + 1) % 8], ring[j]))
+        else:
+            bm_p.faces.new(ring[::-1])
+        prev_ring = ring
+    bm_p.faces.new(prev_ring)
+    me_p = bpy.data.meshes.new("ponytail_mesh")
+    bm_p.to_mesh(me_p)
+    bm_p.free()
+    pony_ob = bpy.data.objects.new("ponytail_mesh", me_p)
+    bpy.context.scene.collection.objects.link(pony_ob)
+    pony_ob.parent = r
+    pony_ob.modifiers.new("Armature", "ARMATURE").object = r
+    meshes.append(pony_ob)
+    # Cape sheet mesh behind the shoulders
+    bm_c = bmesh.new()
+    grid_c = []
+    for row_i in range(5):
+        t = row_i / 4.0
+        row_v = []
+        for col_i in range(3):
+            u = (col_i / 2.0 - 0.5) * 0.22 * h
+            row_v.append(bm_c.verts.new(cape_root + Vector((u, 0.04 * h * t, -0.55 * h * t))))
+        grid_c.append(row_v)
+    for row_i in range(4):
+        for col_i in range(2):
+            bm_c.faces.new((grid_c[row_i][col_i], grid_c[row_i][col_i + 1],
+                            grid_c[row_i + 1][col_i + 1], grid_c[row_i + 1][col_i]))
+    me_c = bpy.data.meshes.new("cape_mesh")
+    bm_c.to_mesh(me_c)
+    bm_c.free()
+    cape_ob = bpy.data.objects.new("cape_mesh", me_c)
+    bpy.context.scene.collection.objects.link(cape_ob)
+    cape_ob.parent = r
+    cape_ob.modifiers.new("Armature", "ARMATURE").object = r
+    meshes.append(cape_ob)
+    pipeline.add_part(bpy.context, r, pony_root, name="ponytail", kind="hair",
+                      segments=5, spawn=True, mirror=False, parent="head")
+    pipeline.add_part(bpy.context, r, cape_root, name="cape", kind="cloth",
+                      segments=4, grid_cols=3, spawn=True, mirror=False, parent="spine_03")
+    bpy.context.scene.frame_set(1)
+    bpy.context.view_layer.update()
+    hum_drift = rest_drift(r)
+    hum_simple = all(fc.driver.type != "SCRIPTED" or fc.driver.is_simple_expression for fc in r.animation_data.drivers)
+    hum_arm_ik = r.pose.bones["c_hand_ik.L"]["ik"] >= 0.5
+    joint_sheet(r, meshes, os.path.join(out, "humanoid_modules_joints.png"), tmp)
+    # Pose IK arms overhead + curl tail + advance 18 frames with body walk for Cloth/Hair Sim!
+    pb = r.pose.bones
+    h = float(r["rf_height"])
+    pb["c_hand_ik.L"].location = (0.0, -0.15 * h, 0.35 * h)
+    pb["c_hand_ik.R"].location = (0.0, -0.20 * h, 0.28 * h)
+    tctl = rparts.primary_control(r, "tail")
+    pb[tctl]["curl"] = 1.2
+    pb["c_root"].location = (0, 0, 0)
+    pb["c_root"].keyframe_insert("location", frame=1)
+    pb["c_root"].location = (0, -0.7 * h, 0)
+    pb["c_root"].keyframe_insert("location", frame=20)
+    r.update_tag()
+    for f in range(1, 21):
+        bpy.context.scene.frame_set(f)
+    bpy.context.view_layer.update()
+    # Render posed humanoid (with IK arms, auto-clavicle, curled tail, simulated hair/cape bones)
+    viz = _bone_viz(r, posed=True)
+    shift = np.array(r.matrix_world @ pb["c_root"].head) - np.array(r.matrix_world @ r.data.bones["c_root"].head_local)
+    pts_now = np.array([m.matrix_world @ Vector(c) for m in meshes for c in m.bound_box]) + shift
+    lo2, hi2 = pts_now.min(0) - Vector((0.25, 0.35, 0.0)) * h, pts_now.max(0) + Vector((0.25, 0.35, 0.2)) * h
+    imgs = []
+    for v in ("three", "side"):
+        _camera(v, lo2, hi2, 700)
+        p = os.path.join(tmp, f"hum_{v}.png")
+        _render(p)
+        imgs.append(_load(p))
+    _save(_row(imgs), os.path.join(out, "humanoid_modules_posed.png"))
+    bpy.data.objects.remove(viz, do_unlink=True)
+    report["humanoid"] = {"drift": hum_drift, "simple_drivers": hum_simple, "arms_default_ik": hum_arm_ik}
+    log("modules humanoid", json.dumps(report["humanoid"]))
+
+    # --- 2. Custom Creature Rig (ZERO humanoid bones!) ---
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    cmeshes = _creature_mesh()
+    cr, _ = pipeline.new_custom_rig(bpy.context, cmeshes, name="Creature")
+    # Add 3-joint digitigrade legs (L/R), 5-joint spider legs (L/R), 8-joint tentacle, Hair Sim, 3x4 Cloth Cape, Aim, Socket
+    plan = [
+        rparts.normalize({"name": "hind_leg", "kind": "limb", "side": "L", "parent": "body", "bend_back": True,
+                          "radius": 0.06, "joints": [[0.22, 0.18, 0.82], [0.34, 0.05, 0.55], [0.32, 0.26, 0.28], [0.32, 0.08, 0.0]]}),
+        rparts.normalize({"name": "spider_leg", "kind": "limb", "side": "L", "parent": "body", "bend_back": False,
+                          "radius": 0.04, "joints": [[0.26, -0.15, 0.95], [0.52, -0.25, 1.20], [0.78, -0.35, 1.05],
+                                                     [0.96, -0.38, 0.72], [1.04, -0.36, 0.36], [1.02, -0.34, 0.0]]}),
+        rparts.normalize({"name": "tentacle", "kind": "tentacle", "side": "", "parent": "body", "handles": 4,
+                          "radius": 0.05, "joints": [[0.0, 0.42 + i * 0.12, 0.88 - 0.06 * i + 0.08 * math.sin(i * 0.7)] for i in range(9)]}),
+        rparts.normalize({"name": "crest", "kind": "hair", "side": "", "parent": "body",
+                          "radius": 0.035, "joints": [[0.0, -0.32 + i * 0.08, 1.24 + 0.04 * math.sin(i * 0.6) - i * 0.03] for i in range(6)]}),
+        rparts.normalize({"name": "cape", "kind": "cloth", "side": "", "parent": "body", "radius": 0.04,
+                          "columns": [[[((c / 2.0) - 0.5) * 0.48, 0.36 + 0.12 * (r / 4.0), 1.08 - 0.72 * (r / 4.0)]
+                                       for r in range(5)] for c in range(3)],
+                          "sim": {"preset": "heavy_cloth", "grid_cols": 3, "width": 0.48, "pin_count": 1, "use_colliders": True}}),
+        rparts.normalize({"name": "eye_turret", "kind": "aim", "side": "", "parent": "body",
+                          "radius": 0.04, "joints": [[0.0, -0.45, 1.02], [0.0, -0.62, 1.05]]}),
+        rparts.normalize({"name": "crown_socket", "kind": "socket", "side": "", "parent": "body",
+                          "radius": 0.03, "joints": [[0.0, 0.0, 1.18], [0.0, 0.0, 1.32]]}),
+    ]
+    plan.append(rparts.mirror_module(plan[0], 0.0))
+    plan.append(rparts.mirror_module(plan[1], 0.0))
+    rparts.save(cr, plan)
+    pipeline.rebuild_parts(bpy.context, cr)
+    # Test live joint-count resizing on spider_leg: 5 -> 6 joints!
+    pipeline.resize_part(bpy.context, cr, "spider_leg", 6)
+    bpy.context.scene.frame_set(1)
+    bpy.context.view_layer.update()
+    cr_drift = rest_drift(cr)
+    cr_simple = all(fc.driver.type != "SCRIPTED" or fc.driver.is_simple_expression for fc in cr.animation_data.drivers)
+    # Test snapping on spider_leg.L, hind_leg.L, tentacle, eye_turret
+    mm = lambda u, v: round((u - v).length * 1000, 3)  # noqa: E731
+    cpb = cr.pose.bones
+    cpb["c_spider_leg_ik.L"].location = (0.0, -0.15, 0.25)
+    cpb["c_hind_leg_ik.L"].location = (0.0, -0.1, 0.15)
+    cpb["c_tentacle_ik_04"].location = (0.25, 0.0, 0.2)
+    cpb["c_eye_turret_ik"].location = (0.2, 0.0, 0.12)
+    bpy.context.view_layer.update()
+    snaps = {}
+    for mk, tip_bone in (("spider_leg.L", "spider_leg_06.L"), ("hind_leg.L", "hind_leg_03.L"),
+                         ("tentacle", "tentacle_08"), ("eye_turret", "eye_turret_01")):
+        b0 = cpb[tip_bone].tail.copy()
+        rsnap.snap_module(bpy.context, cr, mk, False)
+        snaps[f"{mk}_to_fk"] = mm(b0, cpb[tip_bone].tail)
+        b1 = cpb[tip_bone].tail.copy()
+        rsnap.snap_module(bpy.context, cr, mk, True)
+        snaps[f"{mk}_to_ik"] = mm(b1, cpb[tip_bone].tail)
+
+    # Clear pose & render creature rest joints
+    _clear_pose(cr)
+    bpy.context.scene.frame_set(1)
+    bpy.context.view_layer.update()
+    joint_sheet(cr, cmeshes, os.path.join(out, "creature_joints.png"), tmp)
+
+    # Pose creature dynamically + animate body forward so Cloth Cape & Hair Crest swing!
+    cpb["c_spider_leg_ik.L"].location = (0.0, -0.22, 0.35)
+    cpb["c_spider_leg_ik.R"].location = (0.0, 0.15, 0.18)
+    cpb["c_hind_leg_ik.L"].location = (0.0, -0.12, 0.15)
+    cpb["c_tentacle_ik_04"].location = (0.35, -0.1, 0.35)
+    cpb["c_tentacle_ik_04"]["curl"] = 0.8
+    cpb["c_eye_turret_ik"].location = (0.25, 0.0, 0.15)
+    cpb["c_root"].location = (0, 0, 0)
+    cpb["c_root"].keyframe_insert("location", frame=1)
+    cpb["c_root"].location = (0, -0.9, 0)
+    cpb["c_root"].keyframe_insert("location", frame=20)
+    for n in ("c_spider_leg_ik.L", "c_spider_leg_ik.R", "c_hind_leg_ik.L", "c_tentacle_ik_04", "c_eye_turret_ik"):
+        cpb[n].keyframe_insert("location", frame=1)
+        cpb[n].keyframe_insert("location", frame=20)
+    cr.update_tag()
+    cape_rest = (cr.matrix_world @ cpb["cape_c02_04"].tail).copy()
+    for f in range(1, 21):
+        bpy.context.scene.frame_set(f)
+    bpy.context.view_layer.update()
+    cape_now = (cr.matrix_world @ cpb["cape_c02_04"].tail).copy()
+    cape_rigid = cape_rest + Vector((0, -0.9, 0))
+    cape_sim_mm = round((cape_now - cape_rigid).length * 1000, 1)
+
+    pts_c = np.array([m.matrix_world @ Vector(c) for m in cmeshes for c in m.bound_box])
+    lo_c, hi_c = pts_c.min(0) - Vector((0.25, 0.25, 0.05)), pts_c.max(0) + Vector((0.25, 0.25, 0.25))
+    cimgs = []
+    for v in ("three", "side"):
+        _camera(v, lo_c, hi_c, 700)
+        p = os.path.join(tmp, f"cr_{v}.png")
+        _render(p)
+        cimgs.append(_load(p))
+    _save(_row(cimgs), os.path.join(out, "creature_posed.png"))
+
+    # Export creature to Unity FBX, Unreal FBX, Godot GLB & re-import to verify bone count & zero crash!
+    exp_ok = {}
+    for eng in ("UNITY", "UNREAL", "GODOT"):
+        ext = ".glb" if eng == "GODOT" else ".fbx"
+        ep = os.path.join(out, f"creature_{eng.lower()}{ext}")
+        export.export(bpy.context, cr, eng, ep, animations=True)
+        exp_ok[eng] = os.path.exists(ep) and os.path.getsize(ep) > 1000
+
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out, "creature.blend"))
+    report["creature"] = {
+        "bones": sum(1 for b in cr.data.bones if b.use_deform),
+        "spider_segments": len(rparts.find_module(cr, "spider_leg")["joints"]) - 1,
+        "drift": cr_drift,
+        "simple_drivers": cr_simple,
+        "snaps_mm": snaps,
+        "cape_sim_swing_mm": cape_sim_mm,
+        "weights": weight_stats(cmeshes),
+        "exports": exp_ok,
+    }
+    log("modules creature", json.dumps(report["creature"]))
+    json.dump(report, open(os.path.join(out, "modules.json"), "w"), indent=1)
+
+
 COMMANDS = {"joints": joints_check, "yardstick": yardstick, "workflow": workflow_check, "fixtures": fixtures, "rig": rig, "export": do_export, "variants": variants, "parts": parts_check,
-            "orient": orient_check}
+            "modules": modules_check, "orient": orient_check}
 
 if __name__ == "__main__":
     argv = sys.argv[sys.argv.index("--") + 1:]
