@@ -477,7 +477,7 @@ def new_custom_rig(context, objects=None, name="Custom", preset="custom", max_in
     short_lbl = short_names.get(preset, preset.capitalize())
     n_bones = sum(1 for b in arm.bones if b.use_deform)
     hint = "Mesh fitted — Adjust Joints" if meshes else "Adjust Joints to fit mesh"
-    summary = [f"{short_lbl}: {n_bones} bones, {len(preset_mods)} mods", hint]
+    summary = [f"{short_lbl}: {n_bones} bones, {len(preset_mods)} parts", hint]
     rig["rf_summary"] = "\n".join(summary)
     return rig, summary + lines
 

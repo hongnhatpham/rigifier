@@ -333,14 +333,18 @@ class View:
             _fill(_shape(kind, lx, ly + 3 * s, 3.5 * s), MUTED)
             _text(lx + 6 * s, ly, name, 9 * s, MUTED)
             lx += 40 * s
-        # The hovered control's name, above it.
+        # The hovered control's name, above it (or flipped below so it never covers the header row).
         if hover is not None and 0 < hover < len(self.parts) and self.parts[hover].dot is not None:
             d, cx, cy = self.parts[hover].dot
             label = picker.friendly(d.names[0])
             blf.size(FONT, 9.5 * s)
             tw, th = blf.dimensions(FONT, label)
             bx = min(max(cx - tw / 2 - 5 * s, x0 + 2 * s), x0 + w - tw - 12 * s)
+            header_bottom = self.tabs_box[1] - 4 * s
             by = cy + d.r * s + 7 * s
+            if by + th + 8 * s > header_bottom:
+                by = cy - d.r * s - th - 15 * s
+            by = max(y0 + 2 * s, min(by, header_bottom - th - 8 * s))
             _fill(_round_rect(bx, by, tw + 10 * s, th + 8 * s, 4 * s), (0.067, 0.067, 0.067, 0.95))
             _text(bx + 5 * s, by + 4 * s, label, 9.5 * s, TEXT)
         gpu.state.blend_set("NONE")

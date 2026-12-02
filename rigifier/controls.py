@@ -811,9 +811,9 @@ def _setup_pose(rig, scene, shapes, radii, height):
                 to_pinky = bones[f"pinky_01.{s}"].head_local - bones[f"index_01.{s}"].head_local
                 if to_pinky.length > 1e-6:
                     thumb_oppose_sign = 1.0 if tx_ax.dot(to_pinky) < 0 else -1.0
-            spread_coefs = {"index": 0.28, "middle": 0.05, "ring": -0.12, "pinky": -0.30}
-            thumb_curl_cfg = {1: (0.40, 32.0), 2: (0.55, 42.0), 3: (0.50, 42.0)}
-            finger_curl_deg = {1: 62.0, 2: 76.0, 3: 47.0}
+            spread_coefs = {"index": 0.34, "middle": 0.08, "ring": -0.15, "pinky": -0.36}
+            thumb_curl_cfg = {1: (0.50, 36.0), 2: (0.65, 48.0), 3: (0.55, 45.0)}
+            finger_curl_deg = {1: 78.0, 2: 96.0, 3: 68.0}
             for f in FINGER_BONES:
                 for i in (1, 2, 3):
                     mch = f"mch_{f}_0{i}_macro.{s}"
@@ -828,8 +828,8 @@ def _setup_pose(rig, scene, shapes, radii, height):
                             # YXZ applies Y pronation around the thumb shaft first (zero shift),
                             # then X flexion and Z opposition across the curled fingers.
                             pb[mch].rotation_mode = "YXZ"
-                            pron = thumb_oppose_sign * math.radians(55.0)
-                            opp = thumb_oppose_sign * math.radians(28.0)
+                            pron = thumb_oppose_sign * math.radians(62.0)
+                            opp = thumb_oppose_sign * math.radians(34.0)
                             _driver(pb[mch].driver_add("rotation_euler", 1), f"fist * {pron:.6f}", rig,
                                     {"fist": f'pose.bones["{hand_pose}"]["fist"]'})
                             _driver(pb[mch].driver_add("rotation_euler", 2), f"fist * {opp:.6f}", rig,
@@ -840,9 +840,18 @@ def _setup_pose(rig, scene, shapes, radii, height):
                                  "fist": f'pose.bones["{hand_pose}"]["fist"]'})
                     else:
                         ang = math.radians(finger_curl_deg[i])
-                        _driver(pb[mch].driver_add("rotation_euler", 0), f"-(fist + fcurl) * {ang:.6f}", rig,
-                                {"fist": f'pose.bones["{hand_pose}"]["fist"]',
-                                 "fcurl": f'pose.bones["{hand_pose}"]["{f}_curl"]'})
+                        if i >= 2:
+                            # Positive spread gently extends mid/tip joints so Spread opens the hand cleanly.
+                            ext = math.radians(14.0)
+                            _driver(pb[mch].driver_add("rotation_euler", 0),
+                                    f"-(fist + fcurl) * {ang:.6f} + max(spread, 0) * {ext:.6f}", rig,
+                                    {"fist": f'pose.bones["{hand_pose}"]["fist"]',
+                                     "fcurl": f'pose.bones["{hand_pose}"]["{f}_curl"]',
+                                     "spread": f'pose.bones["{hand_pose}"]["spread"]'})
+                        else:
+                            _driver(pb[mch].driver_add("rotation_euler", 0), f"-(fist + fcurl) * {ang:.6f}", rig,
+                                    {"fist": f'pose.bones["{hand_pose}"]["fist"]',
+                                     "fcurl": f'pose.bones["{hand_pose}"]["{f}_curl"]'})
                         if i == 1:
                             coef = spread_sign * spread_coefs[f]
                             _driver(pb[mch].driver_add("rotation_euler", 2), f"spread * {coef:.6f}", rig,

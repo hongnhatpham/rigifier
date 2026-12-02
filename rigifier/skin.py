@@ -2571,12 +2571,12 @@ def _face_lite_weights(W, P, rig, names, stiff, height, T=None):
         ax = np.abs(P[:, 0] - jh[0])
         # Keep mouth separation crisp at the lips, then widen the vertical falloff and gently lower
         # the transition plane onto the cheeks so opening the jaw stretches smoothly without a crease.
-        cheek_t = _smooth((ax - 0.22 * jaw_len) / max(0.38 * jaw_len, 1e-4 * height))
-        z_band = np.maximum((0.16 + 0.48 * cheek_t) * jaw_len, 1e-4 * height)
-        z_mid = (-0.04 - 0.18 * cheek_t) * jaw_len
+        cheek_t = _smooth((ax - 0.22 * jaw_len) / max(0.36 * jaw_len, 1e-4 * height))
+        z_band = np.maximum((0.18 + 0.68 * cheek_t) * jaw_len, 1e-4 * height)
+        z_mid = (-0.04 - 0.22 * cheek_t) * jaw_len
         fz = _smooth((z_mid + 0.5 * z_band - above) / z_band)
-        fy = _smooth((along - 0.10 * jaw_len) / max(0.55 * jaw_len, 1e-4 * height))
-        fx = 1.0 - _smooth((ax - 0.55 * jaw_len) / max(0.55 * jaw_len, 1e-4 * height))
+        fy = _smooth((along + 0.05 * jaw_len) / max(0.80 * jaw_len, 1e-4 * height))
+        fx = 1.0 - _smooth((ax - 0.50 * jaw_len) / max(0.65 * jaw_len, 1e-4 * height))
         head_share = W[:, head_j] / np.maximum(tot, 1e-12)
         fh = _smooth((head_share - 0.60) / 0.35)
         w_raw = np.where(on_head, fz * fy * fx, 0.0)
@@ -2590,10 +2590,10 @@ def _face_lite_weights(W, P, rig, names, stiff, height, T=None):
                 e = np.concatenate([e, e[:, ::-1]])
                 n = len(P)
                 deg = np.bincount(e[:, 0], minlength=n).astype(np.float64)
-                alpha = 0.5 * _smooth((ax - 0.18 * jaw_len) / max(0.14 * jaw_len, 1e-4 * height))
+                alpha = 0.65 * _smooth((ax - 0.16 * jaw_len) / max(0.14 * jaw_len, 1e-4 * height))
                 has = on_head & (deg > 0) & (alpha > 0.0)
                 if has.any():
-                    for _ in range(4):
+                    for _ in range(8):
                         avg = np.bincount(e[:, 0], weights=w_raw[e[:, 1]], minlength=n)
                         w_raw[has] = (1.0 - alpha[has]) * w_raw[has] + alpha[has] * (avg[has] / deg[has])
         w_jaw = w_raw * fh
