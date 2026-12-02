@@ -47,6 +47,11 @@ CHARACTERS = {
     "male_stylized_tiny": ("fixtures/male_stylized_tiny.blend", False, None, None),
     "male_stylized_tpose": ("fixtures/male_stylized_tpose.blend", False, "VARIANT", None),
     "rain": ("artists/rain_v3/x/Rain v3.3/rain_v3.2.blend", True, "ARTIST", None),
+    # Hong's own character builds (added 2026-11-11, key repin): no artist rig, so no joint answer.
+    "tnc_bk": ("tnc/tnc_bk.blend", False, None, None),
+    "tnc_full": ("tnc/tnc_full.blend", False, None, None),
+    "tnc_gen": ("tnc/tnc_gen.blend", False, None, None),
+    "tnc_solo": ("tnc/tnc_solo.blend", False, None, None),
     "cesium_man": ("yardstick/CesiumMan.glb", True, "ARTIST", None),
     "brain_stem": ("yardstick/BrainStem.glb", True, None, None),  # a robot: no joint names to map
     "q_knight_golden_female": ("artists/q_knight_golden_female/model.glb", True, "ARTIST", None),
@@ -187,6 +192,10 @@ CRUMPLE_TOTAL, CRUMPLE_POSE, CRUMPLE_FLOOR = 1.25, 2.0, 1.0
 # 0.5% of height deep). Added 2026-11-09 (key 18): no check saw clothing and body pass through each
 # other, so skin rules that let go of weights were graded only on tears.
 PIERCE_TOTAL, PIERCE_POSE, PIERCE_FLOOR, PIERCE_DEPTH_FLOOR = 1.25, 2.0, 1.0, 0.005
+# Repinned (added 2026-11-11, key repin; DECISIONS.md: the user repins joints after the click, and
+# the skin and controls are judged there): a knee or elbow folds the way a body does by at least
+# this share of height when its IK target comes in (tools/bl.py bend_check).
+REPIN_MIN_BEND = 0.005
 
 
 def pierce_refs(path):
@@ -227,6 +236,13 @@ def rows(name, source, artist, joints, props, crumple=None, posed=False, pierce=
         out.append({"id": f"{name}/interpenetration", **base, "check": "interpenetration", "ref": pierce[0],
                     "total": PIERCE_TOTAL, "pose_growth": PIERCE_POSE, "floor": pierce[1]})
     out += [{"id": f"{name}/{c}", **base, "check": c} for c in (("weights",) if posed else ("weights", "controls", "export"))]
+    out.append({"id": f"{name}/repin", **base, "check": "repin", "repin_poses": list(base.get("poses", POSES)),
+                "pose_lines": POSE_LINES, "min_bend": REPIN_MIN_BEND,
+                # Against the accepted version, as the one-click cases (none for a new character).
+                "crumple": {"ref": crumple[0], "total": CRUMPLE_TOTAL, "pose_growth": CRUMPLE_POSE,
+                            "floor": crumple[1]} if crumple and not posed else None,
+                "interpenetration": {"ref": pierce[0], "total": PIERCE_TOTAL, "pose_growth": PIERCE_POSE,
+                                     "floor": pierce[1]} if pierce else None})
     if joints:
         # The stylized bodies' variants took their answer from an old Rigifier rig that set the hips
         # 4% of height below where the legs join the body (the realistic answers sit at the join,
@@ -252,11 +268,17 @@ def rows(name, source, artist, joints, props, crumple=None, posed=False, pierce=
 if __name__ == "__main__":
     crumple = crumple_refs(os.path.join(HERE, "reference.json"))
     pierce = pierce_refs(os.path.join(HERE, "reference.json"))
-    visible = [r for name, spec in CHARACTERS.items()
-               for r in rows(name, *spec, crumple.get(name), posed=name in POSED, pierce=pierce.get(name))]
+    every = [r for name, spec in CHARACTERS.items()
+             for r in rows(name, *spec, crumple.get(name), posed=name in POSED, pierce=pierce.get(name))]
+    # The repin cases are a report beside the headline, not part of the key (headline.py judges them
+    # from the cached measurements): repin.jsonl, which the bench does not read, so they stay out of
+    # its case score and failure list.
+    visible = [r for r in every if r["check"] != "repin"]
     with open(os.path.join(HERE, "cases.jsonl"), "w", encoding="utf-8") as f:
         f.write("".join(json.dumps(r) + "\n" for r in visible))
-    print(len(visible), "visible cases,", len(CHARACTERS), "characters")
+    with open(os.path.join(HERE, "repin.jsonl"), "w", encoding="utf-8") as f:
+        f.write("".join(json.dumps(r) + "\n" for r in every if r["check"] == "repin"))
+    print(len(visible), "visible cases,", len(CHARACTERS), "characters, and their repin reports")
     lead = os.path.join(LEAD, "hidden_characters.json")
     if os.path.exists(lead):  # the lead's own copy of the suite, with the held-out cases, outside the repo
         import shutil
@@ -271,5 +293,7 @@ if __name__ == "__main__":
         shutil.copy(os.path.join(HERE, "cases.jsonl"), suite)
         shutil.copy(os.path.join(HERE, "suite.json"), suite)
         with open(os.path.join(suite, "hidden.jsonl"), "w", encoding="utf-8") as f:
-            f.write("".join(json.dumps(r) + "\n" for r in hidden))
+            f.write("".join(json.dumps(r) + "\n" for r in hidden if r["check"] != "repin"))
+        with open(os.path.join(suite, "hidden_repin.jsonl"), "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in hidden if r["check"] == "repin"))
         print(len(hidden), "hidden cases,", len(held), "characters, in", suite)

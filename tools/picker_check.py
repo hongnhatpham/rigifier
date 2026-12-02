@@ -325,6 +325,51 @@ def panel_shot(ctx):
     shot("picker_panel.png")
 
 
+@step_fn
+def foot(ctx):  # the foot's IK control selected: its Roll, Bank, Toe Break and Stretch sliders
+    addon("picker").select(rig(), ["c_foot_ik.L"])
+    rig().data.bones.active = rig().data.bones["c_foot_ik.L"]
+    for r in ctx["area"].regions:
+        r.tag_redraw()
+
+
+@step_fn
+def foot_shot(ctx):
+    check("the foot control shows a Stretch slider", "stretch" in rig().pose.bones["c_foot_ik.L"])
+    shot("picker_foot_panel.png")
+
+
+@step_fn
+def adjust(ctx):  # Adjust Joints: Apply Joints and the Knees / Elbows Bend Back toggles
+    with bpy.context.temp_override(**ctx):
+        bpy.ops.object.mode_set(mode="POSE")
+        bpy.ops.rigifier.edit_joints()
+    for r in ctx["area"].regions:
+        r.tag_redraw()
+
+
+@step_fn
+def adjust_shot(ctx):
+    check("Adjust Joints offers the bend toggles", "rf_knees_back" in rig() and "rf_elbows_back" in rig())
+    shot("picker_adjust_joints.png")
+    tip = rig().id_properties_ui("rf_knees_back").as_dict().get("description", "")
+    check("the bend toggle's tooltip says it takes effect on Apply Joints", "Apply Joints" in tip)
+    foot = rig().pose.bones["c_foot_ik.L"]
+    tip = foot.id_properties_ui("stretch").as_dict().get("description", "")
+    check("the Stretch slider's tooltip says what 1 and 0 do", "1:" in tip and "0:" in tip)
+    rig()["rf_knees_back"] = not rig()["rf_knees_back"]  # ticked but not yet applied
+    for r in ctx["area"].regions:
+        r.tag_redraw()
+
+
+@step_fn
+def pending_shot(ctx):
+    shot("picker_adjust_pending.png")
+    rig()["rf_knees_back"] = not rig()["rf_knees_back"]
+    with bpy.context.temp_override(**ctx):
+        bpy.ops.object.mode_set(mode="OBJECT")
+
+
 def tick():
     s = state["step"]
     state["step"] += 1

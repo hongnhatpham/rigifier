@@ -371,7 +371,7 @@ def shoulder_line(rig, P, s, keep=None):
     nh, nt = np.array(mw @ pb["neck"].head), np.array(mw @ pb["neck"].tail)
     J = np.array(mw @ pb[f"upperarm.{s}"].head)
     body = (np.abs(P[:, 1] - nh[1]) < 0.15 * h) & (P[:, 2] < nt[2] + 0.15 * h)
-    if keep is not None:
+    if keep is not None and len(keep) == len(P):  # a mesh with a subdivision modifier has more points posed
         body &= keep
     # Step outward from the neck's axis in strips 0.6% of the height wide, reading the top edge.
     step = 0.006 * h
