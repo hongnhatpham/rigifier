@@ -737,16 +737,61 @@ def _key_stretch(rig):
 
 def _stretch_reference(rig, engine):
     """At STRETCH_FRAME: each exported deform bone's world scale (its three values sorted: files may
-    turn a bone's axes) and the skinned meshes' deformed points, to compare with what an engine's
+    turn a bone's axes) and the stretched leg's deformed skin, to compare with what an engine's
     file plays back. Heads are compared every frame already; FBX keeps no bone length, so a tail is
-    checked as the next bone's head or, for a leaf, through the skin it moves."""
+    checked as the next bone's head or, for a leaf, through the skin it moves.
+
+    Evaluated with the same modifier order the exporter writes (for glTF with shape keys, modifiers
+    are not applied; otherwise non-Armature modifiers bake at rest before Armature deforms) and
+    sampled on the stretched leg so an unrelated glTF 4-weight clamp at the pelvis does not trigger."""
     from rigifier.skeleton import ROLE, engine_name
     folded = ("forearm_twist", "upperarm_swing", "thigh_swing") if engine in ("UNITY", "GODOT") else ()
     bpy.context.scene.frame_set(STRETCH_FRAME)
     bpy.context.view_layer.update()
     scales = {engine_name(b[ROLE], engine): sorted((rig.matrix_world @ rig.pose.bones[b.name].matrix).to_scale())
               for b in rig.data.bones if b.use_deform and not b[ROLE].startswith(folded)}
-    return {"frame": STRETCH_FRAME, "scales": scales, "points": _deformed_points(pipeline.skinned_meshes(rig))}
+    meshes = pipeline.skinned_meshes(rig)
+    shape_keys = any(m.data.shape_keys for m in meshes)
+    saved = []
+    try:
+        for m in meshes:
+            if engine == "GODOT" and shape_keys:
+                for md in m.modifiers:
+                    if md.type != "ARMATURE" and md.show_viewport:
+                        saved.append(("vis", m, md, md.show_viewport))
+                        md.show_viewport = False
+            else:
+                arms = [i for i, md in enumerate(m.modifiers) if md.type == "ARMATURE"]
+                if arms and arms[-1] < len(m.modifiers) - 1:
+                    idx = arms[-1]
+                    saved.append(("move", m, m.modifiers[idx].name, idx))
+                    m.modifiers.move(idx, len(m.modifiers) - 1)
+        if saved:
+            bpy.context.view_layer.update()
+        pts = _deformed_points(meshes)
+    finally:
+        for rec in reversed(saved):
+            if rec[0] == "vis":
+                rec[2].show_viewport = rec[3]
+            else:
+                m, mname, idx = rec[1], rec[2], rec[3]
+                m.modifiers.move(list(m.modifiers).index(m.modifiers[mname]), idx)
+        if saved:
+            bpy.context.view_layer.update()
+    if len(pts) and "thigh.L" in rig.pose.bones and "shin.L" in rig.pose.bones:
+        hip = np.array(rig.matrix_world @ rig.pose.bones["thigh.L"].head)
+        ank = np.array(rig.matrix_world @ rig.pose.bones["shin.L"].tail)
+        d = ank - hip
+        L = float(np.linalg.norm(d))
+        if L > 1e-6:
+            u = d / L
+            rel = pts - hip
+            along = rel @ u
+            perp = np.linalg.norm(rel - np.outer(along, u), axis=1)
+            leg = (along > 0.05 * L) & (along < 1.35 * L) & (perp < 0.5 * L)
+            if leg.sum() >= 20:
+                pts = pts[leg]
+    return {"frame": STRETCH_FRAME, "scales": scales, "points": pts}
 
 
 def _deformed_points(meshes):
