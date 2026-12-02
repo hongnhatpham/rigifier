@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import math
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -372,12 +373,48 @@ def mech_collection(scene):
     return coll
 
 
+def rig_id(rig) -> str:
+    """Return a stable per-rig ID stored in `rig['rf_id']`, generating one if absent."""
+    rid = rig.get("rf_id")
+    if not rid:
+        rid = uuid.uuid4().hex[:12]
+        rig["rf_id"] = rid
+    return str(rid)
+
+
+def is_owned_by(ob, rig) -> bool:
+    """Return True if auxiliary object `ob` belongs to `rig` (survives rig renames)."""
+    if ob is None or rig is None:
+        return False
+    oid = ob.get("rf_owner_id")
+    if oid:
+        return str(oid) == rig_id(rig)
+    return ob.get("rf_owner") == rig.name
+
+
+def tag_aux(ob, rig, mod: dict | None = None) -> None:
+    """Tag an auxiliary object with stable rig ownership (`rf_owner_id`, `rf_owner`, optional `rf_mod`)."""
+    ob["rf_owner_id"] = rig_id(rig)
+    ob["rf_owner"] = rig.name
+    if mod is not None:
+        ob[MOD_TAG] = mod_key(normalize(mod))
+
+
+def find_sim_proxies(rig) -> list:
+    """Return all Cloth/Hair simulation proxy mesh objects owned by `rig` (rename-proof)."""
+    return [
+        ob for ob in bpy.data.objects
+        if ob.type == "MESH"
+        and is_owned_by(ob, rig)
+        and (ob.get("rf_sim_proxy") == 1 or ob.name.startswith("RF_SIM_"))
+    ]
+
+
 def cleanup_aux(rig, keep_names: set[str] | None = None) -> None:
-    """Remove auxiliary curve/proxy objects created by Rigifier modules for `rig`."""
+    """Remove auxiliary curve/proxy/collider objects created by Rigifier modules for `rig`."""
     keep = keep_names or set()
-    owner = rig.name
     for ob in list(bpy.data.objects):
-        if ob.get("rf_owner") == owner and ob.name not in keep:
+        if is_owned_by(ob, rig) and ob.name not in keep:
             data = ob.data
             bpy.data.objects.remove(ob, do_unlink=True)
             if data is not None and data.users == 0:

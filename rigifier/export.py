@@ -1,18 +1,23 @@
 """Export a rigged character the way each engine wants it, with no settings to learn.
 
-Only the deform skeleton goes out, named after the engine's humanoid profile, with every action
-baked (controls and IK are Blender-only). Names are swapped in for the export and back after, so
-the Blender file never changes.
+Only the deform skeleton goes out, with every action baked (controls and IK are Blender-only).
+Names are swapped in for the export and back after, so the Blender file never changes.
 
-- Unity: FBX, FBX Units Scale, no leaf bones. In Unity set Rig > Animation Type to Humanoid; the
-  avatar maps itself because bones carry Unity's own humanoid names.
-- Unreal: FBX, FBX Units Scale, the armature named "Armature" (Unreal drops that node, so the
-  real `root` bone is the skeleton root, ready for root motion), UE mannequin bone names.
-- Godot: GLB with Godot's SkeletonProfileHumanoid names, so the BoneMap fills itself in.
+Profiles:
+- `"AUTO"` (default): uses `"GENERIC"` for custom/creature rigs (`rig.get("rf_kind")` set or no
+  `"pelvis"` bone), and `"HUMANOID"` for standard humanoids.
+- `"HUMANOID"`:
+  - Unity: FBX, FBX Units Scale, no leaf bones, Unity Humanoid names.
+  - Unreal: FBX, FBX Units Scale, armature named "Armature" (so `root` is skeleton root), UE names.
+  - Godot: GLB with Godot's SkeletonProfileHumanoid names.
+- `"GENERIC"`:
+  - Preserves readable custom/creature deform bone names (converting `.L`/`.R` to `_l`/`_r`),
+    never folds humanoid helper bones, and emits generic skeleton import tips.
 """
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import os
 
 import bpy
@@ -30,11 +35,28 @@ def default_path(rig, engine):
     return os.path.join(folder, f"{bpy.path.clean_name(base)}_{engine.lower()}{EXT[engine]}")
 
 
+def generic_bone_name(name: str) -> str:
+    """Engine-friendly deform bone name for custom/creature rigs (`.L`/`.R` -> `_l`/`_r`)."""
+    if name.endswith((".L", ".R")):
+        return f"{name[:-2]}_{name[-1].lower()}"
+    return name
+
+
+def resolve_profile(rig, profile: str = "AUTO") -> str:
+    """Resolve `"AUTO"` into `"GENERIC"` (custom/creature) or `"HUMANOID"`."""
+    prof = (profile or "AUTO").upper()
+    if prof == "AUTO":
+        return "GENERIC" if (rig.get("rf_kind") or "pelvis" not in rig.data.bones) else "HUMANOID"
+    if prof not in ("HUMANOID", "GENERIC"):
+        raise ValueError(f"Unknown export profile: {profile!r} (expected 'AUTO', 'HUMANOID', or 'GENERIC')")
+    return prof
+
+
 class _Renamed:
     """Swap deform bones (and for Unreal the armature) to engine names, and back on exit."""
 
-    def __init__(self, rig, engine):
-        self.rig, self.engine = rig, engine
+    def __init__(self, rig, engine, profile="HUMANOID"):
+        self.rig, self.engine, self.profile = rig, engine, profile
         self.bones = []
         self.obj = None
         self.moved = []  # other datablocks renamed out of the way, put back on exit
@@ -43,11 +65,17 @@ class _Renamed:
         rig = self.rig
         plan = []
         for b in rig.data.bones:
-            role = b.get(ROLE)
-            if b.use_deform and role:
+            if not b.use_deform:
+                continue
+            if self.profile == "GENERIC":
+                new = generic_bone_name(b.name)
+            else:
+                role = b.get(ROLE)
+                if not role:
+                    continue
                 new = engine_name(role, self.engine)
-                if new != b.name:
-                    plan.append((b, b.name, new))
+            if new != b.name:
+                plan.append((b, b.name, new))
         # Check every target name before touching anything, so a clash never leaves a half-renamed rig.
         moving = {b.name for b, _, _ in plan}
         for _, _, new in plan:
@@ -81,8 +109,134 @@ class _Renamed:
         return False
 
 
-def export(context, rig, engine, filepath, animations=True):
+def _sim_proxies(rig):
+    """Find Cloth/Hair simulation proxy meshes owned by `rig` (rename-proof via `rf_owner_id`)."""
+    rid = rig.get("rf_id")
+    proxies = []
+    for ob in bpy.data.objects:
+        if ob.type != "MESH":
+            continue
+        is_proxy = bool(ob.get("rf_sim_proxy") == 1 or ob.name.startswith("RF_SIM_"))
+        if not is_proxy:
+            continue
+        owner_id = ob.get("rf_owner_id")
+        if rid is not None and owner_id is not None:
+            owned = (owner_id == rid)
+        else:
+            owned = (ob.get("rf_owner") == rig.name or ob.parent == rig)
+        if owned:
+            proxies.append(ob)
+    return proxies
+
+
+@contextmanager
+def _warm_sim_caches(context, rig, actions, proxies):
+    """Warm up Cloth/Hair simulation caches from `point_cache.frame_start` through each clip's end
+    before FBX/GLB bakes deform bone transforms.
+
+    For a single clip, temporarily bakes unbaked point caches over `[min(cache_start, f0), f1]`
+    so glTF's `export_rest_position_armature=True` toggle cannot invalidate the dynamic cache, then
+    frees the temporary bake and restores original cache ranges on exit.
+    """
+    if not actions or not proxies:
+        yield
+        return
+    cloth_caches = [
+        (ob, md.point_cache)
+        for ob in proxies
+        for md in ob.modifiers
+        if md.type == "CLOTH" and getattr(md, "point_cache", None) is not None
+    ]
+    if not cloth_caches:
+        yield
+        return
+
+    ad = rig.animation_data
+    nla_tracks = list(ad.nla_tracks) if ad else []
+    saved_mutes = [(tr, tr.mute) for tr in nla_tracks]
+    saved_ranges = [(ob, pc, pc.frame_start, pc.frame_end, pc.is_baked) for ob, pc in cloth_caches]
+
+    # Collect per-clip (track_or_None, f0, f1) spans from active NLA strips (or actions directly).
+    clips = []
+    seen_acts = set()
+    for tr in nla_tracks:
+        if tr.mute:
+            continue
+        for st in tr.strips:
+            if st.action and not st.mute:
+                seen_acts.add(st.action)
+                clips.append((tr, int(st.frame_start), int(st.frame_end)))
+    for act in actions:
+        if act not in seen_acts:
+            clips.append((None, int(act.frame_range[0]), int(act.frame_range[1])))
+
+    if not clips:
+        yield
+        return
+
+    temp_baked = []
+    try:
+        cache_min = min(pc.frame_start for _, pc in cloth_caches)
+        if len(clips) == 1:
+            _, f0, f1 = clips[0]
+            start = min(cache_min, f0)
+            for ob, pc in cloth_caches:
+                if pc.is_baked:
+                    continue
+                pc.frame_start = start
+                pc.frame_end = max(f1, start + 1)
+                context.scene.frame_set(start)
+                baked_ok = False
+                try:
+                    with context.temp_override(scene=context.scene, active_object=ob, point_cache=pc):
+                        bpy.ops.ptcache.bake(bake=True)
+                    baked_ok = pc.is_baked
+                except Exception:  # noqa: BLE001
+                    baked_ok = False
+                if baked_ok:
+                    temp_baked.append((ob, pc))
+                else:
+                    for f in range(start, f1 + 1):
+                        context.scene.frame_set(f)
+        else:
+            max_end = max(f1 for _, _, f1 in clips)
+            for _, pc in cloth_caches:
+                if pc.frame_end < max_end:
+                    pc.frame_end = max_end
+            for clip_idx, (tr, f0, f1) in enumerate(clips):
+                if tr is not None:
+                    for other_tr, _ in saved_mutes:
+                        other_tr.mute = (other_tr != tr)
+                start = min(cache_min, f0)
+                if clip_idx > 0:
+                    for ob, pc in cloth_caches:
+                        if not pc.is_baked:
+                            pc.frame_start = start
+                            ob.update_tag(refresh={"DATA"})
+                for f in range(start, f1 + 1):
+                    context.scene.frame_set(f)
+            for tr, was_muted in saved_mutes:
+                tr.mute = was_muted
+        yield
+    finally:
+        for ob, pc in temp_baked:
+            try:
+                with context.temp_override(scene=context.scene, active_object=ob, point_cache=pc):
+                    bpy.ops.ptcache.free_bake()
+            except Exception:  # noqa: BLE001
+                pass
+        for tr, was_muted in saved_mutes:
+            tr.mute = was_muted
+        for _, pc, c0, c1, _ in saved_ranges:
+            if pc.frame_start != c0:
+                pc.frame_start = c0
+            if pc.frame_end != c1:
+                pc.frame_end = c1
+
+
+def export(context, rig, engine, filepath, animations=True, profile="AUTO"):
     """Write the character for `engine` to `filepath`. Returns a short report."""
+    prof = resolve_profile(rig, profile)
     filepath = bpy.path.ensure_ext(bpy.path.abspath(filepath), EXT[engine])
     os.makedirs(os.path.dirname(filepath) or ".", exist_ok=True)
     meshes = skinned_meshes(rig)
@@ -108,14 +262,8 @@ def export(context, rig, engine, filepath, animations=True):
     context.view_layer.objects.active = rig
     actions = rig_actions(rig) if animations else []
     shape_keys = any(m.data.shape_keys for m in meshes)
+    sim_proxies = _sim_proxies(rig)
     tracks = _clip_tracks(rig, actions)
-    # If this rig has cloth/hair simulation modules and animations, step through once so the
-    # Blender Cloth cache is populated before FBX/GLB bakes deform bone transforms.
-    if actions and any(o.get("rf_owner") == rig.name and o.name.startswith("RF_SIM_") for o in bpy.data.objects):
-        f0 = min(int(a.frame_range[0]) for a in actions)
-        f1 = max(int(a.frame_range[1]) for a in actions)
-        for f in range(f0, f1 + 1):
-            context.scene.frame_set(f)
     folded = None
     # Build animates faces appearing, which no engine plays (at the first frame it shows none):
     # the file gets the whole mesh.
@@ -123,9 +271,9 @@ def export(context, rig, engine, filepath, animations=True):
     for m, _, _ in built:
         m.show_viewport = m.show_render = False
     try:
-        if engine in ("UNITY", "GODOT"):
+        if prof == "HUMANOID" and engine in ("UNITY", "GODOT"):
             folded = _fold_twist(rig, meshes)
-        with _Renamed(rig, engine):
+        with _warm_sim_caches(context, rig, actions, sim_proxies), _Renamed(rig, engine, profile=prof):
             if engine in ("UNITY", "UNREAL"):
                 bpy.ops.export_scene.fbx(
                     filepath=filepath,
@@ -181,7 +329,7 @@ def export(context, rig, engine, filepath, animations=True):
     n_bones = sum(1 for b in rig.data.bones if b.use_deform)
     clips = len(actions) if animations else 0
     lines = [f"Exported to {filepath}", f"{os.path.basename(filepath)}: {n_bones} bones, {clips} clip(s)"]
-    lines += TIPS[engine]
+    lines += GENERIC_TIPS[engine] if prof == "GENERIC" else TIPS[engine]
     return lines
 
 
@@ -330,8 +478,9 @@ def _clip_tracks(rig, actions):
         tr = ad.nla_tracks.new()
         tr.name = act.name
         st = tr.strips.new(act.name, int(act.frame_range[0]), act)
-        if hasattr(st, "action_slot") and st.action_slot is None and len(act.slots):
-            st.action_slot = act.slots[0]
+        slots = getattr(act, "slots", ())
+        if hasattr(st, "action_slot") and st.action_slot is None and len(slots):
+            st.action_slot = slots[0]
         made.append(tr)
     rig["rf_export_action"] = ad.action.name if ad.action else ""
     slot = getattr(ad, "action_slot", None)
@@ -348,11 +497,12 @@ def _remove_tracks(rig, tracks):
     if prev and prev in bpy.data.actions:
         ad.action = bpy.data.actions[prev]
         if hasattr(ad, "action_slot"):
-            slot = next((sl for sl in ad.action.slots if sl.identifier == rig.get("rf_export_slot")), None)
+            slots = getattr(ad.action, "slots", ())
+            slot = next((sl for sl in slots if sl.identifier == rig.get("rf_export_slot")), None)
             if slot is not None:
                 ad.action_slot = slot
-            elif ad.action_slot is None and len(ad.action.slots):
-                ad.action_slot = ad.action.slots[0]
+            elif ad.action_slot is None and len(slots):
+                ad.action_slot = slots[0]
     for k in ("rf_export_action", "rf_export_slot"):
         if k in rig:
             del rig[k]
@@ -364,4 +514,10 @@ TIPS = {
     # retargeting leaves extra bones still, FOLDS) and kept for Unreal, which plays them as keyed.
     "UNREAL": ["Unreal: import as Skeletal Mesh", "UE mannequin clips retarget by name"],
     "GODOT": ["Godot: Advanced Import > Skeleton3D", "Bone Map: SkeletonProfileHumanoid"],
+}
+
+GENERIC_TIPS = {
+    "UNITY": ["Unity: Rig > Animation Type: Generic", "Root node: root (custom skeleton preserved)"],
+    "UNREAL": ["Unreal: import as Skeletal Mesh (new Skeleton)", "Custom bones and animations baked"],
+    "GODOT": ["Godot: import as Skeleton3D (Generic)", "No BoneMap needed (custom skeleton preserved)"],
 }

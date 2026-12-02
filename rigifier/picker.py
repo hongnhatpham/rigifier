@@ -45,13 +45,13 @@ def base_of(name):
 
 
 def is_finger(name):
-    return base_of(name).split("_0")[0] in FINGER_BONES
+    return base_of(name).split("_0")[0] in FINGER_BONES or base_of(name) == "hand_pose"
 
 
 def kind_of(name):
     if name == "c_root":
         return "ROOT"
-    if name in ("c_hips", "c_body") or name.endswith("_sim"):
+    if name in ("c_hips", "c_body") or name.endswith("_sim") or base_of(name) == "hand_pose":
         return "HIPS"
     if "pole" in name:
         return "POLE"
@@ -74,6 +74,7 @@ def short(name):
     """A label that fits a small button: 'Hand IK', 'Shin', 'Ear 2'."""
     b = base_of(name)
     special = {"root": "Root", "hips": "Hips", "pelvis": "Pelvis", "neck": "Neck", "head": "Head",
+               "jaw": "Jaw", "eyelid_upper": "LidU", "eyelid_lower": "LidL", "hand_pose": "Pose",
                "spine_01": "Spine", "spine_02": "Spine", "spine_03": "Chest", "clavicle": "Clav",
                "upperarm_fk": "Arm", "forearm_fk": "Fore", "hand_fk": "Hand", "hand_ik": "IK",
                "arm_pole": "Pole", "thigh_fk": "Thigh", "shin_fk": "Shin", "foot_fk": "Foot",
@@ -287,8 +288,13 @@ def _relax(dots, w, h, mirror_x=None):
 
 
 def body_map(rig, surf):
-    """The whole body seen from the front, every control but the fingers."""
+    """The whole body seen from the front, every control but the fingers.
+    On dense creature rigs (many custom modules), inactive FK dots stay hidden so IK/Pole/Sim
+    controls remain uncluttered and easy to click."""
     names = [n for n in controls_of(rig) if not is_finger(n)]
+    dense = len(names) > 36
+    if dense:
+        names = [n for n in names if live(rig, n) or n in ("c_root", "c_body")]
     bones = rig.data.bones
     pts = [np.array([[bones[n].head_local.x, bones[n].head_local.z] for n in names])]
     pts += [co[:, [0, 2]] for co, _ in surf]
@@ -312,7 +318,7 @@ def body_map(rig, surf):
         if kind == "ROOT":
             continue
         x, y = px(np.array([[bones[n].head_local.x, bones[n].head_local.z]]))[0]
-        small = _part_of(rig, n) or base_of(n) == "eye"
+        small = dense or _part_of(rig, n) or base_of(n) in ("eye", "eyelid_upper", "eyelid_lower", "jaw")
         r = RADIUS["SMALL"] if small else RADIUS.get(kind, RADIUS["FK"])
         heavy = kind in ("FK", "HIPS") and not small
         dots.append(Dot([n], x, y, kind, side_of(n), r, 0.15 if heavy else 1.0))
@@ -352,7 +358,7 @@ def hand_map(rig, surf, s, w, h):
     names = [n for n in controls_of(rig) if is_finger(n) and side_of(n) == s]
     names += [n for n in (f"c_hand_fk.{s}", f"c_hand_ik.{s}") if n in bones]
     tips = [np.array(bones[f"{base_of(n)}.{s}"].tail_local) for n in names
-            if is_finger(n) and f"{base_of(n)}.{s}" in bones]
+            if is_finger(n) and base_of(n) != "hand_pose" and f"{base_of(n)}.{s}" in bones]
     P = np.array([np.array(bones[n].head_local) for n in names] + tips) - o
     thumb = f"c_thumb_01.{s}"
     tx = (np.array(bones[thumb].head_local) - o) @ x if thumb in bones else -1.0
@@ -517,7 +523,8 @@ class RIGIFIER_OT_reset_selected(bpy.types.Operator):
         return {"FINISHED"}
 
 
-MIRROR_PROPS = ("curl", "roll", "bank", "roll_break", "stretch", "sim", "follow")
+MIRROR_PROPS = ("curl", "roll", "bank", "roll_break", "stretch", "sim", "follow",
+                "fist", "spread", "thumb_curl", "index_curl", "middle_curl", "ring_curl", "pinky_curl")
 
 
 def mirror(rig, names):
@@ -621,7 +628,8 @@ class PickerState(bpy.types.PropertyGroup):
 # FK chains outside, IK and poles inside. "{}" is the side.
 PANEL_ROWS = (
     (None, None, "c_head", None, None),
-    (None, "c_eye.R", "c_neck", "c_eye.L", None),
+    ("c_eyelid_upper.R", "c_eye.R", "c_jaw", "c_eye.L", "c_eyelid_upper.L"),
+    ("c_eyelid_lower.R", None, "c_neck", None, "c_eyelid_lower.L"),
     ("c_upperarm_fk.R", "c_clavicle.R", "c_spine_03", "c_clavicle.L", "c_upperarm_fk.L"),
     ("c_forearm_fk.R", "c_arm_pole.R", "c_spine_02", "c_arm_pole.L", "c_forearm_fk.L"),
     ("c_hand_fk.R", "c_hand_ik.R", "c_spine_01", "c_hand_ik.L", "c_hand_fk.L"),

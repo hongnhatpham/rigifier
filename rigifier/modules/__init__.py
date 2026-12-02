@@ -46,6 +46,7 @@ from .base import (
 )
 
 _HANDLERS: dict[str, Any] = {}
+_BUILTINS_LOADED: bool = False
 
 
 def register_handler(kind: str, handler) -> None:
@@ -54,7 +55,9 @@ def register_handler(kind: str, handler) -> None:
 
 def handler_for(kind: str):
     """Return the module handler for `kind`, importing built-in modules lazily on first use."""
-    if not _HANDLERS:
+    global _BUILTINS_LOADED
+    if not _BUILTINS_LOADED:
+        _BUILTINS_LOADED = True
         _load_builtins()
     return _HANDLERS.get(kind) or _HANDLERS.get("tentacle")
 

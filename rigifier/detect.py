@@ -899,6 +899,7 @@ def detect(V, T, fingers=True):
     eyes = _eyes(b, cx, J["head"][2], top_z)
     if eyes:
         J.update(eyes)
+    J.update(_face_lite(b, cx, J))
 
     # Facing: toes should stick out further in front of the shin than the heel does behind it (from
     # the shin, not the ankle: a shoe is about as long in front of its ankle slice's middle as
@@ -927,6 +928,7 @@ def detect(V, T, fingers=True):
         "facing": facing,
         "fingers": sorted({k.split("_")[0] for k in J if k.split("_")[0] in FINGERS}),
         "eyes": "eye.L" in J,
+        "face_lite": "jaw" in J,
         "arms": not no_arms,
         "regions": {k: (np.concatenate(v) if isinstance(v, list) else v) for k, v in b.regions.items()
                     if len(v)},
@@ -1201,6 +1203,35 @@ def _eyes(b, cx, head_z, top_z):
     for side, p in (("L", c), ("R", _mirror(c, cx))):
         out[f"eye.{side}"] = p
         out[f"eye_end.{side}"] = p + np.array([0.0, -0.6 * size, 0.0])
+    return out
+
+
+def _face_lite(b, cx, J):
+    """Jaw and upper/lower eyelids from the head geometry and detected eyeballs."""
+    out = {}
+    if "head" in J and "head_top" in J:
+        head_z = float(J["head"][2])
+        top_z = float(J["head_top"][2])
+        neck_y = float(J["head"][1])
+        head_h = top_z - head_z
+        if head_h > 1e-6:
+            q = b.pts(cx - 0.25 * head_h, cx + 0.25 * head_h, head_z, head_z + 0.35 * head_h)
+            if len(q) >= 3:
+                chin_y = float(np.percentile(q[:, 1], 2))
+            else:
+                chin_y = neck_y - 0.42 * head_h
+            chin_y = min(chin_y, neck_y - 0.22 * head_h)
+            out["jaw"] = np.array([cx, neck_y - 0.12 * head_h, head_z + 0.24 * head_h])
+            out["jaw_end"] = np.array([cx, chin_y, head_z + 0.08 * head_h])
+    if "eye.L" in J and "eye.R" in J and "eye_end.L" in J:
+        # _eyes sets eye_end at -0.6 * eyeball_diameter, so true eyeball radius is norm / 1.2.
+        eye_r = float(np.linalg.norm(J["eye_end.L"] - J["eye.L"]) / 1.2)
+        for s in ("L", "R"):
+            ec = J[f"eye.{s}"]
+            out[f"eyelid_upper.{s}"] = ec.copy()
+            out[f"eyelid_upper_end.{s}"] = ec + np.array([0.0, -0.85 * eye_r, 0.35 * eye_r])
+            out[f"eyelid_lower.{s}"] = ec.copy()
+            out[f"eyelid_lower_end.{s}"] = ec + np.array([0.0, -0.85 * eye_r, -0.30 * eye_r])
     return out
 
 

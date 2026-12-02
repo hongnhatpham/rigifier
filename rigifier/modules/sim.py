@@ -4,24 +4,30 @@ Each simulated module builds:
   - Connected deform bone chain(s) parented to `mod["parent"]` (or `root`).
   - FK control chain (`c_{b}_fk`), IK mechanism chain (`mch_{b}_ik`) with tip IK handle
     (`c_{chain_id}_ik`), and Sim mechanism chain (`mch_{b}_sim`).
-  - A hidden Blender Cloth proxy mesh (`RF_SIM_{rig.name}_{mod_key}`) driven by an ARMATURE
-    modifier (parent follow) BEFORE a CLOTH modifier (pinned top rows), tracked back onto
-    `mch_{b}_sim` via COPY_LOCATION + DAMPED_TRACK + LOCKED_TRACK (zero Python auto-run).
+  - A hidden Blender Cloth proxy mesh (`RF_SIM_{rig_id}_{mod_key}`) directly BONE-parented to
+    `mod["parent"]` (zero ARMATURE modifier -> zero dependency cycles, survives bone & rig renames)
+    with a CLOTH modifier (pinned top rows), tracked back onto `mch_{b}_sim` via COPY_LOCATION +
+    DAMPED_TRACK + LOCKED_TRACK (zero Python auto-run).
+  - Lightweight BONE-parented body capsule colliders (`RF_COLLIDER_{rig_id}_{bone}`) with zero
+    dependency cycles.
   - Layered COPY_TRANSFORMS on deform bones: FK (1.0) -> IK (driven by `ik`) -> Sim (driven by `sim`).
 """
 
 from __future__ import annotations
 
+import math
 import sys
 from typing import Any
 
 import bpy
-from mathutils import Vector
+import numpy as np
+from mathutils import Matrix, Vector
 
 from . import base, register_handler
 from .base import BuildContext
 
 CON = "rf "
+_SKIP_COLLIDER_PREFIXES = ("thumb_", "index_", "middle_", "ring_", "pinky_", "eye", "toe")
 
 
 # --- naming & chains ---------------------------------------------------------------------------
@@ -75,12 +81,44 @@ def is_ik(rig, mod: dict) -> bool:
 
 def proxy_name(rig, mod: dict) -> str:
     """Object name of the Blender Cloth proxy mesh for `mod`."""
-    return f"RF_SIM_{rig.name}_{base.mod_key(base.normalize(mod))}"
+    return f"RF_SIM_{base.rig_id(rig)}_{base.mod_key(base.normalize(mod))}"
 
 
-def collider_name(rig) -> str:
-    """Object name of the decimated body collider for `rig`."""
-    return f"RF_COLLIDER_{rig.name}"
+def collider_name(rig, bone_name: str | None = None) -> str:
+    """Object name of a body collider for `rig` (optionally scoped to `bone_name`)."""
+    rid = base.rig_id(rig)
+    return f"RF_COLLIDER_{rid}_{bone_name}" if bone_name else f"RF_COLLIDER_{rid}"
+
+
+def find_proxy(rig, mod: dict):
+    """Find the Cloth proxy mesh object owned by `rig` for `mod` (survives rig renames)."""
+    m = base.normalize(mod)
+    key = base.mod_key(m)
+    for ob in base.find_sim_proxies(rig):
+        if ob.get(base.MOD_TAG) == key:
+            return ob
+    for candidate in (proxy_name(rig, m), f"RF_SIM_{rig.name}_{key}"):
+        ob = bpy.data.objects.get(candidate)
+        if ob is not None and ob.type == "MESH" and base.is_owned_by(ob, rig):
+            return ob
+    return None
+
+
+def find_colliders(rig) -> list:
+    """Return all body collider mesh objects owned by `rig` (survives rig renames)."""
+    return [
+        ob for ob in bpy.data.objects
+        if ob.type == "MESH"
+        and base.is_owned_by(ob, rig)
+        and (ob.get("rf_collider") == 1 or ob.name.startswith("RF_COLLIDER_"))
+    ]
+
+
+def _bone_parent_rest_matrix(bone) -> Matrix:
+    """Rest transform Blender applies to a child with `parent_type = 'BONE'`."""
+    if getattr(bone, "use_relative_parent", False):
+        return bone.matrix_local.copy()
+    return bone.matrix_local @ Matrix.Translation((0.0, bone.length, 0.0))
 
 
 # --- internal helpers --------------------------------------------------------------------------
@@ -172,13 +210,16 @@ def _parent_deform(rig, mod: dict) -> str:
     return "root" if "root" in rig.data.bones else next(iter(rig.data.bones.keys()))
 
 
-def _remove_object_and_mesh(name: str) -> None:
-    ob = bpy.data.objects.get(name)
+def _remove_object(ob) -> None:
     if ob is not None:
         data = ob.data
         bpy.data.objects.remove(ob, do_unlink=True)
         if data is not None and data.users == 0 and isinstance(data, bpy.types.Mesh):
             bpy.data.meshes.remove(data)
+
+
+def _remove_object_and_mesh(name: str) -> None:
+    _remove_object(bpy.data.objects.get(name))
 
 
 def _cloth_roll_z(columns: list[list[list[float]]], c_idx: int, i: int, head: Vector, tail: Vector) -> Vector:
@@ -312,10 +353,10 @@ def build_controls(ctx: BuildContext, mod: dict) -> None:
     for chain_id, bnames, _ in chains:
         if not bnames or not all(n in eb for n in bnames):
             continue
-        # FK chain (connected root-to-tip)
+        # FK chain (parented root-to-tip; kept unconnected so Sim->FK snap & bake preserve cloth stretch cleanly)
         for i, bname in enumerate(bnames):
             fk_parent = p_ctl if i == 0 else f"c_{bnames[i - 1]}_fk"
-            b_fk = ctx.new(f"c_{bname}_fk", eb[bname], fk_parent, connect=(i > 0))
+            b_fk = ctx.new(f"c_{bname}_fk", eb[bname], fk_parent, connect=False)
             base.tag_control(b_fk, m)
 
         # IK mechanism chain (connected root-to-tip)
@@ -360,7 +401,15 @@ def _build_proxy_mesh(ctx: BuildContext, mod: dict, chains: list[tuple[str, list
     bones = ctx.bones
     key = base.mod_key(mod)
     pname = proxy_name(rig, mod)
-    _remove_object_and_mesh(pname)
+    legacy_name = f"RF_SIM_{rig.name}_{key}"
+    for old in list(bpy.data.objects):
+        if not base.is_owned_by(old, rig):
+            continue
+        if old.type == "MESH" and (
+            (old.get("rf_sim_proxy") == 1 and old.get(base.MOD_TAG) == key)
+            or old.name in (pname, legacy_name)
+        ):
+            _remove_object(old)
 
     verts: list[tuple[float, float, float]] = []
     faces: list[tuple[int, int, int, int]] = []
@@ -476,10 +525,17 @@ def _build_proxy_mesh(ctx: BuildContext, mod: dict, chains: list[tuple[str, list
                 lc.exclude = False
     coll.hide_viewport = False
 
-    proxy["rf_owner"] = rig.name
-    proxy["rf_mod"] = key
+    base.tag_aux(proxy, rig, mod)
+    proxy["rf_sim_proxy"] = 1
+
+    # BONE-parent directly to the single parent deform bone (NO Armature modifier -> ZERO depsgraph cycles,
+    # and Blender auto-updates parent_bone if deform bones are renamed during engine export).
+    parent_bone = _parent_deform(rig, mod)
+    p_bone_data = rig.data.bones[parent_bone]
     proxy.parent = rig
-    proxy.matrix_parent_inverse.identity()
+    proxy.parent_type = "BONE"
+    proxy.parent_bone = parent_bone
+    proxy.matrix_parent_inverse = _bone_parent_rest_matrix(p_bone_data).inverted()
     proxy.matrix_basis.identity()
     proxy.hide_render = True
     proxy.display_type = "WIRE"
@@ -487,12 +543,7 @@ def _build_proxy_mesh(ctx: BuildContext, mod: dict, chains: list[tuple[str, list
     proxy.hide_set(True)
     proxy.hide_select = True
 
-    # Vertex group for parent-bone follow (ARMATURE modifier BEFORE CLOTH modifier)
-    parent_bone = _parent_deform(rig, mod)
-    vg_parent = proxy.vertex_groups.new(name=parent_bone)
-    vg_parent.add(list(range(len(verts))), 1.0, "REPLACE")
-
-    # Pin vertex group
+    # Pin vertex group (pinned rows follow parent_bone rigidly via proxy.matrix_world)
     vg_pin = proxy.vertex_groups.new(name="rf_pin")
     vg_pin.add(pin_verts, 1.0, "REPLACE")
 
@@ -504,13 +555,7 @@ def _build_proxy_mesh(ctx: BuildContext, mod: dict, chains: list[tuple[str, list
         vg_r = proxy.vertex_groups.new(name=f"rf_r_{c}_{i}")
         vg_r.add([vidx], 1.0, "REPLACE")
 
-    # Modifier 1: ARMATURE (drives pinned rows & rest-frame follow from parent deform bone)
-    arm_mod = proxy.modifiers.new(name="Armature", type="ARMATURE")
-    arm_mod.object = rig
-    arm_mod.use_vertex_groups = True
-    arm_mod.use_bone_envelopes = False
-
-    # Modifier 2: CLOTH
+    # CLOTH modifier (simulates unpinned vertices in world space around bone-parented transform)
     cloth_mod = proxy.modifiers.new(name="Cloth", type="CLOTH")
     _apply_cloth_settings(cloth_mod, mod, ctx.height)
 
@@ -616,25 +661,138 @@ def setup_pose(ctx: BuildContext, mod: dict) -> set[str]:
             _average_driver(rig, con_sim.driver_add("influence"), sim_path, "sim")
 
     keep = {proxy.name}
-    cname = collider_name(rig)
-    if bpy.data.objects.get(cname) is not None:
-        keep.add(cname)
+    for ob in find_colliders(rig):
+        keep.add(ob.name)
     return keep
 
 
 # --- body collider -----------------------------------------------------------------------------
 
 
-def ensure_body_collider(context, rig, meshes) -> Any:
-    """Build or update a lightweight decimated body collider (`RF_COLLIDER_{rig.name}`) in RF_Mechanisms."""
-    cname = collider_name(rig)
-    _remove_object_and_mesh(cname)
+def _is_skipped_collider_bone(bname: str) -> bool:
+    if bname == "root":
+        return True
+    stem = bname[:-2] if bname.endswith((".L", ".R")) else bname
+    if stem.endswith(("_twist", "_swing")):
+        return True
+    return stem.startswith(_SKIP_COLLIDER_PREFIXES)
 
-    # Collect sim deform bone names so the collider only follows body bones (avoiding self-collision/cycles)
+
+def _resolve_collider_bone(rig, bname: str, allowed: set[str]) -> str | None:
+    """Map a body deform bone (including twist/swing helpers or fingers) to its collider bone."""
+    if bname in allowed:
+        return bname
+    for suf in (".L", ".R", ""):
+        if suf and not bname.endswith(suf):
+            continue
+        stem = bname[:-len(suf)] if suf else bname
+        for strip in ("_twist", "_swing"):
+            if stem.endswith(strip):
+                cand = stem[:-len(strip)] + suf
+                if cand in allowed:
+                    return cand
+    b = rig.data.bones.get(bname)
+    while b is not None and b.parent is not None:
+        b = b.parent
+        if b.name in allowed:
+            return b.name
+    return None
+
+
+def _make_elliptical_capsule(pts_rig: np.ndarray, bone, height: float, n_seg: int = 12) -> tuple[list, list]:
+    """Fit a closed, outward-normal elliptical capsule in `bone`'s frame and return (verts, faces) in rig space."""
+    m_local = bone.matrix_local
+    m_inv = m_local.inverted()
+    rot = np.array(m_inv.to_3x3(), dtype=np.float64)
+    trans = np.array(m_inv.translation, dtype=np.float64)
+    pts_loc = pts_rig @ rot.T + trans
+
+    xs, ys, zs = pts_loc[:, 0], pts_loc[:, 1], pts_loc[:, 2]
+    if len(pts_loc) >= 16:
+        y0 = float(np.percentile(ys, 4))
+        y1 = float(np.percentile(ys, 96))
+        cx = float(np.median(xs))
+        cz = float(np.median(zs))
+        rx = float(np.percentile(np.abs(xs - cx), 92))
+        rz = float(np.percentile(np.abs(zs - cz), 92))
+    else:
+        y0, y1 = float(ys.min()), float(ys.max())
+        cx, cz = float(xs.mean()), float(zs.mean())
+        rx = float(np.max(np.abs(xs - cx)))
+        rz = float(np.max(np.abs(zs - cz)))
+
+    min_r = max(0.008 * float(height), 0.005)
+    rx = max(rx, min_r)
+    rz = max(rz, min_r)
+    span = max(y1 - y0, 2.0 * min_r)
+    mid_y = 0.5 * (y0 + y1)
+    y0, y1 = mid_y - 0.5 * span, mid_y + 0.5 * span
+
+    ry_cap = min(0.5 * (rx + rz), 0.48 * span)
+    y_cyl_0 = y0 + ry_cap
+    y_cyl_1 = y1 - ry_cap
+
+    # Rings from bottom to top: 2 bottom cap rings, cylinder bottom, cylinder top, 2 top cap rings
+    ring_specs: list[tuple[float, float]] = []
+    for theta in (-math.pi / 3.0, -math.pi / 6.0):
+        ring_specs.append((y_cyl_0 + ry_cap * math.sin(theta), math.cos(theta)))
+    ring_specs.append((y_cyl_0, 1.0))
+    if y_cyl_1 - y_cyl_0 > 1e-5:
+        ring_specs.append((y_cyl_1, 1.0))
+    for theta in (math.pi / 6.0, math.pi / 3.0):
+        ring_specs.append((y_cyl_1 + ry_cap * math.sin(theta), math.cos(theta)))
+
+    verts_loc: list[tuple[float, float, float]] = [(cx, y0, cz)]  # 0 = bottom pole
+    for ry_pos, r_scale in ring_specs:
+        for j in range(n_seg):
+            phi = 2.0 * math.pi * j / n_seg
+            verts_loc.append((cx + rx * r_scale * math.cos(phi), ry_pos, cz + rz * r_scale * math.sin(phi)))
+    top_pole = len(verts_loc)
+    verts_loc.append((cx, y1, cz))
+
+    faces: list[tuple[int, ...]] = []
+    n_rings = len(ring_specs)
+    # Bottom cap (outward normal -Y)
+    r0_start = 1
+    for j in range(n_seg):
+        jn = (j + 1) % n_seg
+        faces.append((0, r0_start + j, r0_start + jn))
+    # Side quads between consecutive rings (outward radial normal)
+    for r in range(n_rings - 1):
+        a0 = 1 + r * n_seg
+        a1 = 1 + (r + 1) * n_seg
+        for j in range(n_seg):
+            jn = (j + 1) % n_seg
+            faces.append((a0 + j, a1 + j, a1 + jn, a0 + jn))
+    # Top cap (outward normal +Y)
+    rl_start = 1 + (n_rings - 1) * n_seg
+    for j in range(n_seg):
+        jn = (j + 1) % n_seg
+        faces.append((rl_start + j, top_pole, rl_start + jn))
+
+    # Transform back to rig-local space
+    verts_rig = [tuple(m_local @ Vector(v)) for v in verts_loc]
+    return verts_rig, faces
+
+
+def ensure_body_collider(context, rig, meshes) -> Any:
+    """Build or update BONE-parented elliptical body capsule colliders in RF_Mechanisms (zero cycles)."""
+    for old in find_colliders(rig):
+        _remove_object(old)
+
+    # Exclude sim deform bones so colliders follow only body bones (no self-collision / no cycles)
     sim_bones = {
         b.name for b in rig.data.bones
         if b.get(base.MOD_KIND) in ("hair", "cloth")
     }
+    deform_body = [b.name for b in rig.data.bones if b.use_deform and b.name not in sim_bones]
+    allowed_list = [bn for bn in deform_body if not _is_skipped_collider_bone(bn)]
+    if not allowed_list:
+        allowed_list = deform_body or [b.name for b in rig.data.bones if b.name not in sim_bones]
+    allowed = set(allowed_list)
+    if not allowed:
+        return None
+
     rig_bones = set(rig.data.bones.keys())
     body_bones = rig_bones - sim_bones
 
@@ -642,7 +800,13 @@ def ensure_body_collider(context, rig, meshes) -> Any:
     for ob in (meshes or []):
         if ob is None or ob.type != "MESH" or ob.data is None:
             continue
-        if ob.get("rf_owner") or ob.name.startswith(("RF_SIM_", "RF_COLLIDER_", "WGT-")):
+        if (
+            ob.get("rf_owner")
+            or ob.get("rf_owner_id")
+            or ob.get("rf_sim_proxy")
+            or ob.get("rf_collider")
+            or ob.name.startswith(("RF_SIM_", "RF_COLLIDER_", "WGT-"))
+        ):
             continue
         # Skip meshes weighted exclusively to sim bones
         vgs = [vg.name for vg in ob.vertex_groups if vg.name in rig_bones]
@@ -653,80 +817,108 @@ def ensure_body_collider(context, rig, meshes) -> Any:
     if not valid_meshes:
         return None
 
+    # Precompute allowed bone segments in rig space for unskinned-mesh fallback
+    seg_names = list(allowed_list)
+    seg_heads = np.array([list(rig.data.bones[bn].head_local) for bn in seg_names], dtype=np.float64)
+    seg_dirs = np.array(
+        [list(rig.data.bones[bn].tail_local - rig.data.bones[bn].head_local) for bn in seg_names],
+        dtype=np.float64,
+    )
+    seg_len2 = np.maximum(np.sum(seg_dirs * seg_dirs, axis=1), 1e-12)
+
     rig_inv = rig.matrix_world.inverted()
-    all_verts: list[tuple[float, float, float]] = []
-    all_faces: list[tuple[int, ...]] = []
-    group_weights: dict[str, list[tuple[int, float]]] = {}
+    bone_pts: dict[str, list[tuple[float, float, float]]] = {}
 
     for ob in valid_meshes:
         me = ob.data
-        if len(me.vertices) == 0 or len(me.polygons) == 0:
+        if len(me.vertices) == 0:
             continue
         xf = rig_inv @ ob.matrix_world
-        v_off = len(all_verts)
-        for v in me.vertices:
-            all_verts.append(tuple(xf @ v.co))
-        for poly in me.polygons:
-            all_faces.append(tuple(v_off + idx for idx in poly.vertices))
+        idx_to_bone: dict[int, str] = {}
+        for vg in ob.vertex_groups:
+            if vg.name in body_bones:
+                target = _resolve_collider_bone(rig, vg.name, allowed)
+                if target is not None:
+                    idx_to_bone[vg.index] = target
 
-        idx_to_name = {vg.index: vg.name for vg in ob.vertex_groups if vg.name in body_bones}
-        if idx_to_name:
+        if idx_to_bone:
             for v in me.vertices:
-                new_idx = v_off + v.index
+                best_b = None
+                best_w = 0.0
+                sums: dict[str, float] = {}
                 for g in v.groups:
-                    gname = idx_to_name.get(g.group)
-                    if gname is not None and g.weight > 1e-4:
-                        group_weights.setdefault(gname, []).append((new_idx, float(g.weight)))
+                    target = idx_to_bone.get(g.group)
+                    if target is not None and g.weight > 1e-4:
+                        w = sums.get(target, 0.0) + float(g.weight)
+                        sums[target] = w
+                        if w > best_w:
+                            best_w = w
+                            best_b = target
+                if best_b is not None:
+                    bone_pts.setdefault(best_b, []).append(tuple(xf @ v.co))
+        else:
+            # Unskinned mesh fallback: assign each vertex to nearest allowed body bone segment
+            coords = np.array([tuple(xf @ v.co) for v in me.vertices], dtype=np.float64)
+            # Vectorized point-to-segment distance: (N, 1, 3) vs (1, B, 3)
+            diff = coords[:, None, :] - seg_heads[None, :, :]
+            t = np.clip(np.sum(diff * seg_dirs[None, :, :], axis=2) / seg_len2[None, :], 0.0, 1.0)
+            proj = seg_heads[None, :, :] + t[:, :, None] * seg_dirs[None, :, :]
+            d2 = np.sum((coords[:, None, :] - proj) ** 2, axis=2)
+            nearest = np.argmin(d2, axis=1)
+            for v_idx, b_idx in enumerate(nearest):
+                bone_pts.setdefault(seg_names[int(b_idx)], []).append(tuple(coords[v_idx]))
 
-    if not all_verts or not all_faces:
+    if not bone_pts:
         return None
 
-    col_me = bpy.data.meshes.new(cname)
-    col_me.from_pydata(all_verts, [], all_faces)
-    col_me.update()
-
-    col_ob = bpy.data.objects.new(cname, col_me)
     coll = base.mech_collection(context.scene)
-    coll.objects.link(col_ob)
     for vl in context.scene.view_layers:
         for lc in vl.layer_collection.children:
             if lc.collection == coll:
                 lc.exclude = False
     coll.hide_viewport = False
 
-    col_ob["rf_owner"] = rig.name
-    col_ob.parent = rig
-    col_ob.matrix_parent_inverse.identity()
-    col_ob.matrix_basis.identity()
-    col_ob.hide_render = True
-    col_ob.display_type = "WIRE"
-    col_ob.hide_viewport = False
-    col_ob.hide_set(True)
-    col_ob.hide_select = True
-
-    for gname, entries in group_weights.items():
-        vg = col_ob.vertex_groups.new(name=gname)
-        for v_idx, w in entries:
-            vg.add([v_idx], w, "REPLACE")
-
-    # Lightweight decimation before Armature if high poly
-    if len(col_me.polygons) > 2500:
-        dec = col_ob.modifiers.new(name="Decimate", type="DECIMATE")
-        dec.ratio = max(0.05, min(1.0, 2000.0 / float(len(col_me.polygons))))
-
-    arm_mod = col_ob.modifiers.new(name="Armature", type="ARMATURE")
-    arm_mod.object = rig
-    arm_mod.use_vertex_groups = True
-    arm_mod.use_bone_envelopes = False
-
-    col_ob.modifiers.new(name="Collision", type="COLLISION")
     height = float(rig.get("rf_height", 1.8))
-    if col_ob.collision is not None:
-        col_ob.collision.thickness_outer = max(0.005, 0.01 * height)
-        col_ob.collision.damping = 0.2
-        col_ob.collision.cloth_friction = 5.0
+    colliders = []
 
-    return col_ob
+    for bname in allowed_list:
+        pts_list = bone_pts.get(bname)
+        if not pts_list or len(pts_list) < 4:
+            continue
+        bone = rig.data.bones[bname]
+        verts_rig, faces = _make_elliptical_capsule(np.asarray(pts_list, dtype=np.float64), bone, height)
+        cname = collider_name(rig, bname)
+        col_me = bpy.data.meshes.new(cname)
+        col_me.from_pydata(verts_rig, [], faces)
+        col_me.update()
+
+        col_ob = bpy.data.objects.new(cname, col_me)
+        coll.objects.link(col_ob)
+
+        base.tag_aux(col_ob, rig)
+        col_ob["rf_collider"] = 1
+        col_ob["rf_collider_bone"] = bname
+
+        # BONE-parent directly to this body bone (NO Armature modifier -> ZERO dependency cycles!)
+        col_ob.parent = rig
+        col_ob.parent_type = "BONE"
+        col_ob.parent_bone = bname
+        col_ob.matrix_parent_inverse = _bone_parent_rest_matrix(bone).inverted()
+        col_ob.matrix_basis.identity()
+        col_ob.hide_render = True
+        col_ob.display_type = "WIRE"
+        col_ob.hide_viewport = False
+        col_ob.hide_set(True)
+        col_ob.hide_select = True
+
+        col_ob.modifiers.new(name="Collision", type="COLLISION")
+        if col_ob.collision is not None:
+            col_ob.collision.thickness_outer = max(0.005, 0.008 * height)
+            col_ob.collision.damping = 0.2
+            col_ob.collision.cloth_friction = 5.0
+        colliders.append(col_ob)
+
+    return colliders[0] if colliders else None
 
 
 # --- animator helpers: preset, snap, bake ------------------------------------------------------
@@ -751,7 +943,7 @@ def set_preset(rig, mod: dict, preset: str) -> dict:
     if changed:
         base.save(rig, mods)
 
-    proxy = bpy.data.objects.get(proxy_name(rig, m))
+    proxy = find_proxy(rig, m)
     if proxy is not None:
         height = float(rig.get("rf_height", 1.8))
         for md in proxy.modifiers:
@@ -825,7 +1017,7 @@ def bake_sim_to_fk(context, rig, mod: dict, frame_start: int | None = None, fram
 
     # Determine point cache start for proper Cloth simulation warm-up
     cache_start = f_start
-    proxy = bpy.data.objects.get(proxy_name(rig, m))
+    proxy = find_proxy(rig, m)
     if proxy is not None:
         for md in proxy.modifiers:
             if md.type == "CLOTH" and md.point_cache is not None:

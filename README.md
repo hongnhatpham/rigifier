@@ -44,19 +44,19 @@ The character can be in a T or A pose or have its arms hanging at the sides. If 
 
 ## Export
 
-| Engine | File | Bone names | In the engine |
+| Engine | File | Humanoid Profile | Generic / Creature Profile |
 | --- | --- | --- | --- |
-| Unity | FBX | Unity's humanoid names (`Hips`, `LeftUpperArm`) | Rig > Animation Type: Humanoid. Tick Model > Bake Axis Conversion. |
-| Unreal | FBX | UE mannequin names (`pelvis`, `upperarm_l`), `root` at the top | Import as Skeletal Mesh. UE mannequin animations retarget by name. |
-| Godot | GLB | Godot's `SkeletonProfileHumanoid` names | Advanced Import > Skeleton3D > Retarget > Bone Map: new, profile SkeletonProfileHumanoid. Every bone maps itself. |
+| Unity | FBX | Unity Humanoid names (`Hips`, `LeftUpperArm`, `Jaw`) | Rig > Animation Type: Generic (custom bones preserved) |
+| Unreal | FBX | UE mannequin names (`pelvis`, `upperarm_l`, `jaw`), `root` at top | Skeletal Mesh (new Skeleton, custom bones & animations baked) |
+| Godot | GLB | Godot `SkeletonProfileHumanoid` names | Skeleton3D (Generic, no Humanoid BoneMap needed) |
 
-Scale is 1 everywhere (FBX Units Scale). For Unreal the armature is exported as `Armature`, which Unreal drops, so `root` is the skeleton's root and ready for root motion. Every action that animates the rig is exported.
+Export profile defaults to **Auto** (Humanoid for humanoid rigs, Generic for creature/custom rigs) and can be overridden manually. Scale is 1 everywhere, Cloth/Hair simulations warm up from cache start before baking, and only this rig's clips are exported.
 
 ## Limits
 
-- The body must be a humanoid standing upright, in a T or A pose or with arms hanging at the sides. Arms rigged hanging stretch the armpit more when raised overhead than arms rigged in an A pose. Sitting poses and four-legged bodies aren't supported yet. Extra parts on a humanoid (tails, ears, horns, chains) are.
-- No face rig beyond eyes (no jaw, lips or brows).
-- Skin weights are Blender's bone heat, cleaned up; tight folds (deep squats, arms overhead) show the usual linear-skinning creases.
+- Auto-detection for **Rig Character** expects an upright humanoid (T, A, or arms-down pose). For four-legged animals, spiders, dragons, tentacles, or arbitrary creatures, pick a **Creature Preset** or **Blank Custom Rig**, then refine in **Adjust Joints**.
+- Face rigging covers eyes, eyelids (`Blink` slider + upper/lower controls), and `Jaw` (Face Lite — no lips or brows yet).
+- Skin weights are Blender's bone heat plus ARAP practice-pose fitting; extreme folds (deep squats, arms overhead) can show standard linear-skinning creases.
 - Subdivision and multires modifiers are applied on export, so a heavy viewport mesh exports heavy.
 
 ## Development

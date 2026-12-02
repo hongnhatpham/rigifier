@@ -207,6 +207,11 @@ def components(n, T):
 
 
 FAR = np.array([1e9, 1e9, 1e9])
+FACE_LITE = ("jaw", "eyelid_upper", "eyelid_lower")
+
+
+def _face_lite_role(role) -> bool:
+    return str(role).partition(".")[0] in FACE_LITE
 
 
 def _bone_segments(rig, names):
@@ -217,7 +222,8 @@ def _bone_segments(rig, names):
     segs = []
     for n in names:
         b = rig.data.bones[n]
-        if str(b.get(ROLE, "")).startswith(("upperarm_swing", "upperarm_twist")):
+        role = str(b.get(ROLE, ""))
+        if role.startswith(("upperarm_swing", "upperarm_twist")) or _face_lite_role(role):
             segs.append((FAR, FAR + 1.0))
             continue
         segs.append((np.array(mw @ b.head_local), np.array(mw @ b.tail_local)))
@@ -413,7 +419,9 @@ def _legs_from_trunk(context, rig, V, T, names, height):
             cut = True
     if not cut:
         return None
-    return _armature(context, heads, tails, {n for n in names if helper(rig.data.bones[n].get(ROLE, ""))})
+    return _armature(context, heads, tails,
+                     {n for n in names if helper(rig.data.bones[n].get(ROLE, ""))
+                      or _face_lite_role(rig.data.bones[n].get(ROLE, ""))})
 
 
 def _heat_used(context, rig, V, T, names, height):
@@ -439,8 +447,9 @@ def _heat_on(context, rig, V, T, names, height):
     keep_mw = rig.matrix_world.copy()
     keep_pose = rig.data.pose_position
     try:
-        for b in rig.data.bones:  # twist helpers get their share from the ramp, not from heat
-            b.use_deform = b.name in names and not helper(b.get(ROLE, ""))
+        for b in rig.data.bones:  # twist helpers and face-lite bones get their share from rules, not from heat
+            role = b.get(ROLE, "")
+            b.use_deform = b.name in names and not helper(role) and not _face_lite_role(role)
         rig.data.pose_position = "REST"
         # Bone heat loses precision on small models; solve as if the character were ~15 m tall.
         up = Matrix.Scale(15.0 / max(height, 1e-6), 4)
@@ -913,7 +922,8 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         segs = []
         for n in names:  # eyes stay out: as rigid pieces they get their bone below
             b = rig.data.bones[n]
-            segs.append((None, None) if n.startswith("eye.") or helper(b.get(ROLE, "")) else
+            role = b.get(ROLE, "")
+            segs.append((None, None) if n.startswith("eye.") or helper(role) or _face_lite_role(role) else
                         (np.array(mw @ b.head_local), np.array(mw @ b.tail_local)))
         Wb = smooth(voxel_skin.bone_weights(Vb, Tb_local, Vb, segs, height), Tb_local,
                     passes(Vb, Tb_local, height))
@@ -1162,6 +1172,8 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         if parted:
             rep.add(f"{parted} points let go of a hand or a leg they lay against")
         _trace("hands off legs", W)
+        _face_lite_weights(W, Vw, rig, names, stiff, height)
+        _trace("face lite", W)
     _isolate_sim_bones(W, Vw, Tw, piece, held, rig, names, height)
     W = clean_together(W, Tw, max_influences)
     empty = W.sum(1) == 0
@@ -1347,8 +1359,9 @@ def _body_heat(context, rig, V, T, names, height, rep, full, systems):
         Vp += first[:, j:j + 1] * (hom @ S[j, :3, :].T)
     heads = {n: S[j, :3, :] @ np.r_[sk.head[c], 1.0] for j, (n, c) in enumerate(zip(names, cols))}
     tails = {n: S[j, :3, :] @ np.r_[sk.tail[c], 1.0] for j, (n, c) in enumerate(zip(names, cols))}
-    # The shoulder helper gets its skin from _swing, never from bone heat.
-    swings = {n for n in names if str(rig.data.bones[n].get(ROLE, "")).startswith("upperarm_swing.")}
+    # The shoulder helper and face-lite bones get their skin from rules, never from bone heat.
+    swings = {n for n in names if helper(rig.data.bones[n].get(ROLE, ""))
+              or _face_lite_role(rig.data.bones[n].get(ROLE, ""))}
     # Posed on blended first weights, a few triangles where limbs press together can be squashed
     # flat, and one degenerate triangle stops bone heat for every bone (a stout body's thighs set
     # apart flattened 8 of 20000 and nothing got weights): solve without them.
@@ -2522,6 +2535,91 @@ UPPER_TWIST_IN = (-0.15, 0.0)  # and toward the body past the shoulder (upper ar
 def _smooth(x):
     x = np.clip(x, 0.0, 1.0)
     return x * x * (3 - 2 * x)
+
+
+def _face_lite_weights(W, P, rig, names, stiff, height):
+    """Assign smooth face-lite weights for `jaw` and `eyelid_upper/lower.{L,R}` from `head`.
+
+    Only non-rigid vertices weighted mainly to `head` are affected, transferring a smooth share
+    from `head` so rigid eyeballs (`stiff`), neck, and spine stay untouched."""
+    col = {n: j for j, n in enumerate(names)}
+    head_j = col.get("head")
+    if head_j is None:
+        return
+    mw = rig.matrix_world
+    tot = W.sum(1)
+    on_head = (~stiff) & (tot > 1e-6) & (W[:, head_j] >= 0.5 * tot)
+    if not on_head.any():
+        return
+
+    jaw_j = col.get("jaw")
+    if jaw_j is not None and "jaw" in rig.data.bones:
+        jb = rig.data.bones["jaw"]
+        jh = np.array(mw @ jb.head_local, dtype=np.float64)
+        jt = np.array(mw @ jb.tail_local, dtype=np.float64)
+        jd = jt - jh
+        jaw_len = max(float(np.linalg.norm(jd)), 1e-4 * height)
+        jd_u = jd / jaw_len
+        # World up orthogonalized against the jaw direction points up-and-forward, so the
+        # mouth plane slopes cleanly below the nose and upper lip from the jaw hinge to the chin.
+        up = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        jup = up - (up @ jd_u) * jd_u
+        jup /= max(float(np.linalg.norm(jup)), 1e-12)
+        rel_j = P - jh
+        along = rel_j @ jd_u
+        above = rel_j @ jup
+        fz = _smooth((0.12 * jaw_len - above) / max(0.24 * jaw_len, 1e-4 * height))
+        fy = _smooth((along - 0.15 * jaw_len) / max(0.45 * jaw_len, 1e-4 * height))
+        fx = 1.0 - _smooth((np.abs(P[:, 0] - jh[0]) - 0.55 * jaw_len) / max(0.55 * jaw_len, 1e-4 * height))
+        head_share = W[:, head_j] / np.maximum(tot, 1e-12)
+        fh = _smooth((head_share - 0.60) / 0.35)
+        w_jaw = fz * fy * fx * fh
+        m = on_head & (w_jaw > 1e-4)
+        if m.any():
+            take = W[m, head_j] * w_jaw[m]
+            W[m, jaw_j] += take
+            W[m, head_j] -= take
+
+    for s in ("L", "R"):
+        eye_name = f"eye.{s}"
+        if eye_name not in rig.data.bones:
+            continue
+        eb = rig.data.bones[eye_name]
+        ec = np.array(mw @ eb.head_local, dtype=np.float64)
+        et = np.array(mw @ eb.tail_local, dtype=np.float64)
+        # eye bone length is 0.6 * eyeball_diameter = 1.2 * eyeball_radius (see detect._eyes).
+        eye_r = max(float(np.linalg.norm(et - ec)) / 1.2, 1e-4 * height)
+        rel = P - ec
+        dist = np.linalg.norm(rel, axis=1)
+        radial = 1.0 - _smooth((dist - 0.95 * eye_r) / (0.70 * eye_r))
+        front = _smooth((ec[1] - 0.15 * eye_r - P[:, 1]) / (0.35 * eye_r))
+        horiz = 1.0 - _smooth((np.abs(rel[:, 0]) - 0.85 * eye_r) / (0.65 * eye_r))
+        lid_mask = radial * front * horiz
+        up_j = col.get(f"eyelid_upper.{s}")
+        lo_j = col.get(f"eyelid_lower.{s}")
+        band = 0.12 * eye_r
+        w_up = np.zeros(len(P), dtype=np.float64)
+        w_lo = np.zeros(len(P), dtype=np.float64)
+        if up_j is not None:
+            f_up = _smooth((rel[:, 2] + 0.02 * eye_r) / band) * (1.0 - _smooth((rel[:, 2] - 0.85 * eye_r) / (0.65 * eye_r)))
+            w_up = lid_mask * f_up
+        if lo_j is not None:
+            f_lo = _smooth((-rel[:, 2] - 0.02 * eye_r) / band) * (1.0 - _smooth((-rel[:, 2] - 0.70 * eye_r) / (0.55 * eye_r)))
+            w_lo = lid_mask * f_lo
+        scale = np.maximum(w_up + w_lo, 1.0)
+        w_up /= scale
+        w_lo /= scale
+        m = on_head & ((w_up > 1e-4) | (w_lo > 1e-4))
+        if m.any():
+            base = W[m, head_j].copy()
+            if up_j is not None:
+                take_u = base * w_up[m]
+                W[m, up_j] += take_u
+                W[m, head_j] -= take_u
+            if lo_j is not None:
+                take_l = base * w_lo[m]
+                W[m, lo_j] += take_l
+                W[m, head_j] -= take_l
 
 
 def _upperarm_twist(W, P, rig, names, mask, max_influences=4):

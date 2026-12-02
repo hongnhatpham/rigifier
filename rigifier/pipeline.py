@@ -30,8 +30,12 @@ def rig_of(ob):
     return None
 
 
+def _is_aux(o):
+    return bool(o.get("rf_owner") or o.get("rf_owner_id"))
+
+
 def skinned_meshes(rig):
-    return [o for o in bpy.data.objects if o.type == "MESH" and not o.get("rf_owner") and rig_of(o) == rig]
+    return [o for o in bpy.data.objects if o.type == "MESH" and not _is_aux(o) and rig_of(o) == rig]
 
 
 def _box(o):
@@ -51,7 +55,7 @@ def _overlaps(o, others):
 def character_meshes(context):
     """What to rig: with a rig active, its own meshes (plus selected meshes that touch them);
     otherwise the selected meshes, or every visible mesh that is not a floor or another rig's."""
-    sel = [o for o in context.selected_objects if o.type == "MESH" and not o.get("rf_owner")]
+    sel = [o for o in context.selected_objects if o.type == "MESH" and not _is_aux(o)]
     rig = rig_of(context.active_object)
     if rig is not None:  # re-rig: its own meshes, plus selected loose meshes that touch them
         own = skinned_meshes(rig)
@@ -59,7 +63,7 @@ def character_meshes(context):
     if sel:
         return sel
     cand = [o for o in context.visible_objects
-            if o.type == "MESH" and not o.name.startswith("WGT-") and not o.get("rf_owner") and rig_of(o) is None]
+            if o.type == "MESH" and not o.name.startswith("WGT-") and not _is_aux(o) and rig_of(o) is None]
     if not cand:
         return []
     lows = {o: _box(o)[0][2] for o in cand}
@@ -198,6 +202,10 @@ def rig_character(context, objects, fingers=True, max_influences=4):
         raise RuntimeError("The selection mixes meshes of different characters; select one character")
     # Re-rigging rebuilds the same rig object, so its animation and anything users added stay.
     reuse = next(iter(old)) if old else None
+    if reuse is not None and reuse.get("rf_kind"):
+        raise RuntimeError(
+            "This is a creature/custom rig; use Adjust Joints or Re-skin instead of Re-rig Humanoid"
+        )
     Vw, V, T, joints, info, notes = orient(context, objects, reuse, fingers)
     for r in old - {reuse}:
         _remove_rig(r, objects)
@@ -407,20 +415,20 @@ def new_custom_rig(context, objects=None, name="Custom", preset="custom", max_in
         bpy.ops.object.mode_set(mode="OBJECT")
     meshes = list(objects) if objects is not None else character_meshes(context)
     if meshes:
-        Vw, _ = _mesh_points(context, meshes)
+        Vw, Tw = _mesh_points(context, meshes)
         lo, hi = Vw.min(0), Vw.max(0)
-        height = max(float(hi[2] - lo[2]), float(np.linalg.norm(hi - lo)) * 0.5, 0.2)
+        height = max(float(hi[2] - lo[2]), float(np.linalg.norm(hi - lo)) * 0.5, 0.02)
         floor = float(lo[2])
         base_name = max(meshes, key=lambda o: len(o.data.vertices)).name
         home = next((c for c in meshes[0].users_collection
                      if c != context.scene.collection and _included(context.view_layer, c)), None)
     else:
-        Vw = None
+        Vw = Tw = None
         lo, hi = parts.presets_mod.DEFAULT_LO, parts.presets_mod.DEFAULT_HI
         height, floor = float(hi[2] - lo[2]), float(lo[2])
         base_name, home = (name if name != "Custom" else preset.capitalize()), None
 
-    core_bones, preset_mods = parts.presets_mod.build_preset(preset, lo, hi)
+    core_bones, preset_mods = parts.presets_mod.build_preset(preset, lo, hi, V=Vw, T=Tw)
     arm = bpy.data.armatures.new(f"{base_name}_rig")
     rig = bpy.data.objects.new(f"{base_name}_rig", arm)
     (home or context.scene.collection).objects.link(rig)
@@ -465,8 +473,9 @@ def new_custom_rig(context, objects=None, name="Custom", preset="custom", max_in
         lines = skin.skin(context, rig, meshes, max_influences=max_influences)
         _rebuild_sim_colliders(context, rig, meshes)
     label = dict((k, lbl) for k, lbl, _ in parts.presets_mod.PRESETS).get(preset, preset.capitalize())
-    summary = [f"{label}: {sum(1 for b in arm.bones if b.use_deform)} bones, {len(preset_mods)} module(s)",
-               "Use Adjust Joints to fit your mesh, or add/resize modules below"]
+    hint = ("Fitted to mesh — use Adjust Joints to refine, or add/resize modules below" if meshes
+            else "Use Adjust Joints to fit your mesh, or add/resize modules below")
+    summary = [f"{label}: {sum(1 for b in arm.bones if b.use_deform)} bones, {len(preset_mods)} module(s)", hint]
     rig["rf_summary"] = "\n".join(summary)
     return rig, summary + lines
 

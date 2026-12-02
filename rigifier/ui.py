@@ -9,9 +9,15 @@ from . import controls, export, motion, parts, picker, pipeline, snap
 from .detect import DetectError
 
 ENGINE_ITEMS = (
-    ("UNITY", "Unity", "FBX for Unity's Humanoid avatar (or Generic for custom rigs)"),
-    ("UNREAL", "Unreal", "FBX with UE mannequin bone names and a root bone"),
-    ("GODOT", "Godot", "GLB with Godot's humanoid bone names"),
+    ("UNITY", "Unity", "FBX for Unity (Humanoid avatar or Generic custom skeleton)"),
+    ("UNREAL", "Unreal", "FBX with UE mannequin bone names (Humanoid) or custom bones (Generic)"),
+    ("GODOT", "Godot", "GLB with Godot bone names (Humanoid) or custom bones (Generic)"),
+)
+
+EXPORT_PROFILE_ITEMS = (
+    ("AUTO", "Auto", "Humanoid for humanoid rigs, Generic for creature and custom rigs"),
+    ("HUMANOID", "Humanoid", "Map humanoid bones and fold helper joints for engine humanoid avatars"),
+    ("GENERIC", "Generic", "Preserve the custom/creature bone hierarchy without humanoid mapping"),
 )
 
 PART_KIND_ITEMS = tuple((k, label, desc) for k, label, desc in parts.KINDS)
@@ -37,6 +43,10 @@ class RigifierSettings(bpy.types.PropertyGroup):
         description="Most bones that move one vertex. Game engines use 4",
     )
     engine: EnumProperty(name="Engine", items=ENGINE_ITEMS, default="UNITY")
+    export_profile: EnumProperty(
+        name="Profile", items=EXPORT_PROFILE_ITEMS, default="AUTO",
+        description="Humanoid avatar mapping or Generic custom/creature skeleton",
+    )
     export_path: StringProperty(
         name="File", subtype="FILE_PATH", default="",
         description="Where to save. Empty saves next to the .blend file",
@@ -50,9 +60,13 @@ class RigifierSettings(bpy.types.PropertyGroup):
         name="Type", items=PART_KIND_ITEMS, default="limb",
         description="Custom bone module type to add",
     )
+    part_auto_joints: BoolProperty(
+        name="Auto Joints", default=True,
+        description="Choose the joint count automatically from the module type or traced mesh length",
+    )
     part_segments: IntProperty(
-        name="Joints", default=0, min=0, max=24,
-        description="Number of bone segments (0 = automatic for this type / traced length)",
+        name="Joints", default=4, min=2, max=24,
+        description="Number of bone segments for this module",
     )
     part_grid_cols: IntProperty(
         name="Columns", default=3, min=2, max=12,
@@ -313,7 +327,8 @@ class RIGIFIER_OT_add_part(bpy.types.Operator):
         try:
             lines = pipeline.add_part(
                 context, rig, tuple(context.scene.cursor.location), s.part_name.strip(),
-                max_influences=s.max_influences, kind=kind, segments=s.part_segments,
+                max_influences=s.max_influences, kind=kind,
+                segments=0 if s.part_auto_joints else s.part_segments,
                 grid_cols=s.part_grid_cols, spawn=self.spawn, mirror=s.part_mirror,
                 end_effector=s.part_end_effector if kind == "limb" else "none",
             )
@@ -464,7 +479,10 @@ class RIGIFIER_OT_part_preset(bpy.types.Operator):
         return _active_rig(context) is not None
 
     def execute(self, context):
-        pipeline.set_part_preset(_active_rig(context), self.name, self.preset)
+        try:
+            pipeline.set_part_preset(_active_rig(context), self.name, self.preset)
+        except Exception as e:  # noqa: BLE001
+            return _failed(self, "Setting sim preset", e)
         return {"FINISHED"}
 
 
@@ -528,7 +546,7 @@ class RIGIFIER_OT_export(bpy.types.Operator):
         if not s.export_path and not bpy.data.filepath:
             self.report({"WARNING"}, "Save the .blend first, or pick a file to export to")
         try:
-            lines = export.export(context, rig, s.engine, path, animations=s.animations)
+            lines = export.export(context, rig, s.engine, path, animations=s.animations, profile=s.export_profile)
         except Exception as e:  # noqa: BLE001
             return _failed(self, "Export", e)
         rig["rf_export"] = "\n".join(lines)
@@ -617,14 +635,40 @@ def _draw_module_box(box, rig, mod, pb=None):
             op = row.operator("rigifier.part_end_effector", text=elbl, depress=(ee == ek))
             op.name, op.end_effector = mod["name"], ek
 
-    row = box.row(align=True)
-    row.label(text="Type")
-    for k, short_lbl in (("limb", "Limb"), ("tentacle", "Tent"), ("hair", "Hair"),
-                         ("cloth", "Cloth"), ("aim", "Aim"), ("socket", "Sock")):
-        op = row.operator("rigifier.convert_part", text=short_lbl, depress=(kind == k))
-        op.name, op.new_kind = mod["name"], k
+    col = box.column(align=True)
+    col.label(text="Type")
+    for grp in ((("limb", "Limb"), ("tentacle", "Tentacle"), ("hair", "Hair")),
+                (("cloth", "Cloth"), ("aim", "Aim"), ("socket", "Socket"))):
+        row = col.row(align=True)
+        for k, short_lbl in grp:
+            op = row.operator("rigifier.convert_part", text=short_lbl, depress=(kind == k))
+            op.name, op.new_kind = mod["name"], k
 
     box.operator("rigifier.remove_part", text=f"Remove {mod['name']}", icon="X").name = mod["name"]
+
+
+def _hand_pose_bone(rig, name):
+    """If `name` is a hand or finger control, return its side's `c_hand_pose.{L,R}` pose bone."""
+    side = name.rsplit(".", 1)[1] if name.endswith((".L", ".R")) else None
+    if side is None:
+        return None
+    base = name.rsplit(".", 1)[0]
+    if base in ("c_hand_pose", "c_hand_ik", "c_hand_fk") or any(
+        base.startswith(f"c_{f}_") for f in ("thumb", "index", "middle", "ring", "pinky")
+    ):
+        hp = rig.pose.bones.get(f"c_hand_pose.{side}")
+        if hp is not None and "fist" in hp:
+            return hp
+    return None
+
+
+def _face_head_bone(rig, name):
+    """If `name` is head, jaw or an eyelid control, return `c_head` when it carries Face Lite blink."""
+    if name in ("c_head", "c_jaw") or name.startswith("c_eyelid_"):
+        head = rig.pose.bones.get("c_head")
+        if head is not None and "blink" in head:
+            return head
+    return None
 
 
 def _selected_box(layout, context, rig):
@@ -647,7 +691,9 @@ def _selected_box(layout, context, rig):
     mod = parts.find_module(rig, pb.name)
     limb = None if mod is not None else _limb_of(pb.name)
     space_names = controls.SPACES.get(pb.name.split(".")[0]) if ("space" in pb and mod is None) else None
-    if not limb and not space_names and mod is None and "follow" not in pb:
+    hand_pose = None if mod is not None else _hand_pose_bone(rig, pb.name)
+    face_head = None if mod is not None else _face_head_bone(rig, pb.name)
+    if not limb and not space_names and mod is None and "follow" not in pb and hand_pose is None and face_head is None:
         return
     box = layout.box()
     title = f"{picker.friendly(pb.name)} ({mod['kind']})" if mod else picker.friendly(pb.name)
@@ -670,6 +716,17 @@ def _selected_box(layout, context, rig):
             op.bone, op.value = pb.name, i
     if "follow" in pb:
         box.prop(pb, '["follow"]', text="Follow Arm", slider=True)
+    if face_head is not None:
+        box.prop(face_head, '["blink"]', text="Blink", slider=True)
+    if hand_pose is not None:
+        col = box.column(align=True)
+        col.prop(hand_pose, '["fist"]', text="Fist", slider=True)
+        col.prop(hand_pose, '["spread"]', text="Spread", slider=True)
+        for f, lbl in (("thumb", "Thumb"), ("index", "Index"), ("middle", "Middle"),
+                       ("ring", "Ring"), ("pinky", "Pinky")):
+            prop = f"{f}_curl"
+            if prop in hand_pose:
+                col.prop(hand_pose, f'["{prop}"]', text=lbl, slider=True)
     if "roll" in pb:
         col = box.column(align=True)
         col.prop(pb, '["roll"]', text="Roll", slider=True)
@@ -706,17 +763,27 @@ class VIEW3D_PT_rigifier(bpy.types.Panel):
 
         box = layout.box()
         box.label(text="1. Rig", icon="ARMATURE_DATA")
+        is_creature = bool(rig and rig.get("rf_kind"))
         n = len(pipeline.character_meshes(context))
-        col = box.column(align=True)
-        col.scale_y = 1.5
-        col.operator("rigifier.rig", text="Re-rig Humanoid" if rig else "Rig Character", icon="PLAY")
-        if not rig:
-            sub = box.column(align=True)
-            sub.prop(s, "rig_preset", text="")
-            sub.operator("rigifier.new_custom_rig", text="Create Creature / Custom Rig", icon="ADD")
-        row = box.row(align=True)
-        row.prop(s, "fingers", toggle=True)
-        row.prop(s, "max_influences")
+        if not is_creature:
+            col = box.column(align=True)
+            col.scale_y = 1.5
+            col.operator("rigifier.rig", text="Re-rig Humanoid" if rig else "Rig Character", icon="PLAY")
+            if not rig:
+                sub = box.column(align=True)
+                sub.prop(s, "rig_preset", text="")
+                sub.operator("rigifier.new_custom_rig", text="Create Creature / Custom Rig", icon="ADD")
+            row = box.row(align=True)
+            row.prop(s, "fingers", toggle=True)
+            row.prop(s, "max_influences")
+        else:
+            kind_lbl = dict((k, lbl) for k, lbl, _ in parts.presets_mod.PRESETS).get(
+                str(rig.get("rf_kind")), str(rig.get("rf_kind")).capitalize()
+            )
+            box.label(text=f"Creature: {kind_lbl}", icon="OUTLINER_OB_ARMATURE")
+            row = box.row(align=True)
+            row.operator("rigifier.apply_joints", text="Rebuild Controls", icon="FILE_REFRESH")
+            row.prop(s, "max_influences")
         if not rig:
             box.label(text=f"{n} mesh(es) will be rigged" if n else "Select your character",
                       icon="INFO")
@@ -741,19 +808,21 @@ class VIEW3D_PT_rigifier(bpy.types.Panel):
         sub.label(text="Add Custom Bone Module", icon="BONE_DATA")
         sub.prop(s, "part_kind", text="")
         row = sub.row(align=True)
-        row.prop(s, "part_name", text="")
+        row.prop(s, "part_name", text="Name")
         row.prop(s, "part_mirror", toggle=True)
         if s.part_kind not in ("socket", "aim"):
             row = sub.row(align=True)
-            row.prop(s, "part_segments")
+            row.prop(s, "part_auto_joints", toggle=True)
+            if not s.part_auto_joints:
+                row.prop(s, "part_segments")
             if s.part_kind == "cloth":
                 row.prop(s, "part_grid_cols")
         if s.part_kind == "limb":
             sub.prop(s, "part_end_effector", text="End")
         row = sub.row(align=True)
-        op = row.operator("rigifier.add_part", text="Trace at Cursor", icon="CURSOR")
+        op = row.operator("rigifier.add_part", text="Trace", icon="CURSOR")
         op.spawn = False
-        op = row.operator("rigifier.add_part", text="Spawn at Cursor", icon="ADD")
+        op = row.operator("rigifier.add_part", text="Spawn", icon="ADD")
         op.spawn = True
 
         _selected_box(box, context, rig)
@@ -782,6 +851,7 @@ class VIEW3D_PT_rigifier(bpy.types.Panel):
         box = layout.box()
         box.label(text="3. Export", icon="EXPORT")
         box.row().prop(s, "engine", expand=True)
+        box.row().prop(s, "export_profile", expand=True)
         box.prop(s, "export_path", text="")
         box.prop(s, "animations")
         col = box.column()

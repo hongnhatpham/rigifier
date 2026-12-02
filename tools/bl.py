@@ -2108,23 +2108,26 @@ def modules_check(a):
     pony_ob.parent = r
     pony_ob.modifiers.new("Armature", "ARMATURE").object = r
     meshes.append(pony_ob)
-    # Cape sheet mesh behind the shoulders
+    # Smooth subdivided 2D cape sheet mesh behind the shoulders
     bm_c = bmesh.new()
     grid_c = []
-    for row_i in range(5):
-        t = row_i / 4.0
+    rows_c, cols_c = 9, 9
+    for row_i in range(rows_c):
+        t = row_i / (rows_c - 1)
         row_v = []
-        for col_i in range(3):
-            u = (col_i / 2.0 - 0.5) * 0.22 * h
-            row_v.append(bm_c.verts.new(cape_root + Vector((u, 0.04 * h * t, -0.55 * h * t))))
+        for col_i in range(cols_c):
+            u = (col_i / (cols_c - 1) - 0.5) * (0.20 + 0.08 * t) * h
+            row_v.append(bm_c.verts.new(cape_root + Vector((u, 0.05 * h * t, -0.55 * h * t))))
         grid_c.append(row_v)
-    for row_i in range(4):
-        for col_i in range(2):
+    for row_i in range(rows_c - 1):
+        for col_i in range(cols_c - 1):
             bm_c.faces.new((grid_c[row_i][col_i], grid_c[row_i][col_i + 1],
                             grid_c[row_i + 1][col_i + 1], grid_c[row_i + 1][col_i]))
     me_c = bpy.data.meshes.new("cape_mesh")
     bm_c.to_mesh(me_c)
     bm_c.free()
+    for poly in me_c.polygons:
+        poly.use_smooth = True
     cape_ob = bpy.data.objects.new("cape_mesh", me_c)
     bpy.context.scene.collection.objects.link(cape_ob)
     cape_ob.parent = r
@@ -2157,9 +2160,8 @@ def modules_check(a):
     bpy.context.view_layer.update()
     # Render posed humanoid (with IK arms, auto-clavicle, curled tail, simulated hair/cape bones)
     viz = _bone_viz(r, posed=True)
-    shift = np.array(r.matrix_world @ pb["c_root"].head) - np.array(r.matrix_world @ r.data.bones["c_root"].head_local)
-    pts_now = np.array([m.matrix_world @ Vector(c) for m in meshes for c in m.bound_box]) + shift
-    lo2, hi2 = pts_now.min(0) - Vector((0.25, 0.35, 0.0)) * h, pts_now.max(0) + Vector((0.25, 0.35, 0.2)) * h
+    pts_now = _deformed_points(meshes)
+    lo2, hi2 = pts_now.min(0) - Vector((0.18, 0.18, 0.05)) * h, pts_now.max(0) + Vector((0.18, 0.18, 0.12)) * h
     imgs = []
     for v in ("three", "side"):
         _camera(v, lo2, hi2, 700)
@@ -2252,8 +2254,8 @@ def modules_check(a):
     cape_rigid = cape_rest + Vector((0, -0.9, 0))
     cape_sim_mm = round((cape_now - cape_rigid).length * 1000, 1)
 
-    pts_c = np.array([m.matrix_world @ Vector(c) for m in cmeshes for c in m.bound_box])
-    lo_c, hi_c = pts_c.min(0) - Vector((0.25, 0.25, 0.05)), pts_c.max(0) + Vector((0.25, 0.25, 0.25))
+    pts_c = _deformed_points(cmeshes)
+    lo_c, hi_c = pts_c.min(0) - Vector((0.18, 0.18, 0.05)), pts_c.max(0) + Vector((0.18, 0.18, 0.18))
     cimgs = []
     for v in ("three", "side"):
         _camera(v, lo_c, hi_c, 700)
@@ -2262,13 +2264,39 @@ def modules_check(a):
         cimgs.append(_load(p))
     _save(_row(cimgs), os.path.join(out, "creature_posed.png"))
 
-    # Export creature to Unity FBX, Unreal FBX, Godot GLB & re-import to verify bone count & zero crash!
+    # Export creature to Unity FBX, Unreal FBX, Godot GLB & re-import with frame-by-frame pose check!
+    # Bake the live Cloth/Hair sim caches first so the reference poses match the deterministic baked
+    # physics exported to every engine (0.0 mm across Unity, Unreal, Godot).
+    for o in bpy.data.objects:
+        if o.type == "MESH" and o.get("rf_sim_proxy") == 1:
+            for md in o.modifiers:
+                if md.type == "CLOTH" and md.point_cache and not md.point_cache.is_baked:
+                    md.point_cache.frame_start = 1
+                    md.point_cache.frame_end = 20
+                    bpy.context.scene.frame_set(1)
+                    with bpy.context.temp_override(scene=bpy.context.scene, active_object=o, point_cache=md.point_cache):
+                        bpy.ops.ptcache.bake(bake=True)
     exp_ok = {}
+    check_f = (1, 10, 20)
+    want_c = {}
+    for f in check_f:
+        bpy.context.scene.frame_set(f)
+        bpy.context.view_layer.update()
+        want_c[f] = {export.generic_bone_name(b.name): np.array(cr.matrix_world @ cr.pose.bones[b.name].head)
+                     for b in cr.data.bones if b.use_deform}
+    bpy.context.scene.frame_set(1)
     for eng in ("UNITY", "UNREAL", "GODOT"):
         ext = ".glb" if eng == "GODOT" else ".fbx"
         ep = os.path.join(out, f"creature_{eng.lower()}{ext}")
-        export.export(bpy.context, cr, eng, ep, animations=True)
-        exp_ok[eng] = os.path.exists(ep) and os.path.getsize(ep) > 1000
+        lines = export.export(bpy.context, cr, eng, ep, animations=True, profile="AUTO")
+        chk = _reimport(ep, want_c)
+        exp_ok[eng] = {
+            "ok": os.path.exists(ep) and os.path.getsize(ep) > 1000 and chk.get("pose_error_mm", 99) < 0.1 and not chk.get("missing_bones"),
+            "pose_error_mm": chk.get("pose_error_mm"),
+            "missing_bones": chk.get("missing_bones"),
+            "bones": chk.get("bones"),
+            "no_humanoid_tip": not any("Humanoid" in ln or "SkeletonProfileHumanoid" in ln for ln in lines),
+        }
 
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out, "creature.blend"))
     report["creature"] = {

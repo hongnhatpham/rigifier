@@ -41,7 +41,7 @@ def _cv_names(mod: dict, n: int) -> list[str]:
 
 
 def _curve_name(rig, mod: dict) -> str:
-    return f"RF_SPLINE_{rig.name}_{base.mod_key(mod)}"
+    return f"RF_SPLINE_{base.rig_id(rig)}_{base.mod_key(base.normalize(mod))}"
 
 
 def _parent_bone(eb, made, mod: dict) -> str | None:
@@ -111,10 +111,15 @@ def _remove_object_and_curve(ob) -> None:
 
 def _build_spline_curve(scene, rig, mod: dict, joints: list[Vector], cv_names: list[str]):
     """Create (or cleanly replace) the POLY Spline-IK curve passing through every rest joint."""
-    cname = _curve_name(rig, mod)
-    old = bpy.data.objects.get(cname)
-    if old is not None and old.get("rf_owner") == rig.name:
-        _remove_object_and_curve(old)
+    m = base.normalize(mod)
+    key = base.mod_key(m)
+    cname = _curve_name(rig, m)
+    legacy_name = f"RF_SPLINE_{rig.name}_{key}"
+    for old in list(bpy.data.objects):
+        if not base.is_owned_by(old, rig):
+            continue
+        if old.type == "CURVE" and (old.get(base.MOD_TAG) == key or old.name in (cname, legacy_name)):
+            _remove_object_and_curve(old)
 
     cdata = bpy.data.curves.new(cname, "CURVE")
     cdata.dimensions = "3D"
@@ -138,7 +143,8 @@ def _build_spline_curve(scene, rig, mod: dict, joints: list[Vector], cv_names: l
     coll = base.mech_collection(scene)
     if cob.name not in coll.objects:
         coll.objects.link(cob)
-    cob["rf_owner"] = rig.name
+    base.tag_aux(cob, rig, m)
+    cob["rf_spline"] = 1
     cob.parent = rig
     cob.matrix_parent_inverse.identity()
     cob.hide_render = True
@@ -459,12 +465,29 @@ class _TentacleHandler:
             c_fk_scl = _copy(ctx, out_b, fk, "COPY_SCALE", 1.0)
             c_fk_scl.target_space = "WORLD"
             c_fk_scl.owner_space = "WORLD"
-            c_ik_scl = _copy(ctx, out_b, ref_b, "COPY_SCALE", 1.0)
-            c_ik_scl.target_space = "WORLD"
-            c_ik_scl.owner_space = "WORLD"
-            _switch(ctx, c_ik_scl, ctl)
+            _driver(ctx, c_fk_scl.driver_add("influence"), "1.0 - ik", {"ik": f'pose.bones["{ctl}"]["ik"]'})
 
-            # Deform bone follows mch_{b}_out.
+            # Uniform stretch scale on mch_{b}_out (d / rest_len on all 3 axes) so connected
+            # deform bones export to Unity/Unreal/Godot FBX/GLB with 0.0 mm error and zero shear.
+            rest_len = max(float(bones[bname].length), 1e-6)
+            p_out = pb[out_b]
+            next_tgt = f"mch_{names[i + 1]}_ik" if i + 1 < n else (cvs[-1] if use_stretch else None)
+            for axis in range(3):
+                p_out.driver_remove("scale", axis)
+                if next_tgt is not None:
+                    fc = p_out.driver_add("scale", axis)
+                    drv = fc.driver
+                    drv.type = "SCRIPTED"
+                    vd = drv.variables.new()
+                    vd.name = "d"
+                    vd.type = "LOC_DIFF"
+                    vd.targets[0].id = rig
+                    vd.targets[0].bone_target = ik_b
+                    vd.targets[1].id = rig
+                    vd.targets[1].bone_target = next_tgt
+                    drv.expression = f"max(d / {rest_len:.8f}, 0.001)"
+
+            # Deform bone follows mch_{b}_out (uniform scale -> zero shear in FBX/GLB).
             _copy(ctx, bname, out_b, "COPY_TRANSFORMS", 1.0)
 
             # Widgets & collections.
@@ -479,10 +502,11 @@ class _TentacleHandler:
                 ctx.put(out_b, "Mechanism")
             pb[fk].rotation_mode = "QUATERNION"
 
-        # Widgets, collections & locks for IK handle controls.
-        base_size = 1.6 * radius if radius > 0.0 else (ctx.rad(names[-1], 1.3, 0.006) if ctx.rad else 0.02 * ctx.height)
-        ball_size = max(base_size * 0.9, 0.012 * ctx.height)
-        tip_size = max(base_size * 1.15, 0.015 * ctx.height)
+        # Widgets, collections & locks for IK handle controls (kept compact so ears/tails stay sleek).
+        base_size = 1.1 * radius if radius > 0.0 else (ctx.rad(names[-1], 1.0, 0.006) if ctx.rad else 0.016 * ctx.height)
+        max_widget = 0.045 * ctx.height
+        ball_size = min(max(base_size * 0.85, 0.010 * ctx.height), max_widget * 0.85)
+        tip_size = min(max(base_size, 0.012 * ctx.height), max_widget)
         for k, hname in enumerate(handles):
             if hname not in pb:
                 continue
@@ -502,8 +526,7 @@ class _TentacleHandler:
 
     def primary_control(self, rig, mod: dict) -> str:
         m = base.normalize(mod)
-        h = _handle_count(m)
-        return f"c_{base.mod_key(m)}_ik_{h:02d}"
+        return _handle_names(m)[-1]
 
     def is_ik(self, rig, mod: dict) -> bool:
         ctl = self.primary_control(rig, mod)

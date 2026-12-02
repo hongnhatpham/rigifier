@@ -415,6 +415,8 @@ def build(context, rig, verts=None):
         # Space parents carry no parent of their own: an Armature constraint picks what they follow.
         new("mch_head_space", roles["head"])
         new("c_head", roles["head"], "mch_head_space")
+        if "jaw" in roles:
+            new("c_jaw", roles["jaw"], "c_head")
 
     floor = float(rig.get("rf_floor", 0.0))
     for s in SIDES:
@@ -527,12 +529,32 @@ def build(context, rig, verts=None):
             flat(f"mch_swing_tip.{s}", sw.head + mid * ln, mid * 0.25 * ln, f"mch_swing_aim.{s}")
         if f"eye.{s}" in roles and "c_head" in made:
             new(f"c_eye.{s}", roles[f"eye.{s}"], "c_head")
+        for lid in ("eyelid_upper", "eyelid_lower"):
+            role = f"{lid}.{s}"
+            if role in roles and "c_head" in made:
+                new(f"mch_{lid}.{s}", roles[role], "c_head")
+                new(f"c_{lid}.{s}", roles[role], f"mch_{lid}.{s}")
+        has_fingers = any(f"{f}_01.{s}" in roles for f in FINGER_BONES) and f"hand.{s}" in eb
+        if has_fingers:
+            h = roles[f"hand.{s}"]
+            b = eb.new(f"c_hand_pose.{s}")
+            off = max(radii.get(f"hand.{s}", 0.03 * height) * 0.9, 0.35 * h.length)
+            b.head = h.head + (h.tail - h.head) * 0.65 + h.z_axis * off
+            b.tail = b.head + h.y_axis * (0.35 * h.length)
+            b.align_roll(h.z_axis)
+            b.use_deform = False
+            b[GEN] = 1
+            b.parent = h
+            made[b.name] = b
         for f in FINGER_BONES:
             for i in (1, 2, 3):
                 role = f"{f}_0{i}.{s}"
                 if role in roles and (i > 1 or f"hand.{s}" in eb):
-                    parent = f"hand.{s}" if i == 1 else f"c_{f}_0{i - 1}.{s}"
-                    new(f"c_{f}_0{i}.{s}", roles[role], parent, i > 1)
+                    macro_parent = f"hand.{s}" if i == 1 else f"c_{f}_0{i - 1}.{s}"
+                    if macro_parent in made or macro_parent in eb:
+                        mch = f"mch_{f}_0{i}_macro.{s}"
+                        new(mch, roles[role], macro_parent, False)
+                        new(f"c_{f}_0{i}.{s}", roles[role], mch, False)
 
     mod_ctx = modules.BuildContext(
         rig=rig, scene=scene, height=height, radii=radii, shapes=shapes,
@@ -640,6 +662,12 @@ def _setup_pose(rig, scene, shapes, radii, height):
         look("c_head", "ring", rad("head", 1.25))
         for n in ("c_hips", "c_pelvis", "c_spine_01", "c_spine_02", "c_spine_03", "c_neck", "c_head"):
             put(n, "Torso")
+        if "jaw" in pb and "c_jaw" in pb:
+            copy("jaw", "c_jaw")
+            look("c_jaw", "ring", 0.28 * bones["head"].length)
+            put("c_jaw", "Torso")
+        if "c_head" in pb and any(f"c_eyelid_upper.{s}" in pb or f"c_eyelid_lower.{s}" in pb for s in SIDES):
+            _prop(pb["c_head"], "blink", 0.0, "Close both eyelids", 0.0, 1.0)
 
     for s in SIDES:
         has_arm = f"c_hand_ik.{s}" in pb
@@ -701,7 +729,7 @@ def _setup_pose(rig, scene, shapes, radii, height):
             look(pole, "ball", 0.025 * height, 0.025 * height)
             put(pole, ik_coll)
         if has_arm:
-            look(hand_ik, "box", rad(f"hand.{s}", 1.2))
+            look(hand_ik, "box", rad(f"hand.{s}", 0.85))
             put(hand_ik, "Arm IK")
         if has_leg:
             foot_w = rad(f"foot.{s}", 1.0, 0.03)
@@ -751,6 +779,53 @@ def _setup_pose(rig, scene, shapes, radii, height):
             copy(f"eye.{s}", f"c_eye.{s}")
             look(f"c_eye.{s}", "ring", bones[f"eye.{s}"].length * 1.1)
             put(f"c_eye.{s}", "Torso")
+        for lid, coef in (("eyelid_upper", -0.55), ("eyelid_lower", 0.20)):
+            role, mch, ctl = f"{lid}.{s}", f"mch_{lid}.{s}", f"c_{lid}.{s}"
+            if role in pb and mch in pb and ctl in pb:
+                copy(role, ctl)
+                look(ctl, "ring", max(bones[role].length * 0.45, 0.004 * height))
+                put(ctl, "Torso")
+                put(mch, "Mechanism")
+                if "c_head" in pb:
+                    pb[mch].rotation_mode = "XYZ"
+                    _driver(pb[mch].driver_add("rotation_euler", 0), f"blink * {coef:.4f}", rig,
+                            {"blink": 'pose.bones["c_head"]["blink"]'})
+        hand_pose = f"c_hand_pose.{s}"
+        if hand_pose in pb:
+            look(hand_pose, "square", max(bones[f"hand.{s}"].length * 0.35, 0.015 * height))
+            put(hand_pose, "Fingers")
+            _prop(pb[hand_pose], "fist", 0.0, "Curl all four fingers into a fist (+) or extend (-)", -0.5, 1.5)
+            _prop(pb[hand_pose], "spread", 0.0, "Spread fingers apart (+) or pinch together (-)", -1.0, 1.0)
+            _prop(pb[hand_pose], "thumb_curl", 0.0, "Curl the thumb (+) or open (-)", -0.5, 1.5)
+            for f in ("index", "middle", "ring", "pinky"):
+                _prop(pb[hand_pose], f"{f}_curl", 0.0, f"Curl the {f} finger (+) or extend (-)", -0.5, 1.5)
+            spread_sign = -1.0 if s == "L" else 1.0
+            if f"index_01.{s}" in bones and f"pinky_01.{s}" in bones:
+                x_ax = bones[f"index_01.{s}"].matrix_local.to_3x3().col[0]
+                to_idx = bones[f"index_01.{s}"].head_local - bones[f"pinky_01.{s}"].head_local
+                if to_idx.length > 1e-6:
+                    spread_sign = -1.0 if x_ax.dot(to_idx) > 0 else 1.0
+            spread_coefs = {"index": 0.28, "middle": 0.05, "ring": -0.12, "pinky": -0.30}
+            for f in FINGER_BONES:
+                for i in (1, 2, 3):
+                    mch = f"mch_{f}_0{i}_macro.{s}"
+                    if mch not in pb:
+                        continue
+                    put(mch, "Mechanism")
+                    pb[mch].rotation_mode = "XYZ"
+                    if f == "thumb":
+                        ang = math.radians(35 if i == 1 else 45)
+                        _driver(pb[mch].driver_add("rotation_euler", 0), f"-thumb_curl * {ang:.6f}", rig,
+                                {"thumb_curl": f'pose.bones["{hand_pose}"]["thumb_curl"]'})
+                    else:
+                        ang = math.radians(75 if i == 1 else (90 if i == 2 else 65))
+                        _driver(pb[mch].driver_add("rotation_euler", 0), f"-(fist + fcurl) * {ang:.6f}", rig,
+                                {"fist": f'pose.bones["{hand_pose}"]["fist"]',
+                                 "fcurl": f'pose.bones["{hand_pose}"]["{f}_curl"]'})
+                        if i == 1:
+                            coef = spread_sign * spread_coefs[f]
+                            _driver(pb[mch].driver_add("rotation_euler", 2), f"spread * {coef:.6f}", rig,
+                                    {"spread": f'pose.bones["{hand_pose}"]["spread"]'})
         for f in FINGER_BONES:
             for i in (1, 2, 3):
                 n = f"c_{f}_0{i}.{s}"
@@ -933,7 +1008,15 @@ def _defaults(pb, bones):
             p.lock_location = (True, True, True)
         else:
             p.lock_location = (False, False, False)
+    if "c_jaw" in pb:
+        pb["c_jaw"].rotation_mode = "XYZ"
+        pb["c_jaw"].lock_rotation = (False, True, True)
     for s in SIDES:
+        for lid in ("eyelid_upper", "eyelid_lower"):
+            n = f"c_{lid}.{s}"
+            if n in pb:
+                pb[n].rotation_mode = "XYZ"
+                pb[n].lock_rotation = (False, True, True)
         for n in (f"c_forearm_fk.{s}", f"c_shin_fk.{s}"):  # bend and twist, no sideways bend
             if n not in pb:
                 continue

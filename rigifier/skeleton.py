@@ -32,6 +32,7 @@ _CENTRE = {
     "spine_03": ("spine_03", "UpperChest", "UpperChest"),
     "neck": ("neck_01", "Neck", "Neck"),
     "head": ("head", "Head", "Head"),
+    "jaw": ("jaw", "Jaw", "Jaw"),
 }
 _SIDED = {
     "clavicle": ("clavicle_{s}", "{S}Shoulder", "{S}Shoulder"),
@@ -46,6 +47,8 @@ _SIDED = {
     "foot": ("foot_{s}", "{S}Foot", "{S}Foot"),
     "toe": ("ball_{s}", "{S}Toes", "{S}Toes"),
     "eye": ("eye_{s}", "{S}Eye", "{S}Eye"),
+    "eyelid_upper": ("eyelid_upper_{s}", "{S}UpperLid", "{S}UpperLid"),
+    "eyelid_lower": ("eyelid_lower_{s}", "{S}LowerLid", "{S}LowerLid"),
     "thumb_01": ("thumb_01_{s}", "{S}ThumbProximal", "{S}ThumbMetacarpal"),
     "thumb_02": ("thumb_02_{s}", "{S}ThumbIntermediate", "{S}ThumbProximal"),
     "thumb_03": ("thumb_03_{s}", "{S}ThumbDistal", "{S}ThumbDistal"),
@@ -86,6 +89,8 @@ def bone_table(joints):
         ("neck", "spine_03", "neck", "head", True, "front"),
         ("head", "neck", "head", "head_top", True, "front"),
     ]
+    if has("jaw"):
+        rows.append(("jaw", "head", "jaw", "jaw_end", False, "up"))
     for s in ("L", "R"):
         rows += [
             (f"clavicle.{s}", "spine_03", f"clavicle.{s}", f"shoulder.{s}", False, "up"),
@@ -111,6 +116,10 @@ def bone_table(joints):
         ]
         if has(f"eye.{s}"):
             rows.append((f"eye.{s}", "head", f"eye.{s}", f"eye_end.{s}", False, "up"))
+        if has(f"eyelid_upper.{s}"):
+            rows.append((f"eyelid_upper.{s}", "head", f"eyelid_upper.{s}", f"eyelid_upper_end.{s}", False, "up"))
+        if has(f"eyelid_lower.{s}"):
+            rows.append((f"eyelid_lower.{s}", "head", f"eyelid_lower.{s}", f"eyelid_lower_end.{s}", False, "up"))
         for f in FINGER_BONES:
             if not has(f"{f}_1.{s}"):
                 continue
