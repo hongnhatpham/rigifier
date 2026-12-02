@@ -129,6 +129,19 @@ def snap_limb(context, rig, limb, side, to_ik):
             _update(context)
             changed.append(n)
         pb[ctl]["ik"] = 0.0
+        if limb == "arm" and f"mch_clavicle_auto.{side}" in pb:
+            # The automatic shoulder reads the FK arm differently from the IK one, so the shoulder
+            # settles a little elsewhere: follow the IK chain (which still solves to the hand from
+            # wherever the shoulder is) until the hand stays put.
+            _update(context, rig)
+            for _ in range(12):
+                for fk, mch in zip(spec["fk"][:2], ("mch_upperarm_ik", "mch_forearm_ik")):
+                    pb[f"{fk}.{side}"].matrix = pb[f"{mch}.{side}"].matrix.copy()
+                    _update(context)
+                pb[f"{spec['fk'][2]}.{side}"].matrix = pose[deform[2]]
+                _update(context, rig)
+                if (pb[deform[2]].matrix.translation - pose[deform[2]].translation).length < 1e-7:
+                    break
     _update(context, rig)
     _key(context, rig, changed, ctl, "ik", old)
     _show(rig, limb, to_ik)
@@ -144,11 +157,37 @@ def switch_space(context, rig, ctl, value):
     old = pb["space"]
     pb["space"] = int(value)
     _update(context, rig)
-    pb.matrix = m
-    _update(context)
+    # Setting the control can move what it hangs from (an FK arm moves the automatic shoulder it
+    # rides on): set it again until it holds.
+    for _ in range(6):
+        pb.matrix = m
+        _update(context, rig)
+        if all(abs(a - b) < 1e-7 for ra, rb in zip(pb.matrix, m) for a, b in zip(ra, rb)):
+            break
     _key(context, rig, [ctl], ctl, "space", old)
 
 
 def is_ik(rig, limb, side):
     p = rig.pose.bones.get(f"{LIMBS[limb]['ctl']}.{side}")
     return p is not None and p.get("ik", 0.0) >= 0.5
+
+
+def snap_module(context, rig, mod_or_key, to_ik):
+    """Switch any custom rig module between FK and IK without jumping."""
+    from . import modules
+    m = mod_or_key if isinstance(mod_or_key, dict) else modules.find_module(rig, mod_or_key)
+    if m is None:
+        return False
+    ctl = modules.primary_control(rig, m)
+    old = rig.pose.bones[ctl].get("ik", 1.0) if (ctl and ctl in rig.pose.bones) else (0.0 if to_ik else 1.0)
+    ok = modules.snap_module(context, rig, m, to_ik)
+    if ok and ctl and ctl in rig.pose.bones:
+        changed = [n for n in rig.pose.bones.keys() if rig.data.bones[n].get(modules.MOD_TAG) == modules.mod_key(m)
+                   and n.startswith("c_")]
+        _key(context, rig, changed, ctl, "ik", old)
+    return ok
+
+
+def is_module_ik(rig, mod_or_key):
+    from . import modules
+    return modules.is_module_ik(rig, mod_or_key)

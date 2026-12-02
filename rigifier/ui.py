@@ -1,4 +1,4 @@
-"""Panel and operators: rig, check, export. Three steps, one button each."""
+"""Panel and operators: rig (humanoid or custom), custom bone modules, check, export."""
 
 from __future__ import annotations
 
@@ -9,9 +9,24 @@ from . import controls, export, motion, parts, picker, pipeline, snap
 from .detect import DetectError
 
 ENGINE_ITEMS = (
-    ("UNITY", "Unity", "FBX for Unity's Humanoid avatar"),
+    ("UNITY", "Unity", "FBX for Unity's Humanoid avatar (or Generic for custom rigs)"),
     ("UNREAL", "Unreal", "FBX with UE mannequin bone names and a root bone"),
     ("GODOT", "Godot", "GLB with Godot's humanoid bone names"),
+)
+
+PART_KIND_ITEMS = tuple((k, label, desc) for k, label, desc in parts.KINDS)
+PRESET_ITEMS = tuple((k, label, desc) for k, label, desc in parts.presets_mod.PRESETS)
+END_EFFECTOR_ITEMS = (
+    ("none", "None", "Plain tip IK control"),
+    ("foot", "Foot / Paw Roll", "Planted reverse-foot roll, bank & toe break"),
+    ("hand", "Hand / Claw", "Dedicated wrist/hand orientation decoupled from limb stretch"),
+)
+
+SIM_PRESET_ITEMS = (
+    ("hair", "Hair", "Elastic hair strands, ponytails, braids"),
+    ("light_cloth", "Light Cloth", "Silk, ribbons, scarves, light skirts"),
+    ("heavy_cloth", "Heavy Cape", "Capes, coats, thick fabrics"),
+    ("stiff", "Stiff", "Armour flaps, bouncy ears, antennae"),
 )
 
 
@@ -27,8 +42,34 @@ class RigifierSettings(bpy.types.PropertyGroup):
         description="Where to save. Empty saves next to the .blend file",
     )
     animations: BoolProperty(name="Animations", default=True, description="Bake and export every action")
-    part_name: StringProperty(name="Name", default="",
-                              description="Name for the next part (tail, ear, horn...). Empty guesses one")
+    part_name: StringProperty(
+        name="Name", default="",
+        description="Name for the next module (tail, cape, spider_leg...). Empty guesses one",
+    )
+    part_kind: EnumProperty(
+        name="Type", items=PART_KIND_ITEMS, default="limb",
+        description="Custom bone module type to add",
+    )
+    part_segments: IntProperty(
+        name="Joints", default=0, min=0, max=24,
+        description="Number of bone segments (0 = automatic for this type / traced length)",
+    )
+    part_grid_cols: IntProperty(
+        name="Columns", default=3, min=2, max=12,
+        description="Parallel bone chains across a 2D cloth sheet (capes, skirts)",
+    )
+    part_mirror: BoolProperty(
+        name="Mirror", default=True,
+        description="Also add the mirrored left/right twin when placed off the centre line",
+    )
+    part_end_effector: EnumProperty(
+        name="End", items=END_EFFECTOR_ITEMS, default="none",
+        description="Optional foot-roll or hand sub-module at the tip of a custom limb",
+    )
+    rig_preset: EnumProperty(
+        name="Preset", items=PRESET_ITEMS, default="quadruped",
+        description="Starter modular creature rig preset",
+    )
 
 
 def _settings(context):
@@ -49,7 +90,7 @@ def _active_rig(context):
 
 
 class RIGIFIER_OT_rig(bpy.types.Operator):
-    """Find the joints, build the rig and skin the selected meshes (all visible ones if none)"""
+    """Find the joints, build the humanoid rig and skin the selected meshes (all visible ones if none)"""
 
     bl_idname = "rigifier.rig"
     bl_label = "Rig Character"
@@ -66,10 +107,32 @@ class RIGIFIER_OT_rig(bpy.types.Operator):
         try:
             rig, summary = pipeline.rig_character(context, meshes, fingers=s.fingers,
                                                   max_influences=s.max_influences)
-        except Exception as e:  # noqa: BLE001 - report every failure in plain words
+        except Exception as e:  # noqa: BLE001
             return _failed(self, "Rigging", e)
         finally:
             wm.progress_end()
+        self.report({"INFO"}, summary[0])
+        return {"FINISHED"}
+
+
+class RIGIFIER_OT_new_custom_rig(bpy.types.Operator):
+    """Create a modular custom or creature rig (Quadruped, Spider, Dragon, Octopus, or Blank)"""
+
+    bl_idname = "rigifier.new_custom_rig"
+    bl_label = "Create Creature / Custom Rig"
+    bl_options = {"REGISTER", "UNDO"}
+
+    preset: StringProperty(default="", options={"SKIP_SAVE"})
+
+    def execute(self, context):
+        s = _settings(context)
+        preset = self.preset or s.rig_preset
+        meshes = pipeline.character_meshes(context)
+        try:
+            _, summary = pipeline.new_custom_rig(context, meshes, preset=preset,
+                                                 max_influences=s.max_influences)
+        except Exception as e:  # noqa: BLE001
+            return _failed(self, "Creating custom rig", e)
         self.report({"INFO"}, summary[0])
         return {"FINISHED"}
 
@@ -130,7 +193,7 @@ class RIGIFIER_OT_reskin(bpy.types.Operator):
             lines = pipeline.reskin(context, _active_rig(context), _settings(context).max_influences)
         except Exception as e:  # noqa: BLE001
             return _failed(self, "Skinning", e)
-        self.report({"INFO"}, lines[-1])
+        self.report({"INFO"}, lines[-1] if lines else "Re-skinned")
         return {"FINISHED"}
 
 
@@ -143,7 +206,8 @@ class RIGIFIER_OT_test_motion(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return _active_rig(context) is not None
+        rig = _active_rig(context)
+        return rig is not None and "thigh.L" in rig.data.bones
 
     def execute(self, context):
         rig = _active_rig(context)
@@ -186,6 +250,26 @@ class RIGIFIER_OT_ik_fk(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class RIGIFIER_OT_module_ik_fk(bpy.types.Operator):
+    """Switch a custom bone module between FK and IK without jumping"""
+
+    bl_idname = "rigifier.module_ik_fk"
+    bl_label = "Module IK/FK"
+    bl_options = {"REGISTER", "UNDO"}
+
+    module_key: StringProperty()
+    value: IntProperty(min=0, max=1)
+
+    @classmethod
+    def poll(cls, context):
+        return _active_rig(context) is not None
+
+    def execute(self, context):
+        rig = _active_rig(context)
+        snap.snap_module(context, rig, self.module_key, bool(self.value))
+        return {"FINISHED"}
+
+
 class RIGIFIER_OT_space(bpy.types.Operator):
     """Choose what this control follows. It stays exactly where it is"""
 
@@ -209,11 +293,14 @@ class RIGIFIER_OT_space(bpy.types.Operator):
 
 
 class RIGIFIER_OT_add_part(bpy.types.Operator):
-    """Rig a tail, ear, horn or extra limb: put the 3D cursor on its tip (Shift+Right-click), then press this"""
+    """Add a custom bone module: trace from the 3D cursor on a mesh tip, or spawn directly at the cursor"""
 
     bl_idname = "rigifier.add_part"
     bl_label = "Add Part"
     bl_options = {"REGISTER", "UNDO"}
+
+    spawn: BoolProperty(default=False, options={"SKIP_SAVE"})
+    kind: StringProperty(default="", options={"SKIP_SAVE"})
 
     @classmethod
     def poll(cls, context):
@@ -222,13 +309,18 @@ class RIGIFIER_OT_add_part(bpy.types.Operator):
     def execute(self, context):
         s = _settings(context)
         rig = _active_rig(context)
+        kind = self.kind or s.part_kind
         try:
-            lines = pipeline.add_part(context, rig, tuple(context.scene.cursor.location), s.part_name.strip(),
-                                      s.max_influences)
+            lines = pipeline.add_part(
+                context, rig, tuple(context.scene.cursor.location), s.part_name.strip(),
+                max_influences=s.max_influences, kind=kind, segments=s.part_segments,
+                grid_cols=s.part_grid_cols, spawn=self.spawn, mirror=s.part_mirror,
+                end_effector=s.part_end_effector if kind == "limb" else "none",
+            )
         except Exception as e:  # noqa: BLE001
-            return _failed(self, "Adding the part", e)
+            return _failed(self, "Adding module", e)
         if not lines:
-            self.report({"ERROR"}, "No part at the 3D cursor. Put it on the tip of the part (Shift+Right-click)")
+            self.report({"ERROR"}, "No mesh tube at the 3D cursor. Put it on the tip (Shift+Right-click) or use Spawn")
             return {"CANCELLED"}
         s.part_name = ""
         self.report({"INFO"}, lines[0])
@@ -236,10 +328,10 @@ class RIGIFIER_OT_add_part(bpy.types.Operator):
 
 
 class RIGIFIER_OT_remove_part(bpy.types.Operator):
-    """Remove this part (and its mirror twin) from the rig"""
+    """Remove this module (and its mirror twin) from the rig"""
 
     bl_idname = "rigifier.remove_part"
-    bl_label = "Remove Part"
+    bl_label = "Remove Module"
     bl_options = {"REGISTER", "UNDO"}
 
     name: StringProperty()
@@ -252,7 +344,169 @@ class RIGIFIER_OT_remove_part(bpy.types.Operator):
         try:
             pipeline.remove_part(context, _active_rig(context), self.name, _settings(context).max_influences)
         except Exception as e:  # noqa: BLE001
-            return _failed(self, "Removing the part", e)
+            return _failed(self, "Removing module", e)
+        return {"FINISHED"}
+
+
+class RIGIFIER_OT_resize_part(bpy.types.Operator):
+    """Change the number of joint segments (or cloth columns) on this module"""
+
+    bl_idname = "rigifier.resize_part"
+    bl_label = "Adjust Joints Count"
+    bl_options = {"REGISTER", "UNDO"}
+
+    name: StringProperty()
+    delta_segments: IntProperty(default=0)
+    delta_cols: IntProperty(default=0)
+
+    @classmethod
+    def poll(cls, context):
+        return _active_rig(context) is not None
+
+    def execute(self, context):
+        rig = _active_rig(context)
+        mod = parts.find_module(rig, self.name)
+        if mod is None:
+            return {"CANCELLED"}
+        segs = max(1, (len(mod["joints"]) - 1) + self.delta_segments)
+        cols = None
+        if mod["kind"] == "cloth":
+            cols = max(2, len(mod["columns"]) + self.delta_cols)
+        try:
+            pipeline.resize_part(context, rig, mod["name"], segs, grid_cols=cols,
+                                 max_influences=_settings(context).max_influences)
+        except Exception as e:  # noqa: BLE001
+            return _failed(self, "Resizing module", e)
+        return {"FINISHED"}
+
+
+class RIGIFIER_OT_convert_part(bpy.types.Operator):
+    """Convert this module to a different custom bone type"""
+
+    bl_idname = "rigifier.convert_part"
+    bl_label = "Convert Module Type"
+    bl_options = {"REGISTER", "UNDO"}
+
+    name: StringProperty()
+    new_kind: EnumProperty(items=PART_KIND_ITEMS)
+
+    @classmethod
+    def poll(cls, context):
+        return _active_rig(context) is not None
+
+    def execute(self, context):
+        try:
+            pipeline.convert_part(context, _active_rig(context), self.name, self.new_kind,
+                                  max_influences=_settings(context).max_influences)
+        except Exception as e:  # noqa: BLE001
+            return _failed(self, "Converting module", e)
+        return {"FINISHED"}
+
+
+class RIGIFIER_OT_part_bend_back(bpy.types.Operator):
+    """Toggle backwards IK bend direction (digitigrade / insect / mech) on a custom limb"""
+
+    bl_idname = "rigifier.part_bend_back"
+    bl_label = "Bend Back"
+    bl_options = {"REGISTER", "UNDO"}
+
+    name: StringProperty()
+    value: BoolProperty()
+
+    @classmethod
+    def poll(cls, context):
+        return _active_rig(context) is not None
+
+    def execute(self, context):
+        try:
+            pipeline.set_part_bend_back(context, _active_rig(context), self.name, self.value,
+                                        max_influences=_settings(context).max_influences)
+        except Exception as e:  # noqa: BLE001
+            return _failed(self, "Updating bend direction", e)
+        return {"FINISHED"}
+
+
+class RIGIFIER_OT_part_end_effector(bpy.types.Operator):
+    """Switch the end-effector sub-module (None, Foot/Paw Roll, Hand/Claw) on a custom limb"""
+
+    bl_idname = "rigifier.part_end_effector"
+    bl_label = "End Effector"
+    bl_options = {"REGISTER", "UNDO"}
+
+    name: StringProperty()
+    end_effector: EnumProperty(items=END_EFFECTOR_ITEMS)
+
+    @classmethod
+    def poll(cls, context):
+        return _active_rig(context) is not None
+
+    def execute(self, context):
+        try:
+            pipeline.set_part_end_effector(context, _active_rig(context), self.name, self.end_effector,
+                                           max_influences=_settings(context).max_influences)
+        except Exception as e:  # noqa: BLE001
+            return _failed(self, "Updating end-effector", e)
+        return {"FINISHED"}
+
+
+class RIGIFIER_OT_part_preset(bpy.types.Operator):
+    """Apply a cloth/hair physics preset"""
+
+    bl_idname = "rigifier.part_preset"
+    bl_label = "Sim Preset"
+    bl_options = {"REGISTER", "UNDO"}
+
+    name: StringProperty()
+    preset: EnumProperty(items=SIM_PRESET_ITEMS)
+
+    @classmethod
+    def poll(cls, context):
+        return _active_rig(context) is not None
+
+    def execute(self, context):
+        pipeline.set_part_preset(_active_rig(context), self.name, self.preset)
+        return {"FINISHED"}
+
+
+class RIGIFIER_OT_bake_sim(bpy.types.Operator):
+    """Bake cloth/hair simulation onto FK controls over the current frame range"""
+
+    bl_idname = "rigifier.bake_sim"
+    bl_label = "Bake Sim to FK"
+    bl_options = {"REGISTER", "UNDO"}
+
+    name: StringProperty()
+
+    @classmethod
+    def poll(cls, context):
+        return _active_rig(context) is not None
+
+    def execute(self, context):
+        try:
+            n = pipeline.bake_part_sim(context, _active_rig(context), self.name)
+        except Exception as e:  # noqa: BLE001
+            return _failed(self, "Baking simulation", e)
+        self.report({"INFO"}, f"Baked {n} simulation module(s) to FK")
+        return {"FINISHED"}
+
+
+class RIGIFIER_OT_update_collider(bpy.types.Operator):
+    """Rebuild the automatic body collision mesh for cloth and hair simulation"""
+
+    bl_idname = "rigifier.update_collider"
+    bl_label = "Update Body Collider"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return _active_rig(context) is not None
+
+    def execute(self, context):
+        try:
+            ob = pipeline.update_body_collider(context, _active_rig(context))
+        except Exception as e:  # noqa: BLE001
+            return _failed(self, "Updating body collider", e)
+        self.report({"INFO"}, f"Updated collider {ob.name}" if ob else "No skinned meshes for collider")
         return {"FINISHED"}
 
 
@@ -294,20 +548,113 @@ def _limb_of(name):
     return None
 
 
+def _draw_module_box(box, rig, mod, pb=None):
+    """Controls for a selected custom bone module (in Pose Mode or Adjust Joints)."""
+    key = parts.mod_key(mod)
+    kind = mod["kind"]
+    segs = len(mod["joints"]) - 1
+    pctl_name = parts.primary_control(rig, mod)
+    pctl = rig.pose.bones.get(pctl_name) if (pctl_name and rig.pose) else None
+
+    if kind not in ("socket", "aim"):
+        row = box.row(align=True)
+        row.label(text=f"Joints: {segs}")
+        op = row.operator("rigifier.resize_part", text="", icon="REMOVE")
+        op.name, op.delta_segments, op.delta_cols = mod["name"], -1, 0
+        op = row.operator("rigifier.resize_part", text="", icon="ADD")
+        op.name, op.delta_segments, op.delta_cols = mod["name"], 1, 0
+    if kind == "cloth":
+        row = box.row(align=True)
+        row.label(text=f"Columns: {len(mod['columns'])}")
+        op = row.operator("rigifier.resize_part", text="", icon="REMOVE")
+        op.name, op.delta_segments, op.delta_cols = mod["name"], 0, -1
+        op = row.operator("rigifier.resize_part", text="", icon="ADD")
+        op.name, op.delta_segments, op.delta_cols = mod["name"], 0, 1
+
+    ik = parts.is_module_ik(rig, mod)
+    if ik is not None and pctl is not None:
+        row = box.row(align=True)
+        row.label(text="Mode")
+        for text, v in (("FK", 0), ("IK", 1)):
+            op = row.operator("rigifier.module_ik_fk", text=text, depress=(ik == bool(v)))
+            op.module_key, op.value = key, v
+
+    if pctl is not None:
+        if "sim" in pctl:
+            box.prop(pctl, '["sim"]', text="Cloth/Hair Sim", slider=True)
+            preset = mod.get("sim", {}).get("preset", "hair")
+            row = box.row(align=True)
+            for pid, plabel, _ in SIM_PRESET_ITEMS:
+                op = row.operator("rigifier.part_preset", text=plabel, depress=(preset == pid))
+                op.name, op.preset = mod["name"], pid
+            row = box.row(align=True)
+            row.operator("rigifier.bake_sim", text="Bake to FK", icon="KEYTYPE_KEYFRAME_VEC").name = mod["name"]
+            row.operator("rigifier.update_collider", text="Collider", icon="MOD_PHYSICS")
+        if "stretch" in pctl:
+            box.prop(pctl, '["stretch"]', text="Stretch", slider=True)
+        if "roll" in pctl:
+            col = box.column(align=True)
+            col.prop(pctl, '["roll"]', text="Roll", slider=True)
+            col.prop(pctl, '["bank"]', text="Bank", slider=True)
+            col.prop(pctl, '["roll_break"]', text="Toe Break")
+        if "curl" in pctl:
+            box.prop(pctl, '["curl"]', text="Curl", slider=True)
+        if "space" in pctl and kind == "limb":
+            row = box.row(align=True)
+            row.label(text="Follows")
+            for i, label in enumerate(("Root", "Parent")):
+                op = row.operator("rigifier.space", text=label, depress=int(pctl["space"]) == i)
+                op.bone, op.value = pctl.name, i
+
+    if kind == "limb":
+        bb = bool(mod.get("bend_back", False))
+        op = box.operator("rigifier.part_bend_back", text="Bend Back", depress=bb)
+        op.name, op.value = mod["name"], not bb
+        ee = mod.get("end_effector", "none")
+        row = box.row(align=True)
+        row.label(text="End")
+        for ek, elbl in (("none", "None"), ("foot", "Foot"), ("hand", "Hand")):
+            op = row.operator("rigifier.part_end_effector", text=elbl, depress=(ee == ek))
+            op.name, op.end_effector = mod["name"], ek
+
+    row = box.row(align=True)
+    row.label(text="Type")
+    for k, short_lbl in (("limb", "Limb"), ("tentacle", "Tent"), ("hair", "Hair"),
+                         ("cloth", "Cloth"), ("aim", "Aim"), ("socket", "Sock")):
+        op = row.operator("rigifier.convert_part", text=short_lbl, depress=(kind == k))
+        op.name, op.new_kind = mod["name"], k
+
+    box.operator("rigifier.remove_part", text=f"Remove {mod['name']}", icon="X").name = mod["name"]
+
+
 def _selected_box(layout, context, rig):
-    """Switches for the control the animator has selected: its limb's IK/FK, what it follows, foot roll."""
+    """Switches for the active bone/module in Pose Mode or Adjust Joints."""
+    if context.mode == "EDIT_ARMATURE":
+        eb = context.active_bone
+        if eb is None or eb.id_data != rig.data:
+            return
+        mod = parts.find_module(rig, eb.name)
+        if mod is None:
+            return
+        box = layout.box()
+        box.label(text=f"{mod['name']} ({mod['kind']})", icon="BONE_DATA")
+        _draw_module_box(box, rig, mod)
+        return
+
     pb = context.active_pose_bone
     if context.mode != "POSE" or pb is None or pb.id_data != rig:
         return
-    limb = _limb_of(pb.name)
-    space_names = controls.SPACES.get(pb.name.split(".")[0]) if "space" in pb else None
-    part = next((p["name"] for p in parts.load(rig) if pb.name[2:] in parts.bone_names(p)), None)
-    if part:
-        limb = None
-    if not limb and not space_names and not part:
+    mod = parts.find_module(rig, pb.name)
+    limb = None if mod is not None else _limb_of(pb.name)
+    space_names = controls.SPACES.get(pb.name.split(".")[0]) if ("space" in pb and mod is None) else None
+    if not limb and not space_names and mod is None and "follow" not in pb:
         return
     box = layout.box()
-    box.label(text=picker.friendly(pb.name), icon="BONE_DATA")
+    title = f"{picker.friendly(pb.name)} ({mod['kind']})" if mod else picker.friendly(pb.name)
+    box.label(text=title, icon="BONE_DATA")
+    if mod is not None:
+        _draw_module_box(box, rig, mod, pb)
+        return
     if limb:
         ik = snap.is_ik(rig, *limb)
         row = box.row(align=True)
@@ -321,10 +668,8 @@ def _selected_box(layout, context, rig):
         for i, n in enumerate(space_names):
             op = row.operator("rigifier.space", text=n, depress=int(pb["space"]) == i)
             op.bone, op.value = pb.name, i
-    if "curl" in pb:
-        box.prop(pb, '["curl"]', text="Curl", slider=True)
-    if part:
-        box.operator("rigifier.remove_part", text=f"Remove {part}", icon="X").name = part
+    if "follow" in pb:
+        box.prop(pb, '["follow"]', text="Follow Arm", slider=True)
     if "roll" in pb:
         col = box.column(align=True)
         col.prop(pb, '["roll"]', text="Roll", slider=True)
@@ -337,7 +682,9 @@ def _selected_box(layout, context, rig):
 def _ik_row(layout, rig, limb, label):
     ctl = "c_hand_ik.L" if limb == "arm" else "c_foot_ik.L"
     pb = rig.pose.bones.get(ctl)
-    ik = pb is not None and pb.get("ik", 0.0) >= 0.5
+    if pb is None:
+        return
+    ik = pb.get("ik", 1.0) >= 0.5
     row = layout.row(align=True)
     row.label(text=label)
     op = row.operator("rigifier.ik_fk", text="FK", depress=not ik)
@@ -360,9 +707,13 @@ class VIEW3D_PT_rigifier(bpy.types.Panel):
         box = layout.box()
         box.label(text="1. Rig", icon="ARMATURE_DATA")
         n = len(pipeline.character_meshes(context))
-        col = box.column()
-        col.scale_y = 1.6
-        col.operator("rigifier.rig", text="Re-rig Character" if rig else "Rig Character", icon="PLAY")
+        col = box.column(align=True)
+        col.scale_y = 1.5
+        col.operator("rigifier.rig", text="Re-rig Humanoid" if rig else "Rig Character", icon="PLAY")
+        if not rig:
+            sub = box.column(align=True)
+            sub.prop(s, "rig_preset", text="")
+            sub.operator("rigifier.new_custom_rig", text="Create Creature / Custom Rig", icon="ADD")
         row = box.row(align=True)
         row.prop(s, "fingers", toggle=True)
         row.prop(s, "max_influences")
@@ -378,33 +729,52 @@ class VIEW3D_PT_rigifier(bpy.types.Panel):
         if not rig:
             return
         box = layout.box()
-        box.label(text="2. Check", icon="VIEWZOOM")
-        playing = motion.is_playing(rig)
-        box.operator("rigifier.test_motion", text="Stop Test Motion" if playing else "Play Test Motion",
-                     icon="PAUSE" if playing else "PLAY", depress=playing)
-        _ik_row(box, rig, "arm", "Arms")
-        _ik_row(box, rig, "leg", "Legs")
-        row = box.row(align=True)
-        row.operator("rigifier.add_part", icon="CURSOR")
+        box.label(text="2. Controls & Custom Bones", icon="VIEWZOOM")
+        if "thigh.L" in rig.data.bones:
+            playing = motion.is_playing(rig)
+            box.operator("rigifier.test_motion", text="Stop Test Motion" if playing else "Play Test Motion",
+                         icon="PAUSE" if playing else "PLAY", depress=playing)
+            _ik_row(box, rig, "arm", "Arms")
+            _ik_row(box, rig, "leg", "Legs")
+
+        sub = box.box()
+        sub.label(text="Add Custom Bone Module", icon="BONE_DATA")
+        sub.prop(s, "part_kind", text="")
+        row = sub.row(align=True)
         row.prop(s, "part_name", text="")
+        row.prop(s, "part_mirror", toggle=True)
+        if s.part_kind not in ("socket", "aim"):
+            row = sub.row(align=True)
+            row.prop(s, "part_segments")
+            if s.part_kind == "cloth":
+                row.prop(s, "part_grid_cols")
+        if s.part_kind == "limb":
+            sub.prop(s, "part_end_effector", text="End")
+        row = sub.row(align=True)
+        op = row.operator("rigifier.add_part", text="Trace at Cursor", icon="CURSOR")
+        op.spawn = False
+        op = row.operator("rigifier.add_part", text="Spawn at Cursor", icon="ADD")
+        op.spawn = True
+
         _selected_box(box, context, rig)
+
         row = box.row(align=True)
         if context.mode == "EDIT_ARMATURE":
             row.operator("rigifier.apply_joints", icon="CHECKMARK")
         else:
             row.operator("rigifier.edit_joints", icon="BONE_DATA")
         row.operator("rigifier.reskin", icon="MOD_VERTEX_WEIGHT")
-        if context.mode == "EDIT_ARMATURE":  # which way the IK folds them, applied with the joints
+        if context.mode == "EDIT_ARMATURE":  # which way humanoid IK folds, applied with the joints
             row = box.row(align=True)
             pending = False
             for key, text in (("rf_knees_back", "Knees Bend Back"), ("rf_elbows_back", "Elbows Bend Back")):
                 if key in rig:
                     row.prop(rig, f'["{key}"]', text=text, toggle=True)
                     pending |= bool(rig[key]) != bool(rig.get(key + "_built", rig[key]))
-            if pending:  # changed but not built yet: say so, rather than seem to do nothing
+            if pending:
                 box.label(text="Apply Joints to use it", icon="INFO")
             sides = dict(rig.get("rf_bend_back", {}))
-            for limb, joint in (("leg", "knee"), ("arm", "elbow")):  # an asymmetric rig: say which side
+            for limb, joint in (("leg", "knee"), ("arm", "elbow")):
                 if sides.get(f"{limb}.L") != sides.get(f"{limb}.R") and f"{limb}.L" in sides:
                     side = "Left" if sides[f"{limb}.L"] else "Right"
                     box.label(text=f"{side} {joint} bends back", icon="INFO")
@@ -447,14 +817,23 @@ class VIEW3D_PT_rigifier_picker(bpy.types.Panel):
 CLASSES = (
     RigifierSettings,
     RIGIFIER_OT_rig,
+    RIGIFIER_OT_new_custom_rig,
     RIGIFIER_OT_edit_joints,
     RIGIFIER_OT_apply_joints,
     RIGIFIER_OT_reskin,
     RIGIFIER_OT_test_motion,
     RIGIFIER_OT_ik_fk,
+    RIGIFIER_OT_module_ik_fk,
     RIGIFIER_OT_space,
     RIGIFIER_OT_add_part,
     RIGIFIER_OT_remove_part,
+    RIGIFIER_OT_resize_part,
+    RIGIFIER_OT_convert_part,
+    RIGIFIER_OT_part_bend_back,
+    RIGIFIER_OT_part_end_effector,
+    RIGIFIER_OT_part_preset,
+    RIGIFIER_OT_bake_sim,
+    RIGIFIER_OT_update_collider,
     RIGIFIER_OT_export,
     VIEW3D_PT_rigifier,
     VIEW3D_PT_rigifier_picker,

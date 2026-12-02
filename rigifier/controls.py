@@ -15,7 +15,7 @@ import bpy
 import numpy as np
 from mathutils import Vector
 
-from . import parts
+from . import modules, parts
 from .skeleton import FINGER_BONES, ROLE, SWING, swing_mid, swing_pole
 
 WIDGETS = "RF_Widgets"
@@ -39,16 +39,24 @@ SIDES = ("L", "R")
 # Bone collections and whether they start visible.
 COLLECTIONS = {
     "Torso": True,
-    "Arm FK": True,
-    "Arm IK": False,
+    "Arm IK": True,
+    "Arm FK": False,
     "Leg IK": True,
     "Leg FK": False,
     "Fingers": True,
     "Parts": True,
+    "Parts IK": True,
+    "Parts FK": False,
     "Deform": False,
     "Mechanism": False,
 }
 COLOR = {"L": "THEME04", "R": "THEME01", None: "THEME09"}
+# Share of the elbow's rise above shoulder level that the shoulder joint follows (the clavicle's
+# "follow" property), and the part of that share it follows of the elbow's swing forward or back.
+# A real shoulder girdle lifts about 25 to 30 degrees with an arm overhead and comes forward about
+# half as far in a reach: 0.4 turns a stylised body's clavicle 24 degrees overhead and 11 in a reach.
+FOLLOW = 0.4
+FOLLOW_FORWARD = 0.5
 
 
 # --- widgets -----------------------------------------------------------------------------------
@@ -390,79 +398,108 @@ def build(context, rig, verts=None):
         made[name] = b
         return b
 
-    new("c_root", roles["root"], length=1.0)
-    root_len = (roles["root"].tail - roles["root"].head).length
-    made["c_root"].tail = made["c_root"].head + Vector((0, root_len * 3.0, 0))
-    new("c_hips", roles["pelvis"], "c_root")
-    new("c_pelvis", roles["pelvis"], "c_hips")
-    new("c_spine_01", roles["spine_01"], "c_hips")
-    new("c_spine_02", roles["spine_02"], "c_spine_01", True)
-    new("c_spine_03", roles["spine_03"], "c_spine_02", True)
-    new("c_neck", roles["neck"], "c_spine_03", True)
-    # Space parents carry no parent of their own: an Armature constraint picks what they follow.
-    new("mch_head_space", roles["head"])
-    new("c_head", roles["head"], "mch_head_space")
+    if "root" in roles:
+        new("c_root", roles["root"], length=1.0)
+        root_len = (roles["root"].tail - roles["root"].head).length
+        made["c_root"].tail = made["c_root"].head + Vector((0, root_len * 3.0, 0))
+    if "body" in roles:
+        new("c_body", roles["body"], "c_root" if "c_root" in made else None)
+    has_torso = all(r in roles for r in ("pelvis", "spine_01", "spine_02", "spine_03", "neck", "head"))
+    if has_torso:
+        new("c_hips", roles["pelvis"], "c_root")
+        new("c_pelvis", roles["pelvis"], "c_hips")
+        new("c_spine_01", roles["spine_01"], "c_hips")
+        new("c_spine_02", roles["spine_02"], "c_spine_01", True)
+        new("c_spine_03", roles["spine_03"], "c_spine_02", True)
+        new("c_neck", roles["neck"], "c_spine_03", True)
+        # Space parents carry no parent of their own: an Armature constraint picks what they follow.
+        new("mch_head_space", roles["head"])
+        new("c_head", roles["head"], "mch_head_space")
 
     floor = float(rig.get("rf_floor", 0.0))
     for s in SIDES:
-        new(f"c_clavicle.{s}", roles[f"clavicle.{s}"], "c_spine_03")
-        new(f"mch_arm_fk_space.{s}", roles[f"upperarm.{s}"])
-        for kind in ("fk", "ik"):
-            pre = "c" if kind == "fk" else "mch"
-            arm_parent = f"mch_arm_fk_space.{s}" if kind == "fk" else f"c_clavicle.{s}"
-            new(f"{pre}_upperarm_{kind}.{s}", roles[f"upperarm.{s}"], arm_parent)
-            new(f"{pre}_forearm_{kind}.{s}", roles[f"forearm.{s}"], f"{pre}_upperarm_{kind}.{s}", True)
-            new(f"{pre}_thigh_{kind}.{s}", roles[f"thigh.{s}"], "c_pelvis")
-            new(f"{pre}_shin_{kind}.{s}", roles[f"shin.{s}"], f"{pre}_thigh_{kind}.{s}", True)
-        # Where each IK limb starts, outside its chain: how far its target has come in (see _hinge).
-        new(f"mch_arm_root.{s}", roles[f"upperarm.{s}"], f"c_clavicle.{s}", length=0.2)
-        new(f"mch_leg_root.{s}", roles[f"thigh.{s}"], "c_pelvis", length=0.2)
-        # And a ruler beside each root, its rest reach away, on the same parent: the reach measured
-        # against it is a ratio, true at any size (c_root or the rig scaled, glTF written in metres
-        # from a centimetre scene).
-        for limb, upper, lower, parent in (("arm", "upperarm", "forearm", f"c_clavicle.{s}"),
-                                           ("leg", "thigh", "shin", "c_pelvis")):
-            u, lo = roles[f"{upper}.{s}"], roles[f"{lower}.{s}"]
-            b = eb.new(f"mch_{limb}_ruler.{s}")
+        has_arm = all(f"{r}.{s}" in roles for r in ("clavicle", "upperarm", "forearm", "hand"))
+        has_leg = all(f"{r}.{s}" in roles for r in ("thigh", "shin", "foot", "toe"))
+        if has_arm:
+            cl, ua = roles[f"clavicle.{s}"], roles[f"upperarm.{s}"]
+            new(f"c_clavicle.{s}", cl, "c_spine_03")
+            # The automatic shoulder (see _auto_shoulder): the clavicle the arm hangs from, turned from
+            # the animator's toward a target that moves with where the elbow would be.
+            new(f"mch_clavicle_auto.{s}", cl, f"c_clavicle.{s}")
+            step = Vector((0, 0.03 * height, 0))
+            flat(f"mch_shoulder_target.{s}", cl.tail.copy(), step, f"c_clavicle.{s}")
+            level = Vector((ua.tail.x, ua.tail.y, max(ua.tail.z, ua.head.z)))
+            flat(f"mch_elbow_ref.{s}", level, step, f"c_clavicle.{s}")
+            new(f"mch_arm_fk_space.{s}", ua)
+            new(f"mch_arm_fk_shift.{s}", ua, f"mch_arm_fk_space.{s}")
+            new(f"mch_upperarm_fkref.{s}", ua, f"mch_arm_fk_space.{s}")
+            new(f"mch_upperarm_ikref.{s}", ua, f"c_clavicle.{s}")
+            new(f"mch_forearm_ikref.{s}", roles[f"forearm.{s}"], f"mch_upperarm_ikref.{s}", True)
+            for kind in ("fk", "ik"):
+                pre = "c" if kind == "fk" else "mch"
+                arm_parent = f"mch_arm_fk_shift.{s}" if kind == "fk" else f"mch_clavicle_auto.{s}"
+                new(f"{pre}_upperarm_{kind}.{s}", roles[f"upperarm.{s}"], arm_parent)
+                new(f"{pre}_forearm_{kind}.{s}", roles[f"forearm.{s}"], f"{pre}_upperarm_{kind}.{s}", True)
+            new(f"mch_arm_root.{s}", roles[f"upperarm.{s}"], f"c_clavicle.{s}", length=0.2)
+            u, lo = roles[f"upperarm.{s}"], roles[f"forearm.{s}"]
+            b = eb.new(f"mch_arm_ruler.{s}")
             b.head = u.head + Vector((0, 0, (lo.tail - u.head).length))
             b.tail = b.head + Vector((0, 0, 0.02 * height))
             b.use_deform = False
             b[GEN] = 1
-            b.parent = made[parent]
+            b.parent = made[f"c_clavicle.{s}"]
             made[b.name] = b
-        new(f"c_hand_fk.{s}", roles[f"hand.{s}"], f"c_forearm_fk.{s}", True)
-        new(f"c_foot_fk.{s}", roles[f"foot.{s}"], f"c_shin_fk.{s}", True)
-        new(f"mch_hand_space.{s}", roles[f"hand.{s}"])
-        new(f"c_hand_ik.{s}", roles[f"hand.{s}"], f"mch_hand_space.{s}")
+            new(f"c_hand_fk.{s}", roles[f"hand.{s}"], f"c_forearm_fk.{s}", True)
+            new(f"mch_hand_space.{s}", roles[f"hand.{s}"])
+            new(f"c_hand_ik.{s}", roles[f"hand.{s}"], f"mch_hand_space.{s}")
 
-        # Foot: control at the ankle, then pivots it rolls and tilts on: outer and inner edge,
-        # heel, toe tip, ball. The leg's IK target hangs at the end, so the ankle follows the roll.
-        foot = roles[f"foot.{s}"]
-        toe = roles[f"toe.{s}"]
-        fwd = Vector((toe.tail.x - foot.head.x, toe.tail.y - foot.head.y, 0.0))
-        if fwd.length < 1e-6:
-            fwd = Vector((0, -0.1 * height, 0))
-        step = fwd.normalized() * 0.03 * height
-        side = Vector((1 if s == "L" else -1, 0, 0))
-        half = max(radii.get(f"foot.{s}", 0.03 * height) * 0.8, 0.02 * height)
-        heel = Vector(foot.get("rf_heel", (foot.head.x, foot.head.y + 0.25 * fwd.length, floor)))
-        heel.z = floor
-        ball_floor = Vector((toe.head.x, toe.head.y, floor))
-        flat(f"mch_foot_space.{s}", foot.head.copy(), fwd)
-        flat(f"c_foot_ik.{s}", foot.head.copy(), fwd, f"mch_foot_space.{s}")
-        flat(f"mch_bank_out.{s}", ball_floor + side * half, step, f"c_foot_ik.{s}")
-        flat(f"mch_bank_in.{s}", ball_floor - side * half, step, f"mch_bank_out.{s}")
-        flat(f"mch_heel.{s}", heel, step, f"mch_bank_in.{s}")
-        flat(f"mch_toe_tip.{s}", toe.tail.copy(), step, f"mch_heel.{s}")
-        flat(f"mch_ball.{s}", toe.head.copy(), step, f"mch_toe_tip.{s}")
-        new(f"mch_foot_ik.{s}", foot, f"mch_ball.{s}")
-        # The toe turns back as the ball turns forward, about the ball pivot's own axis: about the
-        # toe's axis instead, a splayed or tilted toe slid its tip in the roll.
-        flat(f"mch_toe_roll.{s}", toe.head.copy(), step).parent = foot
-        new(f"c_toe.{s}", toe, f"mch_toe_roll.{s}")
+        if has_leg:
+            for kind in ("fk", "ik"):
+                pre = "c" if kind == "fk" else "mch"
+                new(f"{pre}_thigh_{kind}.{s}", roles[f"thigh.{s}"], "c_pelvis")
+                new(f"{pre}_shin_{kind}.{s}", roles[f"shin.{s}"], f"{pre}_thigh_{kind}.{s}", True)
+            new(f"mch_leg_root.{s}", roles[f"thigh.{s}"], "c_pelvis", length=0.2)
+            u, lo = roles[f"thigh.{s}"], roles[f"shin.{s}"]
+            b = eb.new(f"mch_leg_ruler.{s}")
+            b.head = u.head + Vector((0, 0, (lo.tail - u.head).length))
+            b.tail = b.head + Vector((0, 0, 0.02 * height))
+            b.use_deform = False
+            b[GEN] = 1
+            b.parent = made["c_pelvis"]
+            made[b.name] = b
+            new(f"c_foot_fk.{s}", roles[f"foot.{s}"], f"c_shin_fk.{s}", True)
+
+            # Foot: control at the ankle, then pivots it rolls and tilts on: outer and inner edge,
+            # heel, toe tip, ball. The leg's IK target hangs at the end, so the ankle follows the roll.
+            foot = roles[f"foot.{s}"]
+            toe = roles[f"toe.{s}"]
+            fwd = Vector((toe.tail.x - foot.head.x, toe.tail.y - foot.head.y, 0.0))
+            if fwd.length < 1e-6:
+                fwd = Vector((0, -0.1 * height, 0))
+            step = fwd.normalized() * 0.03 * height
+            side = Vector((1 if s == "L" else -1, 0, 0))
+            half = max(radii.get(f"foot.{s}", 0.03 * height) * 0.8, 0.02 * height)
+            heel = Vector(foot.get("rf_heel", (foot.head.x, foot.head.y + 0.25 * fwd.length, floor)))
+            heel.z = floor
+            ball_floor = Vector((toe.head.x, toe.head.y, floor))
+            flat(f"mch_foot_space.{s}", foot.head.copy(), fwd)
+            flat(f"c_foot_ik.{s}", foot.head.copy(), fwd, f"mch_foot_space.{s}")
+            flat(f"mch_bank_out.{s}", ball_floor + side * half, step, f"c_foot_ik.{s}")
+            flat(f"mch_bank_in.{s}", ball_floor - side * half, step, f"mch_bank_out.{s}")
+            flat(f"mch_heel.{s}", heel, step, f"mch_bank_in.{s}")
+            flat(f"mch_toe_tip.{s}", toe.tail.copy(), step, f"mch_heel.{s}")
+            flat(f"mch_ball.{s}", toe.head.copy(), step, f"mch_toe_tip.{s}")
+            new(f"mch_foot_ik.{s}", foot, f"mch_ball.{s}")
+            flat(f"mch_toe_roll.{s}", toe.head.copy(), step).parent = foot
+            new(f"c_toe.{s}", toe, f"mch_toe_roll.{s}")
 
         # Poles: behind the elbow, in front of the knee, at the bend's own distance.
-        for kind, upper, lower, sign in (("arm", "upperarm", "forearm", 1), ("knee", "thigh", "shin", -1)):
+        pole_specs = []
+        if has_arm:
+            pole_specs.append(("arm", "upperarm", "forearm", 1))
+        if has_leg:
+            pole_specs.append(("knee", "thigh", "shin", -1))
+        for kind, upper, lower, sign in pole_specs:
             u, lo = roles[f"{upper}.{s}"], roles[f"{lower}.{s}"]
             mid = lo.head
             axis = (lo.tail - u.head).normalized()
@@ -480,9 +517,6 @@ def build(context, rig, verts=None):
             b.parent = made["c_root"]
             made[b.name] = b
 
-        # Shoulder helper's mechanism (see _setup_pose): an aim bone on the clavicle pointing from
-        # the neck out to the shoulder (swing_pole), and a tip on it halfway between that and the
-        # helper's rest direction.
         sw = roles.get(f"upperarm_swing.{s}")
         if sw is not None and f"clavicle.{s}" in roles:
             pole = swing_pole(s, sw.head, roles["head"].head if "head" in roles else None)
@@ -491,29 +525,33 @@ def build(context, rig, verts=None):
             aim.parent = roles[f"clavicle.{s}"]
             mid = swing_mid(pole, sw.tail - sw.head)
             flat(f"mch_swing_tip.{s}", sw.head + mid * ln, mid * 0.25 * ln, f"mch_swing_aim.{s}")
-        if f"eye.{s}" in roles:
+        if f"eye.{s}" in roles and "c_head" in made:
             new(f"c_eye.{s}", roles[f"eye.{s}"], "c_head")
         for f in FINGER_BONES:
             for i in (1, 2, 3):
                 role = f"{f}_0{i}.{s}"
-                if role in roles:
+                if role in roles and (i > 1 or f"hand.{s}" in eb):
                     parent = f"hand.{s}" if i == 1 else f"c_{f}_0{i - 1}.{s}"
                     new(f"c_{f}_0{i}.{s}", roles[role], parent, i > 1)
 
-    parts.build_controls(eb, made, new)
+    mod_ctx = modules.BuildContext(
+        rig=rig, scene=scene, height=height, radii=radii, shapes=shapes,
+        eb=eb, made=made, new=new, flat=flat,
+    )
+    parts.build_controls(mod_ctx, parts.load(rig))
     # Bones the user added stay, hooked back onto the rebuilt bone of the same name.
     for name, parent in user_parents.items():
         if name in eb and parent in eb:
             eb[name].parent = eb[parent]
     bpy.ops.object.mode_set(mode="OBJECT")
     arm.use_mirror_x = mirror
-    _setup_pose(rig, shapes, radii, height)
+    _setup_pose(rig, scene, shapes, radii, height)
     rig["rf_named_cons"] = 1  # from now on a rebuild removes only constraints named CON...
     _settle_bend_toggles(rig)
     return rig
 
 
-def _setup_pose(rig, shapes, radii, height):
+def _setup_pose(rig, scene, shapes, radii, height):
     arm = rig.data
     pb = rig.pose.bones
     bones = arm.bones
@@ -521,7 +559,8 @@ def _setup_pose(rig, shapes, radii, height):
         for fc in list(rig.animation_data.drivers):
             name = re.search(r'\.constraints\["(.*?)"\]', fc.data_path)
             ours_con = name and (name.group(1).startswith(CON) or not rig.get("rf_named_cons"))
-            if ours_con or fc.data_path.startswith('pose.bones["mch_'):
+            if ours_con or fc.data_path.startswith(('pose.bones["mch_',
+                                                    'pose.bones["upperarm_twist')):
                 rig.animation_data.drivers.remove(fc)
 
     for name, visible in COLLECTIONS.items():
@@ -580,34 +619,51 @@ def _setup_pose(rig, shapes, radii, height):
     for b in bones:
         if b.use_deform:
             put(b.name, "Deform")
-    copy("root", "c_root")
-    copy("pelvis", "c_pelvis")
-    for r in ("spine_01", "spine_02", "spine_03", "neck", "head"):
-        copy(r, f"c_{r}")
-
-    look("c_root", "root", 0.32 * height, 0.32 * height)
-    look("c_hips", "square", rad("pelvis", 1.6))
-    look("c_pelvis", "ring", rad("pelvis", 1.3))
-    for r in ("spine_01", "spine_02", "spine_03"):
-        look(f"c_{r}", "ring", rad(r, 1.3))
-    look("c_neck", "ring", rad("neck", 1.4))
-    look("c_head", "ring", rad("head", 1.25))
-    for n in ("c_root", "c_hips", "c_pelvis", "c_spine_01", "c_spine_02", "c_spine_03", "c_neck", "c_head"):
-        put(n, "Torso")
+    if "root" in pb and "c_root" in pb:
+        copy("root", "c_root")
+        look("c_root", "root", 0.32 * height, 0.32 * height)
+        put("c_root", "Torso")
+    if "body" in pb and "c_body" in pb:
+        copy("body", "c_body")
+        look("c_body", "square", rad("body", 1.4))
+        put("c_body", "Torso")
+    if "pelvis" in pb and "c_pelvis" in pb:
+        copy("pelvis", "c_pelvis")
+        for r in ("spine_01", "spine_02", "spine_03", "neck", "head"):
+            if r in pb and f"c_{r}" in pb:
+                copy(r, f"c_{r}")
+        look("c_hips", "square", rad("pelvis", 1.6))
+        look("c_pelvis", "ring", rad("pelvis", 1.3))
+        for r in ("spine_01", "spine_02", "spine_03"):
+            look(f"c_{r}", "ring", rad(r, 1.3))
+        look("c_neck", "ring", rad("neck", 1.4))
+        look("c_head", "ring", rad("head", 1.25))
+        for n in ("c_hips", "c_pelvis", "c_spine_01", "c_spine_02", "c_spine_03", "c_neck", "c_head"):
+            put(n, "Torso")
 
     for s in SIDES:
-        copy(f"clavicle.{s}", f"c_clavicle.{s}")
-        look(f"c_clavicle.{s}", "ring", rad(f"clavicle.{s}", 0.6))
-        put(f"c_clavicle.{s}", "Torso")
+        has_arm = f"c_hand_ik.{s}" in pb
+        has_leg = f"c_foot_ik.{s}" in pb
+        if f"clavicle.{s}" in pb and f"mch_clavicle_auto.{s}" in pb:
+            copy(f"clavicle.{s}", f"mch_clavicle_auto.{s}")
+            look(f"c_clavicle.{s}", "ring", rad(f"clavicle.{s}", 0.6))
+            put(f"c_clavicle.{s}", "Torso")
 
         hand_ik, foot_ik = f"c_hand_ik.{s}", f"c_foot_ik.{s}"
-        pb[hand_ik]["ik"] = 0.0
-        pb[foot_ik]["ik"] = 1.0
-        for owner in (hand_ik, foot_ik):
-            pb[owner].id_properties_ui("ik").update(min=0.0, max=1.0, soft_min=0.0, soft_max=1.0,
-                                                    description="Blend from FK (0) to IK (1)")
-        for limb, upper, lower, end, ctl in (("arm", "upperarm", "forearm", "hand", hand_ik),
-                                             ("leg", "thigh", "shin", "foot", foot_ik)):
+        if has_arm:
+            pb[hand_ik]["ik"] = 1.0
+            pb[hand_ik].id_properties_ui("ik").update(min=0.0, max=1.0, soft_min=0.0, soft_max=1.0,
+                                                      description="Blend from FK (0) to IK (1)")
+        if has_leg:
+            pb[foot_ik]["ik"] = 1.0
+            pb[foot_ik].id_properties_ui("ik").update(min=0.0, max=1.0, soft_min=0.0, soft_max=1.0,
+                                                      description="Blend from FK (0) to IK (1)")
+        limb_specs = []
+        if has_arm:
+            limb_specs.append(("arm", "upperarm", "forearm", "hand", hand_ik))
+        if has_leg:
+            limb_specs.append(("leg", "thigh", "shin", "foot", foot_ik))
+        for limb, upper, lower, end, ctl in limb_specs:
             for seg in (upper, lower):
                 copy(f"{seg}.{s}", f"c_{seg}_fk.{s}")
                 switch(copy(f"{seg}.{s}", f"mch_{seg}_ik.{s}"), ctl)
@@ -634,11 +690,7 @@ def _setup_pose(rig, shapes, radii, height):
             end_src = f"c_hand_ik.{s}" if limb == "arm" else f"mch_foot_ik.{s}"
             copy(f"{end}.{s}", f"c_{end}_fk.{s}", "COPY_ROTATION")
             switch(copy(f"{end}.{s}", end_src, "COPY_ROTATION"), ctl)
-            if limb == "leg":  # a stretched leg (_auto_stretch) does not stretch the foot
-                # The foot's own size, never the shin's: snapped from a stretched IK leg, the FK shin
-                # carries the stretch (so the ankle stays put) and the foot took it from the shin, 8%
-                # bigger. Shaped as the rotation switch: its FK control's scale always, then the IK
-                # foot's (mch_foot_ik) blended over it by ik, so a blend mixes the two and nothing else.
+            if limb == "leg":
                 copy(f"{end}.{s}", f"c_{end}_fk.{s}", "COPY_SCALE")
                 switch(copy(f"{end}.{s}", end_src, "COPY_SCALE"), ctl)
             fk_coll = "Arm FK" if limb == "arm" else "Leg FK"
@@ -648,18 +700,20 @@ def _setup_pose(rig, shapes, radii, height):
                 put(f"c_{seg}_fk.{s}", fk_coll)
             look(pole, "ball", 0.025 * height, 0.025 * height)
             put(pole, ik_coll)
-        look(hand_ik, "box", rad(f"hand.{s}", 1.2))
-        put(hand_ik, "Arm IK")
-        foot_w = rad(f"foot.{s}", 1.0, 0.03)
-        ankle_h = max(bones[foot_ik].head_local.z - rig.get("rf_floor", 0.0), 0.01 * height)
-        look(foot_ik, "sole", foot_w, bones[foot_ik].length)
-        pb[foot_ik].custom_shape_scale_xyz = (foot_w, bones[foot_ik].length, ankle_h)
-        put(foot_ik, "Leg IK")
-        put(f"mch_foot_ik.{s}", "Mechanism")
-        copy(f"toe.{s}", f"c_toe.{s}")
-        look(f"c_toe.{s}", "ring", rad(f"toe.{s}", 0.9))
-        put(f"c_toe.{s}", "Leg IK")
-        arm.collections["Leg FK"].assign(bones[f"c_toe.{s}"])
+        if has_arm:
+            look(hand_ik, "box", rad(f"hand.{s}", 1.2))
+            put(hand_ik, "Arm IK")
+        if has_leg:
+            foot_w = rad(f"foot.{s}", 1.0, 0.03)
+            ankle_h = max(bones[foot_ik].head_local.z - rig.get("rf_floor", 0.0), 0.01 * height)
+            look(foot_ik, "sole", foot_w, bones[foot_ik].length)
+            pb[foot_ik].custom_shape_scale_xyz = (foot_w, bones[foot_ik].length, ankle_h)
+            put(foot_ik, "Leg IK")
+            put(f"mch_foot_ik.{s}", "Mechanism")
+            copy(f"toe.{s}", f"c_toe.{s}")
+            look(f"c_toe.{s}", "ring", rad(f"toe.{s}", 0.9))
+            put(f"c_toe.{s}", "Leg IK")
+            arm.collections["Leg FK"].assign(bones[f"c_toe.{s}"])
 
         twist = f"forearm_twist.{s}"
         if twist in pb:  # take the hand's turn about the forearm, nothing else
@@ -667,6 +721,18 @@ def _setup_pose(rig, shapes, radii, height):
             c.owner_space = c.target_space = "LOCAL"
             d = _con(pb[twist], "DAMPED_TRACK")
             d.target, d.subtarget, d.track_axis = rig, f"hand.{s}", "TRACK_Y"
+        utwist = f"upperarm_twist.{s}"
+        if utwist in pb:  # turn back the upper arm's roll (relative to the clavicle), nothing else
+            pb[utwist].rotation_mode = "YXZ"
+            drv = pb[utwist].driver_add("rotation_euler", 1).driver
+            drv.type = "SCRIPTED"
+            v = drv.variables.new()
+            v.name, v.type = "roll", "TRANSFORMS"
+            t = v.targets[0]
+            t.id, t.bone_target = rig, f"upperarm.{s}"
+            # Local space: the bone's turn from rest relative to its parent, constraints included.
+            t.transform_type, t.rotation_mode, t.transform_space = "ROT_Y", "SWING_TWIST_Y", "LOCAL_SPACE"
+            drv.expression = "-roll"
         swing, aim, tip = f"upperarm_swing.{s}", f"mch_swing_aim.{s}", f"mch_swing_tip.{s}"
         if swing in pb and aim in pb:
             # Half of the upper arm's swing, never its twist. The aim turns half of the way from
@@ -694,10 +760,18 @@ def _setup_pose(rig, shapes, radii, height):
                     put(n, "Fingers")
 
     _spaces(rig, pb, bones, put)
+    _auto_shoulder(rig, pb, bones, copy, switch, put)
     _foot_roll(rig, pb, put)
-    parts.setup_pose(rig, parts.load(rig), pb, bones, copy, look, put, rad,
-                     lambda fc, expr, v: _driver(fc, expr, rig, v))
     _defaults(pb, bones)
+    mod_ctx = modules.BuildContext(
+        rig=rig, scene=scene, height=height, radii=radii, shapes=shapes,
+        pb=pb, bones=bones,
+        con=_con, copy=copy, look=look, put=put, rad=rad,
+        driver=lambda fc, expr, v: _driver(fc, expr, rig, v),
+        average=lambda fc, path: _average(fc, rig, path),
+        prop=_prop, switch=switch,
+    )
+    parts.setup_pose(mod_ctx, parts.load(rig))
     rig.show_in_front = True
     arm.display_type = "OCTAHEDRAL"
     arm.show_axes = False
@@ -735,6 +809,8 @@ def _spaces(rig, pb, bones, put):
                  (f"mch_foot_space.{s}", f"c_foot_ik.{s}", s, None),
                  (f"mch_arm_fk_space.{s}", f"c_upperarm_fk.{s}", s, f"c_clavicle.{s}")]
     for mch, ctl, s, stick_to in jobs:
+        if mch not in pb or ctl not in pb:
+            continue
         kind = ctl.split(".")[0]
         names = SPACES[kind]
         _prop(pb[ctl], "space", 0, "Follow: " + ", ".join(f"{i} {n}" for i, n in enumerate(names)),
@@ -753,10 +829,72 @@ def _spaces(rig, pb, bones, put):
         put(mch, "Mechanism")
 
 
+def _auto_shoulder(rig, pb, bones, copy, switch, put):
+    """The shoulder follows the arm: the clavicle turns toward a target that rises FOLLOW of the
+    elbow's rise above shoulder level and comes forward or back FOLLOW of the elbow's swing, so a
+    raised arm lifts the shoulder and a reach brings it forward. Sideways moves and a hanging arm
+    leave it alone, and at rest the target sits on the shoulder: the rest pose is untouched.
+
+    The elbow is read from copies of the arm hung from the animator's clavicle (an FK copy turned
+    by drivers on the FK control's rotation, an IK copy solved to the IK hand), so nothing reads
+    back the arm it moves. The FK arm keeps the animator's turn and only rides along with the
+    shoulder joint. `follow` on the clavicle control sets the share (0 turns it off); turning the
+    clavicle control still works on top."""
+    for s in SIDES:
+        ctl, auto, target, elbow = (f"c_clavicle.{s}", f"mch_clavicle_auto.{s}", f"mch_shoulder_target.{s}",
+                                    f"mch_elbow_ref.{s}")
+        fkref, ikref, foref = f"mch_upperarm_fkref.{s}", f"mch_upperarm_ikref.{s}", f"mch_forearm_ikref.{s}"
+        if auto not in pb:
+            continue
+        _prop(pb[ctl], "follow", FOLLOW, "Share of the arm's rise and swing the shoulder follows (0: off)", 0.0, 1.0)
+        d = _con(pb[auto], "DAMPED_TRACK")
+        d.target, d.subtarget, d.track_axis = rig, target, "TRACK_Y"
+        # Where the elbow is, from the animator's shoulder; below shoulder level counts as level.
+        pb[fkref].rotation_mode = "QUATERNION"
+        for i in range(4):
+            _average(pb[fkref].driver_add("rotation_quaternion", i), rig,
+                     f'pose.bones["c_upperarm_fk.{s}"].rotation_quaternion[{i}]')
+        ik = _con(pb[foref], "IK")
+        ik.target, ik.subtarget = rig, f"c_hand_ik.{s}"
+        ik.pole_target, ik.pole_subtarget = rig, f"c_arm_pole.{s}"
+        ik.pole_angle = _pole_angle(bones[ikref], bones[foref], bones[f"c_arm_pole.{s}"].head_local)
+        ik.chain_count = 2
+        copy(elbow, fkref, "COPY_LOCATION").head_tail = 1.0
+        c = copy(elbow, ikref, "COPY_LOCATION")
+        c.head_tail = 1.0
+        switch(c, f"c_hand_ik.{s}")
+        lim = _con(pb[elbow], "LIMIT_LOCATION")
+        lim.use_min_z, lim.min_z, lim.owner_space = True, 0.0, "LOCAL"
+        # The target takes `follow` of the elbow's rise and part of its forward move (both bones lie
+        # along the rig's axes at rest, so their local moves are rig-space moves), not its sideways move.
+        for axis, expr in (("z", "follow"), ("y", f"follow * {FOLLOW_FORWARD}")):
+            c = copy(target, elbow, "COPY_LOCATION")
+            c.use_offset = True
+            c.use_x, c.use_y, c.use_z = False, axis == "y", axis == "z"
+            c.target_space = c.owner_space = "LOCAL"
+            _driver(c.driver_add("influence"), expr, rig, {"follow": f'pose.bones["{ctl}"]["follow"]'})
+        copy(f"mch_arm_fk_shift.{s}", auto, "COPY_LOCATION").head_tail = 1.0
+        for n in (auto, target, elbow, fkref, ikref, foref, f"mch_arm_fk_shift.{s}"):
+            put(n, "Mechanism")
+
+
+def _average(fc, rig, path):
+    """A driver that passes one property through (no expression)."""
+    drv = fc.driver
+    drv.type = "AVERAGE"
+    v = drv.variables.new()
+    v.type = "SINGLE_PROP"
+    v.targets[0].id_type = "OBJECT"
+    v.targets[0].id = rig
+    v.targets[0].data_path = path
+
+
 def _foot_roll(rig, pb, put):
     """Roll (heel back, ball, then toe tip past the break angle) and bank, as sliders on the foot."""
     for s in SIDES:
         ctl = f"c_foot_ik.{s}"
+        if ctl not in pb:
+            continue
         _prop(pb[ctl], "roll", 0.0, "Rock back on the heel (-) or roll onto the ball and toes (+)",
               -math.pi / 2, math.pi / 2, angle=True)
         _prop(pb[ctl], "roll_break", math.radians(35), "Roll angle where the ball lifts onto the toe tip",
@@ -784,11 +922,21 @@ def _defaults(pb, bones):
         if bones[p.name].use_deform or p.name.startswith("mch_"):
             continue
         p.rotation_mode = "QUATERNION"
-        if bones[p.name].parent is not None and p.name not in ("c_hips", "c_hand_ik.L", "c_hand_ik.R",
-                                                                "c_foot_ik.L", "c_foot_ik.R")                 and "_pole" not in p.name:
+        free = (
+            p.name in ("c_root", "c_hips", "c_body", "c_hand_ik.L", "c_hand_ik.R", "c_foot_ik.L", "c_foot_ik.R")
+            or "_pole" in p.name
+            or "_ik" in p.name
+            or "_sim" in p.name
+            or (bones[p.name].get(modules.MOD_TAG) and not bones[p.name].use_connect)
+        )
+        if bones[p.name].parent is not None and not free:
             p.lock_location = (True, True, True)
+        else:
+            p.lock_location = (False, False, False)
     for s in SIDES:
         for n in (f"c_forearm_fk.{s}", f"c_shin_fk.{s}"):  # bend and twist, no sideways bend
+            if n not in pb:
+                continue
             pb[n].rotation_mode = "XYZ"
             pb[n].lock_rotation = (False, False, True)
         for f in FINGER_BONES:

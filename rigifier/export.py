@@ -109,6 +109,13 @@ def export(context, rig, engine, filepath, animations=True):
     actions = rig_actions(rig) if animations else []
     shape_keys = any(m.data.shape_keys for m in meshes)
     tracks = _clip_tracks(rig, actions)
+    # If this rig has cloth/hair simulation modules and animations, step through once so the
+    # Blender Cloth cache is populated before FBX/GLB bakes deform bone transforms.
+    if actions and any(o.get("rf_owner") == rig.name and o.name.startswith("RF_SIM_") for o in bpy.data.objects):
+        f0 = min(int(a.frame_range[0]) for a in actions)
+        f1 = max(int(a.frame_range[1]) for a in actions)
+        for f in range(f0, f1 + 1):
+            context.scene.frame_set(f)
     folded = None
     # Build animates faces appearing, which no engine plays (at the first frame it shows none):
     # the file gets the whole mesh.
@@ -207,7 +214,7 @@ def _group(ob, name):
 # Helper bones folded away for engines that retarget onto a humanoid profile: each one's skin goes
 # to these bones in these shares. The shoulder helper turns half of the arm's swing, so half to the
 # clavicle and half to the upper arm gives back the same blend (chest 1-f, arm f).
-FOLDS = (("forearm_twist", (("forearm", 1.0),)),
+FOLDS = (("forearm_twist", (("forearm", 1.0),)), ("upperarm_twist", (("upperarm", 1.0),)),
          ("upperarm_swing", (("clavicle", 0.5), ("upperarm", 0.5))))
 
 

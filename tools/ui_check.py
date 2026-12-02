@@ -87,10 +87,11 @@ def step():
             cand = V[V[:, 2] > hz]
             bpy.context.scene.cursor.location = cand[np.argmax(cand[:, 0])]
             with bpy.context.temp_override(**ctx):
-                log("add part:", bpy.ops.rigifier.add_part())
+                log("add part:", bpy.ops.rigifier.add_part(kind="tentacle"))
                 bpy.ops.object.mode_set(mode="POSE")
-            select_bone(rig, "c_ear_01.L")
-            rig.pose.bones["c_ear_01.L"]["curl"] = -0.8
+            ear_ctl = next(p.name for p in rig.pose.bones if "curl" in p and p.name.endswith(".L"))
+            select_bone(rig, ear_ctl)
+            rig.pose.bones[ear_ctl]["curl"] = -0.8
             rig.update_tag()
             return 1.0
         if s == 3:

@@ -1,39 +1,47 @@
-"""Extra parts on top of the body: tails, ears, horns, antennae, extra limbs, anything chain-shaped.
+"""Extra custom bone modules on top of any rig (humanoid or custom creature):
+N-joint limbs, Spline-IK tentacles/tails, Cloth & Hair simulation chains/sheets,
+aim bones, and rigid sockets.
 
-A part is a chain of joints kept in the rig's plan (`rig["rf_parts"]`, JSON), so it survives
-re-rigging and joint edits. One click adds one: with the 3D cursor on the part's tip, Rigifier
-walks from the tip into the body through slices of the mesh, like it finds fingers, and stops where
-the part widens into the body. A part with a mirror twin (ears, horns) is added on both sides.
+Every module lives in the rig's plan (`rig["rf_parts"]`, JSON) and is built by
+`rigifier.modules`, so it survives re-rigging, joint edits, resizing, and type conversion.
 """
 
 from __future__ import annotations
-
-import json
-import math
 
 import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
-from . import detect
+from . import detect, modules
+from .modules import presets as presets_mod
+from .modules import (
+    BuildContext,
+    KINDS,
+    MOD_KIND,
+    MOD_TAG,
+    PLAN,
+    PREFIX,
+    SIM_PRESETS,
+    VALID_KINDS,
+    bone_names,
+    build_deform,
+    cleanup_aux,
+    convert_module,
+    default_spawn_joints,
+    find_module,
+    is_module_ik,
+    load,
+    mirror_module,
+    mod_key,
+    normalize,
+    primary_control,
+    resample_joints,
+    resample_module,
+    save,
+    snap_module,
+    sync_from_bones,
+)
 from .skeleton import ROLE, helper
-
-PLAN = "rf_parts"
-PREFIX = "part:"
-
-
-def load(rig):
-    return json.loads(rig.get(PLAN, "[]"))
-
-
-def save(rig, parts):
-    rig[PLAN] = json.dumps(parts)
-
-
-def bone_names(part):
-    """Deform bone names of a part, root first: tail_01, tail_02 ... with .L/.R for sided parts."""
-    suffix = f".{part['side']}" if part.get("side") else ""
-    return [f"{part['name']}_{i:02d}{suffix}" for i in range(1, len(part["joints"]))]
 
 
 # --- tracing a part from its tip ---------------------------------------------------------------
@@ -90,54 +98,130 @@ def trace(V, T, tip, height, body_segments):
     return pts, radii
 
 
-def make_part(V, T, tip, height, rig, centre_x, name=""):
-    """One part (or a mirrored pair) traced from `tip`. Returns a list of part dicts."""
+def _body_segments(rig):
     mw = rig.matrix_world
     segs, owners = [], []
     for b in rig.data.bones:
         if b.use_deform and b.get(ROLE) != "root" and not helper(b.get(ROLE, "")):
             segs.append((np.array(mw @ b.head_local), np.array(mw @ b.tail_local)))
             owners.append(b.name)
+    return segs, owners
+
+
+def make_part(V, T, tip, height, rig, centre_x, name="", kind="tentacle", segments=0,
+              grid_cols=3, mirror=True, end_effector="none"):
+    """Trace one module (and its mirror twin when symmetric) from `tip` in world space."""
+    if kind not in VALID_KINDS:
+        kind = "tentacle"
+    segs, owners = _body_segments(rig)
     pts, radii = trace(V, T, tip, height, segs)
     if len(pts) < 3:
         return []
     line = pts[::-1]  # base first
     length = sum(np.linalg.norm(line[i + 1] - line[i]) for i in range(len(line) - 1))
     r = float(np.median(radii)) if radii else 0.02 * height
-    n = int(np.clip(round(length / max(2.2 * r, 1e-6)), 1, 12))
+    if kind in ("socket", "aim"):
+        n = 1
+    elif segments and int(segments) > 0:
+        min_seg = 2 if kind == "limb" else 1
+        n = int(np.clip(int(segments), min_seg, 24))
+    else:
+        lo = 2 if kind == "limb" else 1
+        n = int(np.clip(round(length / max(2.2 * r, 1e-6)), lo, 12))
     joints = detect._split(line, np.linspace(0, 1, n + 1))
-    base = joints[0]
-    dists = [_seg_dist(base, [s]) for s in segs]
+    base_pt = joints[0]
+    dists = [_seg_dist(base_pt, [s]) for s in segs]
     parent = owners[int(np.argmin(dists))] if owners else "root"
     if not name:
-        name = _guess_name(parent, joints)
+        name = _guess_name(parent, joints, kind)
     off = joints[-1][0] - centre_x
     sided = abs(off) > 0.02 * height
-    part = {"name": name, "joints": [[float(c) for c in j] for j in joints], "parent": parent,
-            "side": ("L" if off > 0 else "R") if sided else "", "radius": r}
+    raw = {
+        "name": name,
+        "kind": kind,
+        "joints": [[float(c) for c in j] for j in joints],
+        "parent": parent,
+        "side": ("L" if off > 0 else "R") if sided else "",
+        "radius": r,
+    }
+    if kind == "limb":
+        raw["end_effector"] = end_effector
+    if kind == "cloth":
+        raw["sim"] = {"grid_cols": max(2, int(grid_cols)), "width": max(0.18 * height, 4.0 * r)}
+    part = normalize(raw)
     out = [part]
-    if sided:  # look for a twin on the other side
+    if sided and mirror:  # look for a twin on the other side
         mirrored = np.array([2 * centre_x - tip[0], tip[1], tip[2]])
         bvh = BVHTree.FromPolygons(V.tolist(), T.tolist(), all_triangles=True)
         hit = bvh.find_nearest(Vector(mirrored))
         twin_len = 0.0
         if hit[0] is not None and (Vector(mirrored) - hit[0]).length < 0.03 * height:
-            # Any surface sits near the mirrored tip; only a part of about the same length is a twin.
             tp, _ = trace(V, T, mirrored, height, segs)
             twin_len = sum(np.linalg.norm(tp[i + 1] - tp[i]) for i in range(len(tp) - 1))
         if abs(twin_len - length) < 0.35 * length:
-            twin = dict(part)
-            twin["side"] = "R" if part["side"] == "L" else "L"
-            twin["joints"] = [[2 * centre_x - j[0], j[1], j[2]] for j in part["joints"]]
-            pp = parent
-            if pp.endswith((".L", ".R")):
-                pp = pp[:-1] + ("R" if pp[-1] == "L" else "L")
-            twin["parent"] = pp
-            out.append(twin)
+            out.append(mirror_module(part, centre_x))
     return out
 
 
-def _guess_name(parent, joints):
+def spawn_part(rig, origin, height, centre_x, kind="limb", name="", segments=0,
+               grid_cols=3, parent="", mirror=False, end_effector="none"):
+    """Spawn a custom module directly at `origin` (world space), without mesh tracing.
+    Returns module dicts with joints in world space (caller converts to rig space)."""
+    if kind not in VALID_KINDS:
+        kind = "limb"
+    origin_v = Vector(origin)
+    segs, owners = _body_segments(rig)
+    if not parent:
+        if owners:
+            dists = [_seg_dist(np.array(origin_v), [s]) for s in segs]
+            parent = owners[int(np.argmin(dists))]
+        elif "pelvis" in rig.data.bones:
+            parent = "pelvis"
+        elif "body" in rig.data.bones:
+            parent = "body"
+        else:
+            parent = "root"
+    off = origin_v.x - centre_x
+    sided = abs(off) > 0.02 * height
+    side = ("L" if off > 0 else "R") if sided else ""
+    if segments and int(segments) > 0:
+        n = int(segments)
+    else:
+        n = {"limb": 3, "tentacle": 6, "hair": 5, "cloth": 4, "aim": 1, "socket": 1}[kind]
+    joints = default_spawn_joints(kind, origin_v, height, n, side)
+    r = 0.025 * height
+    if not name:
+        name = _guess_name(parent, joints, kind)
+    raw = {
+        "name": name,
+        "kind": kind,
+        "joints": joints,
+        "parent": parent,
+        "side": side,
+        "radius": r,
+    }
+    if kind == "limb":
+        raw["end_effector"] = end_effector
+    if kind == "cloth":
+        raw["sim"] = {"grid_cols": max(2, int(grid_cols)), "width": max(0.22 * height, 4.0 * r)}
+    part = normalize(raw)
+    out = [part]
+    if sided and mirror:
+        out.append(mirror_module(part, centre_x))
+    return out
+
+
+def _guess_name(parent, joints, kind="tentacle"):
+    if kind == "limb":
+        return "limb"
+    if kind == "hair":
+        return "hair"
+    if kind == "cloth":
+        return "cape"
+    if kind == "aim":
+        return "aim"
+    if kind == "socket":
+        return "socket"
     base = parent.split(".")[0]
     up = joints[-1][2] - joints[0][2]
     back = joints[-1][1] - joints[0][1]
@@ -147,70 +231,12 @@ def _guess_name(parent, joints):
         return "ear" if up > 0 else "jaw_part"
     if base in ("spine_02", "spine_03", "clavicle"):
         return "wing" if back > 0 else "arm_extra"
-    return "part"
+    return "tentacle"
 
 
-# --- building ----------------------------------------------------------------------------------
+def build_controls(ctx: BuildContext, mods: list[dict]):
+    return modules.build_controls(ctx, mods)
 
 
-def build_deform(arm, parts, height):
-    """In edit mode: deform bones for every part in the plan."""
-    eb = arm.edit_bones
-    for part in parts:
-        names = bone_names(part)
-        js = [Vector(j) for j in part["joints"]]
-        prev = eb.get(part["parent"]) or eb.get("root")
-        for i, name in enumerate(names):
-            b = eb.new(name)
-            b.head, b.tail = js[i], js[i + 1]
-            d = (b.tail - b.head).normalized()
-            z = Vector((0, -1, 0)) if abs(d.z) > 0.8 else Vector((0, 0, 1))
-            b.align_roll(z)
-            b["rf_z"] = tuple(z)
-            b.use_deform = True
-            b[ROLE] = PREFIX + name
-            b.parent = prev
-            b.use_connect = i > 0
-            prev = b
-
-
-def sync_from_bones(rig, parts):
-    """Read joints the user moved in Adjust Joints back into the plan."""
-    bones = rig.data.bones
-    for part in parts:
-        names = bone_names(part)
-        if all(n in bones for n in names):
-            js = [list(bones[names[0]].head_local)] + [list(bones[n].tail_local) for n in names]
-            part["joints"] = [[float(c) for c in j] for j in js]
-    return parts
-
-
-def build_controls(eb, made, new):
-    """In edit mode: per segment a curl helper and an FK control, chained root to tip."""
-    for b in sorted((b for b in eb if str(b.get(ROLE, "")).startswith(PREFIX)), key=lambda b: b.name):
-        new(f"mch_curl_{b.name}", b, f"c_{b.parent.name}" if b.use_connect else b.parent.name)
-        new(f"c_{b.name}", b, f"mch_curl_{b.name}")
-
-
-def setup_pose(rig, parts, pb, bones, copy, look, put, rad, driver):
-    """Deform bones copy their controls; the first control of each part carries a Curl slider."""
-    for part in parts:
-        names = bone_names(part)
-        first = f"c_{names[0]}"
-        if first not in pb:
-            continue
-        pb[first]["curl"] = 0.0
-        pb[first].id_properties_ui("curl").update(min=-math.pi, max=math.pi, soft_min=-math.pi,
-                                                  soft_max=math.pi, subtype="ANGLE",
-                                                  description="Curl the whole part")
-        for name in names:
-            copy(name, f"c_{name}")
-            # Size from the part's own thickness: the skin nearest an ear bone is half the head.
-            size = 1.6 * part["radius"] if part.get("radius") else rad(name, 1.3, 0.006)
-            look(f"c_{name}", "ring", size)
-            put(f"c_{name}", "Parts")
-            mch = pb[f"mch_curl_{name}"]
-            mch.rotation_mode = "XYZ"
-            driver(mch.driver_add("rotation_euler", 0), f"curl / {len(names)}",
-                   {"curl": f'pose.bones["{first}"]["curl"]'})
-            put(f"mch_curl_{name}", "Mechanism")
+def setup_pose(ctx: BuildContext, mods: list[dict]):
+    return modules.setup_pose(ctx, mods)
