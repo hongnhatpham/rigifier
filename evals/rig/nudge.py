@@ -50,7 +50,7 @@ DIRS = {"hip": ("toward", "away", "front", "back"), "knee": ("toward", "away"),
         "shoulder": ("toward", "away", "up", "down"), "elbow": ("toward", "away")}
 ARMS = ("shoulder", "elbow")
 SIZES = (0.5, 2.0, 4.0)
-SKIP = ("rigs", "joints", "export", "artist_weights")  # controls: only trials run with --controls
+SKIP = ("rigs", "joints", "export", "artist_weights", "repin")  # controls: only trials run with --controls
 REPIN = {"hip": 0.50, "knee": 0.27}  # where a user re-pins a hip and knee (share of height above the floor)
 DENSE = 5000  # vertices: a character with more is a dense mesh
 
@@ -246,8 +246,12 @@ def inner(a):
         rig = next(o for o in bpy.data.objects if pipeline.is_rig(o))
         return rig, pipeline.skinned_meshes(rig)
 
-    rig, _ = load()
+    rig, meshes = load()
     trials = _trials(rig, res, a)
+    # The unnudged rig's watched points for skin lag: every trial is held to the same skin (chosen
+    # afresh along a bone the move shortened, the window took in shorts made to ride the pelvis).
+    measure.deform(rig, meshes, H, [])
+    watched = dict(measure.LAST_RIDERS)
     if a.get("save"):
         trials = [t for t in trials if t[0] == a["save"]]
     out = {"height": H, "no_arms": bool(rig.get("rf_no_arms")), "trials": {}}
@@ -271,7 +275,7 @@ def inner(a):
                     elif md.name not in mods.get(o.name, ()):
                         md.show_viewport = False
             t0 = time.time()
-            t["stretch"] = measure.deform(rig, meshes, H, poses)
+            t["stretch"] = measure.deform(rig, meshes, H, poses, riders=dict(watched))
             t["measure_s"] = round(time.time() - t0, 1)
             t["weights"] = measure.deform_weights(rig, meshes)
             if a.get("controls") and tid != "zero" or a.get("controls") == "all":

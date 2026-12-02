@@ -9,6 +9,7 @@ adjusted joints take effect.
 from __future__ import annotations
 
 import math
+import re
 
 import bpy
 import numpy as np
@@ -158,20 +159,177 @@ def _pole_angle(base, ik, pole):
     return _signed_angle(x_axis, axis, base.tail_local - base.head_local)
 
 
+BEND_MAX = math.radians(160)  # the most a knee or elbow folds under IK
+PREBEND = math.radians(2)  # where the IK solver starts folding a knee or elbow from
+# Bent backwards at rest past this when the rig is first built, a limb bends that way on purpose (a
+# digitigrade or mech leg, 30 to 60 degrees). Decided once and kept on the rig ("Knees bend back",
+# "Elbows bend back" in the panel), so a knee a user later repins a little backwards by accident
+# stays a knee; the user flips it there, and Apply Joints rebuilds.
+TRUST_BEND = math.radians(30)
+BENDS_BACK = {"leg": "rf_knees_back", "arm": "rf_elbows_back"}
+
+def _distance(d, rig, name, a, b):
+    """A driver variable: the distance between bones `a` and `b` (their heads, world space)."""
+    v = d.variables.new()
+    v.name, v.type = name, "LOC_DIFF"
+    for t, bone in zip(v.targets, (a, b)):
+        t.id, t.bone_target = rig, bone
+
+
+def _rest_fold(upper, lower, pole):
+    """(way, x_straight, fold) of a knee or elbow at rest: the sign of a turn about the lower bone's
+    X that folds it the body's way (the joint toward the pole), the turn that straightens it, and
+    how far it is folded the body's way (below 0: backwards)."""
+    R = lower.matrix_local.to_3x3()
+    out = pole - lower.head_local
+    way = -1.0 if R.col[2].dot(out) > 0 else 1.0  # a turn about +X carries the tail toward +Z
+    u = R.inverted() @ (upper.tail_local - upper.head_local).normalized()
+    x_straight = math.atan2(u.z, u.y)
+    return way, x_straight, -way * x_straight
+
+
+def _bends_back(rig, limb, side, upper, lower, pole):
+    """Whether this side's knee or elbow bends backwards, kept per side in rig["rf_bend_back"] (an
+    asymmetric character may have one of each). A side with no decision yet (a first build, or Re-rig
+    Character, which clears them: pipeline.forget_bends) follows its own rest bend; afterwards it keeps
+    its decision, unless the user changed the panel's toggle for its kind (BENDS_BACK), which then
+    sets both sides."""
+    sides = dict(rig.get("rf_bend_back", {}))
+    key = BENDS_BACK[limb]
+    if key in rig and bool(rig[key]) != bool(rig.get(key + "_built", rig[key])):
+        back = bool(rig[key])  # the user flipped the toggle since the last build
+    elif f"{limb}.{side}" in sides:
+        back = bool(sides[f"{limb}.{side}"])
+    else:
+        back = bool(_rest_fold(upper, lower, pole)[2] < -TRUST_BEND)
+    sides[f"{limb}.{side}"] = back
+    rig["rf_bend_back"] = sides
+    return back
+
+
+def _settle_bend_toggles(rig):
+    """After a build: each kind's toggle shows on when both sides bend back, and remembers what the
+    controls were built with, so the panel can tell an unapplied change (and an asymmetric rig)."""
+    sides = dict(rig.get("rf_bend_back", {}))
+    for limb, key in BENDS_BACK.items():
+        mine = [bool(v) for k, v in sides.items() if k.startswith(limb + ".")]
+        if not mine:
+            continue
+        rig[key] = all(mine)
+        rig[key + "_built"] = all(mine)
+        what = "knees" if limb == "leg" else "elbows"
+        rig.id_properties_ui(key).update(description=(
+            f"The IK folds both {what} backwards (a digitigrade or mech limb), not the way a body bends. "
+            "Takes effect when you press Apply Joints"))
+
+
+def _hinge(rig, lower_pb, upper, lower, pole, root, target, ruler, back=False):
+    """Let the IK fold the knee or elbow only about its own X axis and only the way a body bends
+    (the joint toward the pole: knees forward, elbows back), whatever the rest pose: a leg left
+    straight, or bent a little backwards, otherwise folded either way. `root` sits where the limb
+    starts, `target` is what its IK reaches for, `ruler` lies the limb's rest reach from `root`."""
+    R = lower.matrix_local.to_3x3()
+    out = pole - lower.head_local  # from the joint toward the pole
+    way, x_straight, fold = _rest_fold(upper, lower, pole)
+    if back:  # this rig's limbs bend backwards (BENDS_BACK): that is their way
+        way, fold = -way, -fold
+    plane = (lower.tail_local - lower.head_local).cross(out)
+    if plane.length < 1e-9 or abs(R.col[0].dot(plane.normalized())) < 0.7:
+        # Its own X axis is not across the bend (an arm built pointing forward, along the axis its
+        # roll aims at, gets an arbitrary one): a hinge about it would fold the wrong way, so the IK
+        # stays as free as before, with no hinge and no starting fold.
+        lower_pb.lock_ik_x = lower_pb.lock_ik_y = lower_pb.lock_ik_z = False
+        lower_pb.use_ik_limit_x = lower_pb.use_ik_limit_y = lower_pb.use_ik_limit_z = False
+        lower_pb.driver_remove("rotation_euler", 0)
+        lower_pb.rotation_euler = (0.0, 0.0, 0.0)
+        return
+    # Every setting is set, not only the ones turned on: a rebuilt bone keeps the old pose channel
+    # of its name. Left free to turn sideways, a knee bent a little backwards settled there.
+    lower_pb.lock_ik_x, lower_pb.lock_ik_y, lower_pb.lock_ik_z = False, True, True
+    lower_pb.use_ik_limit_x, lower_pb.use_ik_limit_y, lower_pb.use_ik_limit_z = True, False, False
+    lower_pb.ik_min_x, lower_pb.ik_max_x = sorted((x_straight + way * min(0.0, fold), x_straight + way * BEND_MAX))
+    # The solver starts from the bone's own pose: from dead straight it has no way to turn, and the
+    # limb stays straight short of its target; from a knee bent a little backwards, it folds further
+    # backwards into its limit and stalls. So as the target comes in from the limb's rest reach it
+    # starts from a slight fold the body's way past straight (none at rest, so the rest pose stays
+    # exact), held by a driver so Clear Pose cannot undo it.
+    start = (x_straight if fold < 0 else 0.0) + way * PREBEND
+    lower_pb.rotation_mode = "XYZ"
+    lower_pb.driver_remove("rotation_euler", 0)
+    fc = lower_pb.driver_add("rotation_euler", 0)
+    d = fc.driver
+    d.type = "SCRIPTED"
+    _distance(d, rig, "d", root, target)
+    _distance(d, rig, "r", root, ruler)  # the rest reach at the rig's present size
+    d.expression = f"{start:.5f} * clamp((1 - d / r) * 50, 0, 1)"  # full once 2% in
+
+
+def _auto_stretch(rig, pb, bones, chain, root, target, ctl, ruler):
+    """Lengthen the IK leg, both bones alike, only when its target lies past the leg's full length
+    (rolled onto the toe tip with the hips held, a nearly straight leg fell 3.6 mm short and the
+    planted toe slid). The `stretch` slider on the foot control turns it off. Blender's own IK
+    stretch lengthened the leg 4% in a plain squat, well within reach. The upper bone stretches
+    evenly and the lower one inherits it, with the body's even scale. The reach is a ratio against
+    `ruler` (see build), so the rig may be any size."""
+    upper, lower = chain
+    full = bones[upper].length + bones[lower].length
+    reach = (bones[lower].tail_local - bones[upper].head_local).length
+    # The user's own setting survives Apply Joints and Re-rig (a rebuilt bone keeps its pose channel).
+    _prop(pb[ctl], "stretch", float(pb[ctl].get("stretch", 1.0)),
+          "1: the leg lengthens to reach a foot pulled past its full length, so the foot stays put. "
+          "0: it never lengthens, and the foot leaves the leg's end", 0.0, 1.0)
+    pb[lower].bone.inherit_scale = "FULL"
+    for axis in range(3):  # a rebuilt bone keeps the drivers of its name
+        pb[lower].driver_remove("scale", axis)
+        pb[upper].driver_remove("scale", axis)
+    # Evenly on every axis, not along the bone alone: the foot keeps its own size against a stretched
+    # shin, and against one stretched along itself only that needs a shear, which engine files (bone
+    # location, rotation, scale) cannot hold: the toes came back 4 mm off. Evenly, the leg thickens
+    # as much as it lengthens, a few per cent and only while it stretches.
+    for axis in range(3):
+        d = pb[upper].driver_add("scale", axis).driver
+        d.type = "SCRIPTED"
+        _distance(d, rig, "d", root, target)
+        _distance(d, rig, "r", root, ruler)
+        v = d.variables.new()
+        v.name = "stretch"
+        v.targets[0].id = rig
+        v.targets[0].data_path = f'pose.bones["{ctl}"]["stretch"]'
+        d.expression = f"1 + stretch * max(d / r * {reach / full:.6f} - 1, 0)"
+
+
 def ours(bone):
     """Bones Rigifier builds (deform roles and generated controls), as opposed to the user's."""
     return ROLE in bone or GEN in bone or (not bone.use_deform and bone.name.startswith(("c_", "mch_")))
 
 
+CON = "rf "  # what our constraints' names start with; any other is the user's, kept on rebuild
+
+
+def _con(pbone, kind):
+    """A constraint of ours, named so a rebuild tells it from one the user added (it is named before
+    any driver reaches it: drivers find a constraint by its name)."""
+    c = pbone.constraints.new(kind)
+    c.name = CON + kind.lower()
+    return c
+
+
+def _our_con(rig, c):
+    # Rigs built before constraints were named (no rf_named_cons): all of a generated bone's are ours.
+    return c.name.startswith(CON) or not rig.get("rf_named_cons")
+
+
 def strip_constraints(rig):
-    """Drop our bones' constraints before bones are deleted, so none points at a missing bone.
-    The user's own bones keep theirs: a rebuilt bone keeps its name, so their targets resolve again."""
+    """Drop our constraints before bones are deleted, so none points at a missing bone. The user's
+    keep theirs, on their own bones and on our controls alike (a constraint added to c_foot_ik):
+    a rebuilt bone keeps its name and its pose channel, so their targets resolve again."""
     if rig.pose is None:  # a brand-new rig has no pose yet
         return
     for p in rig.pose.bones:
         if ours(rig.data.bones[p.name]):
             for c in list(p.constraints):
-                p.constraints.remove(c)
+                if _our_con(rig, c):
+                    p.constraints.remove(c)
 
 
 def _generated(b):
@@ -256,6 +414,22 @@ def build(context, rig, verts=None):
             new(f"{pre}_forearm_{kind}.{s}", roles[f"forearm.{s}"], f"{pre}_upperarm_{kind}.{s}", True)
             new(f"{pre}_thigh_{kind}.{s}", roles[f"thigh.{s}"], "c_pelvis")
             new(f"{pre}_shin_{kind}.{s}", roles[f"shin.{s}"], f"{pre}_thigh_{kind}.{s}", True)
+        # Where each IK limb starts, outside its chain: how far its target has come in (see _hinge).
+        new(f"mch_arm_root.{s}", roles[f"upperarm.{s}"], f"c_clavicle.{s}", length=0.2)
+        new(f"mch_leg_root.{s}", roles[f"thigh.{s}"], "c_pelvis", length=0.2)
+        # And a ruler beside each root, its rest reach away, on the same parent: the reach measured
+        # against it is a ratio, true at any size (c_root or the rig scaled, glTF written in metres
+        # from a centimetre scene).
+        for limb, upper, lower, parent in (("arm", "upperarm", "forearm", f"c_clavicle.{s}"),
+                                           ("leg", "thigh", "shin", "c_pelvis")):
+            u, lo = roles[f"{upper}.{s}"], roles[f"{lower}.{s}"]
+            b = eb.new(f"mch_{limb}_ruler.{s}")
+            b.head = u.head + Vector((0, 0, (lo.tail - u.head).length))
+            b.tail = b.head + Vector((0, 0, 0.02 * height))
+            b.use_deform = False
+            b[GEN] = 1
+            b.parent = made[parent]
+            made[b.name] = b
         new(f"c_hand_fk.{s}", roles[f"hand.{s}"], f"c_forearm_fk.{s}", True)
         new(f"c_foot_fk.{s}", roles[f"foot.{s}"], f"c_shin_fk.{s}", True)
         new(f"mch_hand_space.{s}", roles[f"hand.{s}"])
@@ -293,7 +467,10 @@ def build(context, rig, verts=None):
             mid = lo.head
             axis = (lo.tail - u.head).normalized()
             out = Vector((0, sign, 0))
-            out = (out - axis * out.dot(axis)).normalized()
+            out = out - axis * out.dot(axis)
+            if out.length < 1e-3:  # a limb built along Y (arms reaching forward): the bend side is down
+                out = Vector((0, 0, -1)) - axis * axis.z
+            out = out.normalized()
             p = mid + out * (u.length + lo.length) * 0.6
             b = eb.new(f"c_{kind}_pole.{s}")
             b.head = p
@@ -331,6 +508,8 @@ def build(context, rig, verts=None):
     bpy.ops.object.mode_set(mode="OBJECT")
     arm.use_mirror_x = mirror
     _setup_pose(rig, shapes, radii, height)
+    rig["rf_named_cons"] = 1  # from now on a rebuild removes only constraints named CON...
+    _settle_bend_toggles(rig)
     return rig
 
 
@@ -338,9 +517,11 @@ def _setup_pose(rig, shapes, radii, height):
     arm = rig.data
     pb = rig.pose.bones
     bones = arm.bones
-    if rig.animation_data:  # drivers of constraints from an earlier build
+    if rig.animation_data:  # drivers of our constraints from an earlier build
         for fc in list(rig.animation_data.drivers):
-            if ".constraints[" in fc.data_path or fc.data_path.startswith('pose.bones["mch_'):
+            name = re.search(r'\.constraints\["(.*?)"\]', fc.data_path)
+            ours_con = name and (name.group(1).startswith(CON) or not rig.get("rf_named_cons"))
+            if ours_con or fc.data_path.startswith('pose.bones["mch_'):
                 rig.animation_data.drivers.remove(fc)
 
     for name, visible in COLLECTIONS.items():
@@ -367,7 +548,7 @@ def _setup_pose(rig, shapes, radii, height):
         return max(radii.get(role, 0.05 * height) * k, floor * height)
 
     def copy(owner, target, kind="COPY_TRANSFORMS", influence=1.0):
-        c = pb[owner].constraints.new(kind)
+        c = _con(pb[owner], kind)
         c.target = rig
         c.subtarget = target
         c.influence = influence
@@ -392,7 +573,8 @@ def _setup_pose(rig, shapes, radii, height):
         if not ours(bones[p.name]):
             continue  # the user's bones keep their constraints and pose
         for c in list(p.constraints):
-            p.constraints.remove(c)
+            if _our_con(rig, c):
+                p.constraints.remove(c)
         p.matrix_basis.identity()
     # Deform bones copy their controls.
     for b in bones:
@@ -430,7 +612,7 @@ def _setup_pose(rig, shapes, radii, height):
                 copy(f"{seg}.{s}", f"c_{seg}_fk.{s}")
                 switch(copy(f"{seg}.{s}", f"mch_{seg}_ik.{s}"), ctl)
                 put(f"mch_{seg}_ik.{s}", "Mechanism")
-            ik = pb[f"mch_{lower}_ik.{s}"].constraints.new("IK")
+            ik = _con(pb[f"mch_{lower}_ik.{s}"], "IK")
             ik.target = rig
             ik.subtarget = ctl if limb == "arm" else f"mch_foot_ik.{s}"  # the rolled ankle
             ik.pole_target = rig
@@ -439,9 +621,26 @@ def _setup_pose(rig, shapes, radii, height):
             ik.pole_angle = _pole_angle(bones[f"mch_{upper}_ik.{s}"], bones[f"mch_{lower}_ik.{s}"],
                                         bones[pole].head_local)
             ik.chain_count = 2
+            ruler = f"mch_{limb}_ruler.{s}"
+            back = _bends_back(rig, limb, s, bones[f"mch_{upper}_ik.{s}"], bones[f"mch_{lower}_ik.{s}"],
+                               bones[pole].head_local)
+            _hinge(rig, pb[f"mch_{lower}_ik.{s}"], bones[f"mch_{upper}_ik.{s}"], bones[f"mch_{lower}_ik.{s}"],
+                   bones[pole].head_local, f"mch_{limb}_root.{s}", ik.subtarget, ruler, back)
+            put(f"mch_{limb}_root.{s}", "Mechanism")
+            put(ruler, "Mechanism")
+            if limb == "leg":
+                _auto_stretch(rig, pb, bones, (f"mch_{upper}_ik.{s}", f"mch_{lower}_ik.{s}"),
+                              f"mch_{limb}_root.{s}", ik.subtarget, foot_ik, ruler)
             end_src = f"c_hand_ik.{s}" if limb == "arm" else f"mch_foot_ik.{s}"
             copy(f"{end}.{s}", f"c_{end}_fk.{s}", "COPY_ROTATION")
             switch(copy(f"{end}.{s}", end_src, "COPY_ROTATION"), ctl)
+            if limb == "leg":  # a stretched leg (_auto_stretch) does not stretch the foot
+                # The foot's own size, never the shin's: snapped from a stretched IK leg, the FK shin
+                # carries the stretch (so the ankle stays put) and the foot took it from the shin, 8%
+                # bigger. Shaped as the rotation switch: its FK control's scale always, then the IK
+                # foot's (mch_foot_ik) blended over it by ik, so a blend mixes the two and nothing else.
+                copy(f"{end}.{s}", f"c_{end}_fk.{s}", "COPY_SCALE")
+                switch(copy(f"{end}.{s}", end_src, "COPY_SCALE"), ctl)
             fk_coll = "Arm FK" if limb == "arm" else "Leg FK"
             ik_coll = "Arm IK" if limb == "arm" else "Leg IK"
             for seg in (upper, lower, end):
@@ -466,7 +665,7 @@ def _setup_pose(rig, shapes, radii, height):
         if twist in pb:  # take the hand's turn about the forearm, nothing else
             c = copy(twist, f"hand.{s}", "COPY_ROTATION")
             c.owner_space = c.target_space = "LOCAL"
-            d = pb[twist].constraints.new("DAMPED_TRACK")
+            d = _con(pb[twist], "DAMPED_TRACK")
             d.target, d.subtarget, d.track_axis = rig, f"hand.{s}", "TRACK_Y"
         swing, aim, tip = f"upperarm_swing.{s}", f"mch_swing_aim.{s}", f"mch_swing_tip.{s}"
         if swing in pb and aim in pb:
@@ -475,10 +674,10 @@ def _setup_pose(rig, shapes, radii, height):
             # at rest; the helper points at the tip. Only an arm pointing into the neck and head
             # (opposite the aim) is ambiguous, so the helper turns smoothly wherever an arm goes
             # (a Damped Track straight from the hanging arm flipped just past straight up).
-            d = pb[aim].constraints.new("DAMPED_TRACK")
+            d = _con(pb[aim], "DAMPED_TRACK")
             d.target, d.subtarget, d.track_axis, d.head_tail = rig, f"upperarm.{s}", "TRACK_Y", 1.0
             d.influence = SWING
-            d = pb[swing].constraints.new("DAMPED_TRACK")
+            d = _con(pb[swing], "DAMPED_TRACK")
             d.target, d.subtarget, d.track_axis = rig, tip, "TRACK_Y"
             put(aim, "Mechanism")
             put(tip, "Mechanism")
@@ -540,14 +739,14 @@ def _spaces(rig, pb, bones, put):
         names = SPACES[kind]
         _prop(pb[ctl], "space", 0, "Follow: " + ", ".join(f"{i} {n}" for i, n in enumerate(names)),
               0, len(names) - 1)
-        con = pb[mch].constraints.new("ARMATURE")
+        con = _con(pb[mch], "ARMATURE")
         for i, target in enumerate(SPACE_TARGETS[kind]):
             t = con.targets.new()
             t.target = rig
             t.subtarget = target.format(s=s)
             _driver(t.driver_add("weight"), f"space == {i}", rig, {"space": f'pose.bones["{ctl}"]["space"]'})
         if stick_to:  # the head and shoulder stay attached; only their rotation follows the space
-            c = pb[mch].constraints.new("COPY_LOCATION")
+            c = _con(pb[mch], "COPY_LOCATION")
             c.target = rig
             c.subtarget = stick_to
             c.head_tail = 1.0

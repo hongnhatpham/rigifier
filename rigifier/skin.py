@@ -796,6 +796,12 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
             shared += 1
     if shared:
         rep.add(f"{shared} mesh(es) shared their data with another object; each now has its own")
+    newly = [ob for ob in objects if ob.parent is None]
+    left = _leave_other_rigs(objects, rig)
+    if left:
+        rep.add(f"{len(left)} mesh(es) left another armature: parent or Armature modifier (kept, switched off)")
+    for ob in objects:
+        _parent(ob, rig)
     dg = context.evaluated_depsgraph_get()
     for ob in objects:
         for m in ob.modifiers:
@@ -817,6 +823,11 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         Ts.append(T + offset)
         offset += len(V)
     if not Vs:
+        for ob in newly:  # nothing was skinned: leave the meshes as they were
+            mw = ob.matrix_world.copy()
+            ob.parent = None
+            ob.matrix_world = mw
+        _undo_leave(left)  # their old parents and Armature modifiers too
         raise RuntimeError("Nothing to skin: the selected meshes have no faces.")
     Vall, Tall = np.concatenate(Vs), np.concatenate(Ts)
     tri_obj = np.concatenate([np.full(len(T), i) for i, T in enumerate(Ts)])
@@ -2588,6 +2599,56 @@ def _hook(ob, rig):
     cur = list(ob.modifiers).index(mod)
     if cur != want:
         ob.modifiers.move(cur, want)
+    _parent(ob, rig)
+
+
+def _leave_other_rigs(objects, rig):
+    """A mesh under another armature (its parent, one of its bones, or further up: an Empty that hangs
+    from the old rig) keeps where it stands but leaves that chain, and Armature modifiers on other
+    armatures are switched off (kept, for the user to turn back on): otherwise that armature moved
+    the mesh too, on top of this rig's skin. Returns what changed, for _undo_leave."""
+    undo = []
+    for ob in objects:
+        rec = {"ob": ob, "mods": []}
+        up = ob.parent
+        while up is not None and up != rig and up.type != "ARMATURE":  # up to this rig, or another
+            up = up.parent
+        if up is not None and up != rig:  # another armature above it, before this rig
+            rec["parent"] = (ob.parent, ob.parent_type, ob.parent_bone, ob.matrix_parent_inverse.copy(),
+                             ob.matrix_basis.copy())
+            mw = ob.matrix_world.copy()
+            ob.parent = None
+            ob.matrix_world = mw
+        for m in ob.modifiers:
+            if m.type == "ARMATURE" and m.object is not None and m.object != rig and (m.show_viewport or m.show_render):
+                rec["mods"].append((m, m.show_viewport, m.show_render))
+                m.show_viewport = m.show_render = False
+        if "parent" in rec or rec["mods"]:
+            undo.append(rec)
+    return undo
+
+
+def _undo_leave(undo):
+    """Put back what _leave_other_rigs changed (skinning stopped with nothing to skin)."""
+    for rec in undo:
+        ob = rec["ob"]
+        if "parent" in rec:
+            parent, kind, bone, inverse, basis = rec["parent"]
+            ob.parent = parent
+            ob.parent_type = kind
+            if kind == "BONE":
+                ob.parent_bone = bone
+            ob.matrix_parent_inverse = inverse
+            ob.matrix_basis = basis
+        for m, viewport, render in rec["mods"]:
+            m.show_viewport, m.show_render = viewport, render
+
+
+def _parent(ob, rig):
+    """Parent a mesh to the rig where it stands. Done before skinning reads the mesh: parented, its
+    world matrix is rebuilt from its parts and comes out about 1e-7 m off, so a mesh read before and
+    after parenting gave the first skin and every Re-skin points that differ by that much, and a
+    choice on the edge (brain_stem: 72 points from one bone to another) flipped between them."""
     if ob.parent is None:
         mw = ob.matrix_world.copy()
         ob.parent = rig

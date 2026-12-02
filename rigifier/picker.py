@@ -501,7 +501,7 @@ class RIGIFIER_OT_reset_selected(bpy.types.Operator):
         return {"FINISHED"}
 
 
-MIRROR_PROPS = ("curl", "roll", "bank", "roll_break")
+MIRROR_PROPS = ("curl", "roll", "bank", "roll_break", "stretch")
 
 
 def mirror(rig, names):

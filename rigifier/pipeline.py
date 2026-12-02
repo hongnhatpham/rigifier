@@ -243,6 +243,7 @@ def rig_character(context, objects, fingers=True, max_influences=4):
                 b["rf_stub"] = (*b.head, *b.tail)
     parts.build_deform(arm, parts.load(rig), info["height"])
     bpy.ops.object.mode_set(mode="OBJECT")
+    forget_bends(rig)
     controls.build(context, rig, Vw)
     if user_parents:
         bpy.ops.object.mode_set(mode="EDIT")
@@ -271,18 +272,27 @@ def rig_character(context, objects, fingers=True, max_influences=4):
     return rig, summary + lines
 
 
+def forget_bends(rig):
+    """Re-rig Character detects the joints afresh, so which way each knee and elbow bends is decided
+    afresh too (controls._bends_back); Apply Joints keeps the decisions and the user's toggles."""
+    for k in ("rf_bend_back", "rf_knees_back", "rf_knees_back_built", "rf_elbows_back", "rf_elbows_back_built"):
+        if k in rig:
+            del rig[k]
+
+
 def _arm_role(role):
     """An arm bone, or the clavicle it hangs from: the bones a body with no arms leaves skinless."""
     return str(role).partition(".")[0].split("_0")[0] in skin.ARM_BONES + ("clavicle",)
 
 
 def _clear_generated(rig):
-    """In edit mode: delete every bone Rigifier made; return {user bone: parent} to restore."""
+    """In edit mode: delete the deform bones Rigifier made; return {user bone: parent} to restore.
+    The controls stay for controls.build, which rebuilds them within one edit session: deleted here,
+    leaving edit mode dropped their pose channels, and with them constraints the user had added."""
     eb = rig.data.edit_bones
-    made = [b for b in eb if skeleton.ROLE in b or controls.GEN in b
-            or (not b.use_deform and b.name.startswith(("c_", "mch_")))]
+    made = [b for b in eb if skeleton.ROLE in b]
     names = {b.name for b in made}
-    keep = {b.name: b.parent.name for b in eb if b.name not in names and b.parent}
+    keep = {b.name: b.parent.name for b in eb if b.name not in names and b.parent and not controls._generated(b)}
     for b in made:
         eb.remove(b)
     return keep
