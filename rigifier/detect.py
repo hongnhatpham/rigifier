@@ -598,6 +598,20 @@ def detect(V, T, fingers=True):
             crotch_k = b.fz(0.47)
     if not b.legs_join:
         join_z = None
+    # Floor-length skirt or gown on an adult body whose shoes peek out below the hem: the gap
+    # stops at the skirt hem (< 0.26 * H) with a wide unbroken hem (> 0.22 * H at 0.20 * H) and
+    # adult head proportions (< 0.18 * H wide at 0.85 * H; chibis have wide heads >= 0.20 * H).
+    if b.z(crotch_k) - b.zmin < 0.26 * H:
+        r_hem = b.run_at(b.fz(0.20), c)
+        r_hd = b.run_at(b.fz(0.85), c)
+        w_hem = (r_hem[1] - r_hem[0] + 1) * vs if r_hem else 0.0
+        w_hd = (r_hd[1] - r_hd[0] + 1) * vs if r_hd else 0.0
+        if w_hem > 0.22 * H and 0.0 < w_hd < 0.18 * H:
+            legs_apart = False
+            join_z = None
+            b.thighs = {}
+            crotch_k = b.fz(0.47)
+            b.warnings.append("Long skirt or gown: hips estimated")
 
     # Refine the centre on the belly, where only the torso is in the central run.
     centres = []

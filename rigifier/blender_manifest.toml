@@ -7,7 +7,7 @@ tagline = "One-click humanoid & modular creature rig, skin & engine export"
 maintainer = "Hong Nhat Pham"
 type = "add-on"
 
-blender_version_min = "4.2.0"
+blender_version_min = "5.2.0"
 
 license = ["SPDX:GPL-3.0-or-later"]
 tags = ["Rigging", "Animation"]

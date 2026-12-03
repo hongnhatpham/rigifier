@@ -260,6 +260,7 @@ def rig_character(context, objects, fingers=True, max_influences=4):
                 arm.edit_bones[name].parent = arm.edit_bones[parent]
         bpy.ops.object.mode_set(mode="OBJECT")
     lines = skin.skin(context, rig, objects, max_influences=max_influences)
+    rig["rf_jpos"] = {b.name: list(b.head_local) + list(b.tail_local) for b in rig.data.bones if b.use_deform}
 
     for o in context.selected_objects:
         o.select_set(False)
@@ -344,12 +345,119 @@ def edit_joints(context, rig):
     bpy.ops.object.mode_set(mode="EDIT")
 
 
+def _read_deform_weights(meshes, names):
+    """Read current deform weights {mesh_name: (V x N) float64} before Apply Joints re-skins."""
+    idx = {n: i for i, n in enumerate(names)}
+    out = {}
+    for ob in meshes:
+        W = np.zeros((len(ob.data.vertices), len(names)), dtype=np.float64)
+        g2c = {g.index: idx[g.name] for g in ob.vertex_groups if g.name in idx}
+        if g2c:
+            for vi, v in enumerate(ob.data.vertices):
+                for g in v.groups:
+                    c = g2c.get(g.group)
+                    if c is not None:
+                        W[vi, c] = g.weight
+        out[ob.name] = W
+    return out
+
+
+def _blend_repinned_weights(rig, meshes, names, old_W, old_jpos, max_influences):
+    """When the user repins joints by a small/moderate amount (< 10% of height), preserve the
+    prior body-shape weights smoothly proportional to how far each carrying bone moved, instead
+    of letting bone-heat jitter scramble seams and creases on small nudges. Larger joint moves
+    transition smoothly to 100% fresh bone heat, and welded untear eases any post-repin edge tear."""
+    H = max(float(rig.get("rf_height", 1.8)), 1e-6)
+    new_W = _read_deform_weights(meshes, names)
+    bone_alpha = np.zeros(len(names), dtype=np.float64)
+    max_move = 0.0
+    for i, nm in enumerate(names):
+        b = rig.data.bones.get(nm)
+        op = old_jpos.get(nm)
+        if b is None or op is None:
+            bone_alpha[i] = 1.0
+            continue
+        dh = (b.head_local - Vector(op[:3])).length / H
+        dt = (b.tail_local - Vector(op[3:])).length / H
+        mv = max(dh, dt)
+        max_move = max(max_move, mv)
+        if mv <= 0.015:
+            bone_alpha[i] = 0.0
+        elif mv >= 0.09:
+            bone_alpha[i] = 1.0
+        else:
+            t = (mv - 0.015) / 0.075
+            bone_alpha[i] = t * t * (3.0 - 2.0 * t)
+    if max_move <= 1e-5:
+        return
+    # Blend per object first, then run welded untear across all meshes together so multi-piece
+    # seams (e.g. split trousers/shirt objects) stay locked together without seam tearing.
+    W_blended = []
+    valid_meshes = []
+    Vs, Ts, off = [], [], 0
+    for ob in meshes:
+        Wo = old_W.get(ob.name)
+        Wn = new_W.get(ob.name)
+        if Wo is None or Wn is None or Wo.shape != Wn.shape or len(Wo) == 0:
+            continue
+        has_o = Wo.sum(1) > 0.5
+        v_alpha = np.where((Wo > 0.05) | (Wn > 0.05), bone_alpha[None, :], 0.0).max(axis=1)
+        v_alpha = np.where(has_o, v_alpha, 1.0)[:, None]
+        Wb = (1.0 - v_alpha) * Wo + v_alpha * Wn
+        valid_meshes.append(ob)
+        W_blended.append(Wb)
+        if len(ob.data.polygons):
+            ob.data.calc_loop_triangles()
+            T = np.empty(len(ob.data.loop_triangles) * 3, np.int64)
+            ob.data.loop_triangles.foreach_get("vertices", T)
+            T = T.reshape(-1, 3)
+            co = np.empty(len(ob.data.vertices) * 3)
+            ob.data.vertices.foreach_get("co", co)
+            mw = np.array(ob.matrix_world)
+            V = co.reshape(-1, 3) @ mw[:3, :3].T + mw[:3, 3]
+            Vs.append(V)
+            Ts.append(T + off)
+            off += len(V)
+        else:
+            Vs.append(np.zeros((len(ob.data.vertices), 3)))
+            off += len(ob.data.vertices)
+    if Vs and Ts and off <= 45000:
+        from . import fit
+        Vall = np.concatenate(Vs)
+        Tall = np.concatenate(Ts)
+        Wall = np.concatenate(W_blended)
+        Vw, Tw, inv, ok = skin.weld(Vall, Tall, 1e-4 * H, only=skin.borders(len(Vall), Tall))
+        Tw = Tw[ok]
+        if len(Tw):
+            Ww = np.zeros((len(Vw), len(names)), dtype=np.float64)
+            cnt = np.bincount(inv, minlength=len(Vw)).astype(np.float64)[:, None]
+            for j in range(len(names)):
+                Ww[:, j] = np.bincount(inv, weights=Wall[:, j], minlength=len(Vw))
+            Ww /= np.maximum(cnt, 1.0)
+            fit.untear(Vw, Tw, Ww, rig, names, np.ones(len(Vw), bool))
+            Wall = Ww[inv]
+            pos = 0
+            for k, ob in enumerate(valid_meshes):
+                n = len(ob.data.vertices)
+                W_blended[k] = Wall[pos : pos + n]
+                pos += n
+    for ob, Wb in zip(valid_meshes, W_blended):
+        Wb = skin.clean(Wb, max_influences)
+        skin._write(ob, Wb, names, None, max_influences)
+
+
 def apply_joints(context, rig, max_influences=4):
     """Rebuild controls and skin from the edited deform bones."""
     if context.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
     context.view_layer.objects.active = rig
     rig.data.use_mirror_x = False
+    was_no_arms = int(rig.get("rf_no_arms", 0))
+    meshes = skinned_meshes(rig)
+    is_humanoid = "pelvis" in rig.data.bones and "upperarm.L" in rig.data.bones
+    old_jpos = rig.get("rf_jpos")
+    deform_names = [b.name for b in rig.data.bones if b.use_deform and b.get(skeleton.ROLE) != "root"]
+    old_W = _read_deform_weights(meshes, deform_names) if (is_humanoid and old_jpos and meshes) else None
     bpy.ops.object.mode_set(mode="EDIT")
     # A real move of an arm bone, not a nudge: a clavicle moved, or a parent dragging the upper
     # arm's head a little, must not skin stub arms over a walker's hips.
@@ -390,6 +498,10 @@ def apply_joints(context, rig, max_influences=4):
             if c.name in vis:
                 c.is_visible = bool(vis[c.name])
     lines = skin.skin(context, rig, meshes, max_influences=max_influences) if meshes else []
+    if old_W is not None and meshes and int(rig.get("rf_no_arms", 0)) == was_no_arms:
+        now_names = [b.name for b in rig.data.bones if b.use_deform and b.get(skeleton.ROLE) != "root"]
+        if now_names == deform_names:
+            _blend_repinned_weights(rig, meshes, now_names, old_W, old_jpos, max_influences)
     return lines
 
 
@@ -397,7 +509,9 @@ def reskin(context, rig, max_influences=4):
     meshes = skinned_meshes(rig)
     if context.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
-    return skin.skin(context, rig, meshes, max_influences=max_influences)
+    lines = skin.skin(context, rig, meshes, max_influences=max_influences)
+    rig["rf_jpos"] = {b.name: list(b.head_local) + list(b.tail_local) for b in rig.data.bones if b.use_deform}
+    return lines
 
 
 def _mesh_points(context, meshes):

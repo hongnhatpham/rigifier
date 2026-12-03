@@ -6,7 +6,7 @@ Select your character and press **Rig Character** for a humanoid — or pick a s
 
 ## Install
 
-Blender 4.2 or newer (tested on 5.2). Build the zip with `python tools/dev.py build`, then in Blender: Edit > Preferences > Get Extensions > the arrow menu > Install from Disk, and pick `dist/rigifier-0.6.0.zip`. The panel is in the 3D view sidebar (N), under the **Rigifier** tab.
+Blender 5.2 LTS or newer. Build the zip with `python tools/dev.py build`, then in Blender: Edit > Preferences > Get Extensions > the arrow menu > Install from Disk, and pick `dist/rigifier-0.6.0.zip`. The panel is in the 3D view sidebar (N), under the **Rigifier** tab.
 
 ## Use
 
@@ -57,7 +57,7 @@ Export profile defaults to **Auto** (Humanoid for humanoid rigs, Generic for cre
 
 - Auto-detection for **Rig Character** expects an upright humanoid (T, A, or arms-down pose). For four-legged animals, spiders, dragons, tentacles, or arbitrary creatures, pick a **Creature Preset** or **Blank Custom Rig**, then refine in **Adjust Joints**.
 - Face rigging covers eyes, eyelids (`Blink`, `Wink L`, `Wink R` sliders + upper/lower controls), and `Jaw` (Face Lite — no lips or brows yet; eyelids require detected eye geometry).
-- Tested end-to-end on Windows with Blender 5.2 LTS; Blender 4.2/4.5 compatibility guards are maintained in code, with live Blender 4.2 LTS runtime verification pending. Export accuracy is verified by FBX/GLB round-trip re-import in Blender.
+- Tested end-to-end on Windows with Blender 5.2 LTS. Export accuracy is verified by FBX/GLB round-trip re-import in Blender and live headless Godot 4.7.2 import and animation playback.
 - Skin weights are Blender's bone heat plus practice-pose fitting; extreme folds (deep squats, arms overhead) can show standard linear-skinning creases.
 - Subdivision and multires modifiers are applied on export, so a heavy viewport mesh exports heavy.
 

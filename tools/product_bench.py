@@ -256,7 +256,7 @@ def suite_a_real_humanoids():
             pb["c_head"]["blink"] = 0.0
             rig.update_tag()
             bpy.context.view_layer.update()
-            blink_ok = (blink_deg >= 18.0) and (blink_mesh_gap_close_pct is None or blink_mesh_gap_close_pct >= 15.0)
+            blink_ok = (blink_deg >= 18.0 and blink_mesh_gap_close_pct >= 15.0) if blink_mesh_gap_close_pct is not None else None
 
         # Capture rest-pose bartender side-by-side to prove waist contour comes from source asset
         if name == "oga_bartender":
@@ -283,10 +283,10 @@ def suite_a_real_humanoids():
 
         # Multi-pose visual proof (Arms-Up, Squat, Twist) using frozen world-space eval poses
         pose_stretch = None
-        if name in ("male_stylized", "male_realistic", "kk_rogue_hooded", "q_knight_male", "oga_bartender"):
+        if name in ("male_stylized", "male_realistic", "goblin", "kk_rogue_hooded", "q_knight_male", "oga_bartender"):
             mp_imgs = []
-            short_nm = {"male_stylized": "STYLIZED", "male_realistic": "REALISTIC", "kk_rogue_hooded": "ROGUE",
-                        "q_knight_male": "KNIGHT", "oga_bartender": "BARTENDER"}[name]
+            short_nm = {"male_stylized": "STYLIZED", "male_realistic": "REALISTIC", "goblin": "GOBLIN",
+                        "kk_rogue_hooded": "ROGUE", "q_knight_male": "KNIGHT", "oga_bartender": "BARTENDER"}[name]
             # Capture rest edge lengths on main body mesh for honest skin-stretch reporting in Suite A
             body_a = max(meshes, key=lambda o: len(o.data.vertices))
             ed_a = np.empty(len(body_a.data.edges) * 2, np.int64)
@@ -310,7 +310,7 @@ def suite_a_real_humanoids():
                 sr_a = _a_elens() / rest_el_a
                 worst_pm = max(worst_pm, float((sr_a > 2.5).mean() * 1000.0))
                 worst_st = max(worst_st, float(sr_a.max()))
-                if name != "male_stylized":
+                if name not in ("male_stylized", "goblin"):
                     mp_p = os.path.join(tmp, f"{name}_{ptag}.png")
                     _render_char(rig, meshes, mp_p, view="three", res=420)
                     mp_imgs.append(bl._label(bl._load(mp_p), f"{short_nm} {ptag.replace('_', ' ')}"))
@@ -899,7 +899,7 @@ def suite_c_real_asset_modules_ops_export_reload():
     if g_ear_l in grig.pose.bones and "curl" in grig.pose.bones[g_ear_l]:
         grig.pose.bones[g_ear_l]["curl"] = 0.85
     if g_ear_r in grig.pose.bones and "curl" in grig.pose.bones[g_ear_r]:
-        grig.pose.bones[g_ear_r]["curl"] = -0.85
+        grig.pose.bones[g_ear_r]["curl"] = 0.85
     if goblin_has_fingers:
         grig.pose.bones["c_hand_pose.L"]["fist"] = 1.0
         grig.pose.bones["c_hand_pose.R"]["spread"] = 1.0
