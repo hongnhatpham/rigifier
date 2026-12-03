@@ -782,14 +782,14 @@ def _fit_floor_leg(
             elif side == "R" and root_cand[0] > cx - 0.02 * S:
                 root_cand[0] = cx - 0.02 * S
 
-        # Raise the ankle joint slightly above the sole for foot end-effectors so lifting the paw
-        # does not hinge flat on the floor edge and pinch the wrist/ankle cuff.
+        # Raise the ankle/carpal joint to true wrist height above the sole so lifting the paw
+        # bends cleanly at the wrist without pinching the lower leg cuff.
         ankle_tip = tip.copy()
         if m.get("end_effector") == "foot":
-            ankle_tip[2] = fz + min(0.055 * h, 0.25 * max(root_cand[2] - fz, 0.01 * S))
+            ankle_tip[2] = fz + min(0.085 * h, 0.30 * max(root_cand[2] - fz, 0.01 * S))
             if bvh is not None and not _is_inside(bvh, ankle_tip):
                 ankle_tip = _pull_inside(bvh, kd, ankle_tip, 0.5 * radius, S)
-                ankle_tip[2] = max(fz + 0.02 * h, min(ankle_tip[2], fz + 0.08 * h))
+                ankle_tip[2] = max(fz + 0.04 * h, min(ankle_tip[2], fz + 0.11 * h))
 
         z_span_orig = max(orig[0][2] - orig[-1][2], 1e-6)
         pts = [root_cand]
@@ -837,9 +837,9 @@ def _fit_floor_leg(
                 y_back = float(np.percentile(cluster[:, 1], 94))
                 paw_fwd = max(float(af[1]) - y_front, 0.015 * S)
                 paw_back = max(y_back - float(af[1]), 0.01 * S)
-                ball_y = float(af[1]) - 0.55 * paw_fwd
-                toe_y = float(af[1]) - 0.92 * paw_fwd
-                heel_y = float(af[1]) + 0.75 * paw_back
+                ball_y = float(af[1]) - 0.35 * paw_fwd
+                toe_y = float(af[1]) - 0.62 * paw_fwd
+                heel_y = float(af[1]) + 0.60 * paw_back
             else:
                 ball_y = float(af[1]) - 0.04 * S
                 toe_y = float(af[1]) - 0.07 * S

@@ -3,6 +3,7 @@ click did, and save screenshots. Run by `tools/dev.py picker`.
 
     blender --factory-startup --enable-event-simulate --python tools/picker_check.py -- ZIP OUT_DIR FILE.blend
 """
+import json
 import os
 import sys
 import time
@@ -11,7 +12,7 @@ import traceback
 import bpy
 
 ZIP, OUT, BLEND = sys.argv[sys.argv.index("--") + 1:][:3]
-state = {"step": -1, "t0": time.time(), "ok": True, "pos": None}
+state = {"step": -1, "t0": time.time(), "ok": True, "pos": None, "checks": []}
 
 
 def log(*a):
@@ -19,8 +20,10 @@ def log(*a):
 
 
 def check(what, good):
-    state["ok"] &= bool(good)
-    log(("ok  " if good else "FAIL") + " " + what)
+    ok = bool(good)
+    state["ok"] &= ok
+    state["checks"].append({"check": what, "ok": ok})
+    log(("ok  " if ok else "FAIL") + " " + what)
 
 
 def view3d():
@@ -455,6 +458,16 @@ def tick():
         bpy.ops.wm.open_mainfile(filepath=BLEND, load_ui=False)
         return 1.0
     if s >= len(STEPS):
+        rep = {
+            "ok": bool(state["ok"]),
+            "blend": BLEND,
+            "zip": ZIP,
+            "passed": sum(1 for c in state["checks"] if c["ok"]),
+            "total": len(state["checks"]),
+            "checks": state["checks"],
+        }
+        with open(os.path.join(OUT, "report.json"), "w", encoding="utf-8") as f:
+            json.dump(rep, f, indent=2)
         log("ALL OK" if state["ok"] else "SOME CHECKS FAILED")
         bpy.ops.wm.quit_blender()
         return None

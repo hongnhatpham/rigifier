@@ -817,7 +817,7 @@ def _setup_pose(rig, scene, shapes, radii, height):
                     thumb_oppose_sign = 1.0 if tx_ax.dot(to_pinky) < 0 else -1.0
             spread_coefs = {"index": 0.34, "middle": 0.08, "ring": -0.18, "pinky": -0.44}
             thumb_curl_cfg = {1: (0.48, 36.0), 2: (0.65, 48.0), 3: (0.55, 42.0)}
-            finger_curl_deg = {1: 88.0, 2: 96.0, 3: 58.0}
+            finger_curl_deg = {1: 90.0, 2: 100.0, 3: 64.0}
             for f in FINGER_BONES:
                 for i in (1, 2, 3):
                     mch = f"mch_{f}_0{i}_macro.{s}"

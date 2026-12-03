@@ -2949,9 +2949,21 @@ def _undo_leave(undo):
             m.show_viewport, m.show_render = viewport, render
 
 
+def _creature_branch_key(name):
+    """Identify the logical chain/limb branch of a creature bone (e.g. 'leg1_03.L' -> 'leg1.L',
+    'abdomen_02' -> 'abdomen') so cross-branch bleed pruning never steps along a single long chain."""
+    stem, dot, side = name.partition(".")
+    parts = stem.split("_")
+    while len(parts) > 1 and (parts[-1].isdigit() or parts[-1] in ("foot", "toe", "hand", "ik", "fk")):
+        parts.pop()
+    base = "_".join(parts)
+    return f"{base}{dot}{side}" if dot else base
+
+
 def _prune_creature_cross_bleed(W, rig, names):
     """Strip faint bone-heat bleed between distant skeleton branches on non-humanoid creatures
-    (e.g. spider abdomen bleeding onto a rear leg claw tip, or mid-leg bleeding onto the claw)."""
+    (e.g. spider abdomen bleeding onto a rear leg claw tip, or mandible bleeding onto leg1)
+    while preserving smooth multi-segment blending along the same chain/tentacle."""
     n = len(names)
     if n < 2 or len(W) == 0:
         return
@@ -2976,9 +2988,24 @@ def _prune_creature_cross_bleed(W, rig, names):
                 if dist[src, v] > du:
                     dist[src, v] = du
                     q.append(v)
+    branches = [_creature_branch_key(nm) for nm in names]
+    branch_counts = {}
+    for br in branches:
+        branch_counts[br] = branch_counts.get(br, 0) + 1
+    is_long_chain = np.array([branch_counts[br] >= 7 for br in branches], dtype=bool)
+    same_branch = np.array([[branches[i] == branches[j] for j in range(n)] for i in range(n)], dtype=bool)
     dom = np.argmax(W, axis=1)
     dmat = dist[dom]
-    drop = ((dmat >= 2) & (W < 0.28)) | ((dmat >= 3) & (W < 0.45))
+    same = same_branch[dom]
+    long_c = is_long_chain[dom][:, None]
+    # Cross-branch: prune >= 2 hops (< 0.28) and >= 3 hops (< 0.45).
+    # Long smooth tentacles/tails (>= 7 segs): never prune 2-hop same-chain neighbors; only faint >= 3-hop (< 0.12).
+    # Rigid articulated limbs (<= 6 segs, e.g. spider legs): strip faint 2-hop tip bleed (< 0.15).
+    drop = (
+        ((~same) & (((dmat >= 2) & (W < 0.28)) | ((dmat >= 3) & (W < 0.45))))
+        | (same & long_c & (dmat >= 3) & (W < 0.12))
+        | (same & (~long_c) & (((dmat >= 2) & (W < 0.15)) | ((dmat >= 3) & (W < 0.28))))
+    )
     if not drop.any():
         return
     W[drop] = 0.0

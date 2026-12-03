@@ -8,6 +8,8 @@ Every module lives in the rig's plan (`rig["rf_parts"]`, JSON) and is built by
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
@@ -149,15 +151,25 @@ def trace_cloth(V, T, tip, height, segs, owners, grid_cols=3, segments=0):
 
     comp = _mesh_components(len(V), T)
     island = (comp == comp[seed_v])
+    # Estimate body centerline XY from the spine/pelvis segments near hit_pt Z
+    body_pts = np.array([0.5 * (s[0] + s[1]) for s in segs], dtype=np.float64) if segs else np.zeros((1, 3))
+    cx_b = float(np.median(body_pts[:, 0]))
+    cy_b = float(np.median(body_pts[:, 1]))
     # If the garment is its own mesh island (most capes, cloaks, skirts), use it directly; if
-    # welded onto the whole character body, restrict to the local drape hanging near `hit_pt`.
+    # welded onto the whole character body, restrict to the same-hemisphere drape hanging near `hit_pt`.
     if island.mean() < 0.45 and int(island.sum()) >= 12:
         P = V[island]
     else:
-        # Local garment patch around hit_pt (same side front/back of nearest spine/pelvis bone)
         rad_xy = max(0.30 * height, 0.05)
-        patch = (np.hypot(V[:, 0] - hit_pt[0], V[:, 1] - hit_pt[1]) < rad_xy) & (
-            V[:, 2] >= hit_pt[2] - 0.15 * height) & (V[:, 2] <= hit_pt[2] + 0.65 * height)
+        h_dir = hit_pt[:2] - np.array([cx_b, cy_b])
+        h_norm = float(np.linalg.norm(h_dir))
+        same_side = (((V[:, :2] - np.array([cx_b, cy_b])) @ (h_dir / h_norm)) >= 0.0) if h_norm > 0.01 * height else np.ones(len(V), bool)
+        patch = (
+            same_side
+            & (np.hypot(V[:, 0] - hit_pt[0], V[:, 1] - hit_pt[1]) < rad_xy)
+            & (V[:, 2] >= hit_pt[2] - 0.15 * height)
+            & (V[:, 2] <= hit_pt[2] + 0.65 * height)
+        )
         P = V[patch] if int(patch.sum()) >= 12 else V[island]
     if len(P) < 8:
         return None
@@ -175,24 +187,6 @@ def trace_cloth(V, T, tip, height, segs, owners, grid_cols=3, segments=0):
     z_levels = np.linspace(z_top, z_bot, nseg + 1)
     band = max(0.10 * drape_h, 0.015 * height)
 
-    # Determine garment width and surface curve at each vertical row
-    row_x_lo, row_x_hi, row_y = [], [], []
-    all_x_lo = float(np.percentile(P[:, 0], 10))
-    all_x_hi = float(np.percentile(P[:, 0], 90))
-    all_y_med = float(np.median(P[:, 1]))
-    for zl in z_levels:
-        sl = P[np.abs(P[:, 2] - zl) <= band]
-        if len(sl) < 4:
-            sl = P[np.argsort(np.abs(P[:, 2] - zl))[:max(4, min(12, len(P)))]]
-        x0 = float(np.percentile(sl[:, 0], 10))
-        x1 = float(np.percentile(sl[:, 0], 90))
-        if x1 - x0 < 0.03 * height:
-            x0, x1 = all_x_lo, all_x_hi
-        row_x_lo.append(x0)
-        row_x_hi.append(x1)
-        row_y.append(float(np.median(sl[:, 1])) if len(sl) else all_y_med)
-
-    width = max(float(np.median([hi - lo for lo, hi in zip(row_x_lo, row_x_hi)])), 0.05 * height)
     # Build a BVH over just the garment triangles so every projected column point lies right on the cloth
     garment_set = set(np.flatnonzero(island).tolist()) if island.mean() < 0.45 else None
     if garment_set is not None:
@@ -201,20 +195,78 @@ def trace_cloth(V, T, tip, height, segs, owners, grid_cols=3, segments=0):
     else:
         gbvh = bvh
 
+    # Detect wrap-around garments (skirts, 360-deg cloaks) by azimuth coverage around the body axis.
+    # Flat sheets spread columns across X; wrap-around garments spread columns by azimuth theta so
+    # columns hug the outside surface and never cut across the body.
+    rel_xy = P[:, :2] - np.array([cx_b, cy_b])
+    radii_xy = np.linalg.norm(rel_xy, axis=1)
+    thetas = np.arctan2(rel_xy[:, 1], rel_xy[:, 0])
+    # Measure circular angular span using the largest empty angular gap
+    th_sorted = np.sort(thetas)
+    gaps = np.diff(np.append(th_sorted, th_sorted[0] + 2.0 * math.pi))
+    max_gap_idx = int(np.argmax(gaps))
+    theta_span = 2.0 * math.pi - float(gaps[max_gap_idx])
+    is_wrap = (theta_span > math.radians(140.0)) and (float(np.median(radii_xy)) > 0.04 * height)
+
     columns = []
-    for ci in range(ncols):
-        u = ci / float(ncols - 1) if ncols > 1 else 0.5
-        col_pts = []
-        for ri, zl in enumerate(z_levels):
-            x = row_x_lo[ri] + u * (row_x_hi[ri] - row_x_lo[ri])
-            cand = Vector((x, row_y[ri], zl))
-            nh = gbvh.find_nearest(cand)
-            if nh[0] is not None and (nh[0] - cand).length < 0.15 * height:
-                # Keep Z crisp at the row level while taking the true surface Y drape
-                col_pts.append([float(x), float(nh[0].y), float(zl)])
-            else:
-                col_pts.append([float(x), float(row_y[ri]), float(zl)])
-        columns.append(col_pts)
+    if is_wrap:
+        # Start right after the largest angular gap (or full circle when closed skirt)
+        if float(gaps[max_gap_idx]) < math.radians(30.0):
+            # Closed 360-deg skirt: place columns evenly around the full circle centered on hit_pt azimuth
+            th0 = math.atan2(float(hit_pt[1] - cy_b), float(hit_pt[0] - cx_b))
+            col_thetas = [th0 + (2.0 * math.pi * ci) / float(ncols) for ci in range(ncols)]
+            width = max(float(2.0 * math.pi * np.median(radii_xy)) / float(ncols) * (ncols - 1), 0.08 * height)
+        else:
+            th_start = float(th_sorted[(max_gap_idx + 1) % len(th_sorted)])
+            col_thetas = [th_start + (theta_span * ci) / float(max(ncols - 1, 1)) for ci in range(ncols)]
+            width = max(float(theta_span * np.median(radii_xy)), 0.08 * height)
+        for th in col_thetas:
+            ux, uy = math.cos(th), math.sin(th)
+            col_pts = []
+            for zl in z_levels:
+                sl = P[np.abs(P[:, 2] - zl) <= band]
+                if len(sl) < 4:
+                    sl = P[np.argsort(np.abs(P[:, 2] - zl))[:max(4, min(12, len(P)))]]
+                sl_r = np.linalg.norm(sl[:, :2] - np.array([cx_b, cy_b]), axis=1)
+                r_row = float(np.percentile(sl_r, 80)) if len(sl_r) else float(np.median(radii_xy))
+                cand = Vector((cx_b + ux * r_row, cy_b + uy * r_row, zl))
+                nh = gbvh.find_nearest(cand)
+                if nh[0] is not None and (nh[0] - cand).length < 0.15 * height:
+                    col_pts.append([float(nh[0].x), float(nh[0].y), float(zl)])
+                else:
+                    col_pts.append([float(cand.x), float(cand.y), float(zl)])
+            columns.append(col_pts)
+    else:
+        # Flat hanging sheet (back cape, tabard, front apron): spread across X and project onto surface Y
+        row_x_lo, row_x_hi, row_y = [], [], []
+        all_x_lo = float(np.percentile(P[:, 0], 10))
+        all_x_hi = float(np.percentile(P[:, 0], 90))
+        all_y_med = float(np.median(P[:, 1]))
+        for zl in z_levels:
+            sl = P[np.abs(P[:, 2] - zl) <= band]
+            if len(sl) < 4:
+                sl = P[np.argsort(np.abs(P[:, 2] - zl))[:max(4, min(12, len(P)))]]
+            x0 = float(np.percentile(sl[:, 0], 10))
+            x1 = float(np.percentile(sl[:, 0], 90))
+            if x1 - x0 < 0.03 * height:
+                x0, x1 = all_x_lo, all_x_hi
+            row_x_lo.append(x0)
+            row_x_hi.append(x1)
+            row_y.append(float(np.median(sl[:, 1])) if len(sl) else all_y_med)
+
+        width = max(float(np.median([hi - lo for lo, hi in zip(row_x_lo, row_x_hi)])), 0.05 * height)
+        for ci in range(ncols):
+            u = ci / float(ncols - 1) if ncols > 1 else 0.5
+            col_pts = []
+            for ri, zl in enumerate(z_levels):
+                x = row_x_lo[ri] + u * (row_x_hi[ri] - row_x_lo[ri])
+                cand = Vector((x, row_y[ri], zl))
+                nh = gbvh.find_nearest(cand)
+                if nh[0] is not None and (nh[0] - cand).length < 0.15 * height:
+                    col_pts.append([float(x), float(nh[0].y), float(zl)])
+                else:
+                    col_pts.append([float(x), float(row_y[ri]), float(zl)])
+            columns.append(col_pts)
 
     # Parent to the nearest body deform bone at the top-center pin point
     top_mid = np.asarray(columns[ncols // 2][0], dtype=np.float64)

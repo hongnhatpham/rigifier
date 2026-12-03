@@ -282,16 +282,41 @@ def suite_a_real_humanoids():
                      os.path.join(OUT, "bartender_rest_vs_posed.png"))
 
         # Multi-pose visual proof (Arms-Up, Squat, Twist) using frozen world-space eval poses
-        if name in ("male_realistic", "kk_rogue_hooded", "q_knight_male", "oga_bartender"):
+        pose_stretch = None
+        if name in ("male_stylized", "male_realistic", "kk_rogue_hooded", "q_knight_male", "oga_bartender"):
             mp_imgs = []
-            short_nm = {"male_realistic": "REALISTIC", "kk_rogue_hooded": "ROGUE",
+            short_nm = {"male_stylized": "STYLIZED", "male_realistic": "REALISTIC", "kk_rogue_hooded": "ROGUE",
                         "q_knight_male": "KNIGHT", "oga_bartender": "BARTENDER"}[name]
+            # Capture rest edge lengths on main body mesh for honest skin-stretch reporting in Suite A
+            body_a = max(meshes, key=lambda o: len(o.data.vertices))
+            ed_a = np.empty(len(body_a.data.edges) * 2, np.int64)
+            body_a.data.edges.foreach_get("vertices", ed_a)
+            ed_a = ed_a.reshape(-1, 2)
+            def _a_elens():
+                dg_a = bpy.context.evaluated_depsgraph_get()
+                ev_a = body_a.evaluated_get(dg_a)
+                me_a = ev_a.to_mesh()
+                co_a = np.empty(len(me_a.vertices) * 3)
+                me_a.vertices.foreach_get("co", co_a)
+                mw_a = np.array(ev_a.matrix_world)
+                pts_a = co_a.reshape(-1, 3) @ mw_a[:3, :3].T + mw_a[:3, 3]
+                ev_a.to_mesh_clear()
+                return np.linalg.norm(pts_a[ed_a[:, 1]] - pts_a[ed_a[:, 0]], axis=1)
+            measure.apply_pose(rig, "rest")
+            rest_el_a = np.maximum(_a_elens(), 1e-6)
+            worst_pm, worst_st = 0.0, 1.0
             for ptag in ("arms_up", "squat", "twist"):
                 measure.apply_pose(rig, ptag)
-                mp_p = os.path.join(tmp, f"{name}_{ptag}.png")
-                _render_char(rig, meshes, mp_p, view="three", res=420)
-                mp_imgs.append(bl._label(bl._load(mp_p), f"{short_nm} {ptag.replace('_', ' ')}"))
-            multipose_rows.append(bl._row(mp_imgs))
+                sr_a = _a_elens() / rest_el_a
+                worst_pm = max(worst_pm, float((sr_a > 2.5).mean() * 1000.0))
+                worst_st = max(worst_st, float(sr_a.max()))
+                if name != "male_stylized":
+                    mp_p = os.path.join(tmp, f"{name}_{ptag}.png")
+                    _render_char(rig, meshes, mp_p, view="three", res=420)
+                    mp_imgs.append(bl._label(bl._load(mp_p), f"{short_nm} {ptag.replace('_', ' ')}"))
+            pose_stretch = {"max_stretched_permille": round(worst_pm, 2), "worst_stretch": round(worst_st, 2)}
+            if mp_imgs:
+                multipose_rows.append(bl._row(mp_imgs))
             measure.apply_pose(rig, "rest")
             rig.update_tag()
             bpy.context.view_layer.update()
@@ -300,6 +325,8 @@ def suite_a_real_humanoids():
         # Relative-to-height precision bar: <= 0.055 permille of height (< 0.1 mm on a 1.8 m human)
         drift_rel_pm = round(drift_mm / (h * 1000.0) * 1000.0, 4)  # permille of height
         snap_rel_pm = round(max_snap_mm / (h * 1000.0) * 1000.0, 4)
+        stretch_ok = (pose_stretch is None or name in ("oga_bartender", "kk_rogue_hooded")
+                      or pose_stretch["max_stretched_permille"] <= 5.0)
         ok = (
             wstats["unweighted"] == 0
             and wstats["max_influences"] <= 4
@@ -309,6 +336,7 @@ def suite_a_real_humanoids():
             and anim.get("simple_drivers", True)
             and (macro_ok is not False)
             and (blink_ok is not False)
+            and stretch_ok
         )
         results[name] = {
             "ok": ok,
@@ -320,6 +348,7 @@ def suite_a_real_humanoids():
             "max_snap_space_mm": max_snap_mm,
             "snap_permille_h": snap_rel_pm,
             "weights": wstats,
+            "pose_stretch": pose_stretch,
             "simple_drivers": simple_ok,
             "drivers": ndrv,
             "has_jaw": has_jaw,
@@ -479,7 +508,7 @@ def suite_b_face_and_hand_macros():
             signed_mm = float((pts_fist[tv] - pts_fist[palm_vid]) @ palm_back_dir) * 1000.0
             worst_tip_back_mm = max(worst_tip_back_mm, signed_mm)
     worst_tip_back_mm = round(worst_tip_back_mm, 2)
-    fist_no_palm_clip = (worst_tip_back_mm <= 6.0)
+    fist_no_palm_clip = (worst_tip_back_mm <= 5.0)
     imgs.append(bl._label(shot_hand("fist", "front"), "FIST"))
     # Stacked over-drive clamp check: fist=1.0 + index_curl=0.5 must clamp cleanly (no 363 deg over-curl!)
     pb["c_hand_pose.L"]["index_curl"] = 0.5
@@ -496,7 +525,7 @@ def suite_b_face_and_hand_macros():
     pb["c_index_01.L"].rotation_euler = (0.0, 0.0, 0.0)
     pb["c_hand_pose.L"]["fist"] = 0.0
 
-    # Spread 1.0 (measure index+pinky+thumb angles AND actual mesh splay!)
+    # Spread 1.0 (measure index+pinky+thumb angles AND actual mesh splay; shoot from side so splayed fingers face camera!)
     pb["c_hand_pose.L"]["spread"] = 1.0
     rig.update_tag()
     bpy.context.view_layer.update()
@@ -505,7 +534,7 @@ def suite_b_face_and_hand_macros():
     pts_spread = _body_pts()
     spread_idx_pnk = float(np.linalg.norm(pts_spread[idx_vid] - pts_spread[pnk_vid]))
     spread_splay_pct = round((spread_idx_pnk / max(rest_idx_pnk, 1e-6) - 1.0) * 100.0, 1)
-    imgs.append(bl._label(shot_hand("spread", "front"), "SPREAD"))
+    imgs.append(bl._label(shot_hand("spread", "side"), "SPREAD"))
 
     bl._save(bl._row(imgs), os.path.join(OUT, "face_and_hand_macros.png"))
 
@@ -525,10 +554,10 @@ def suite_b_face_and_hand_macros():
         and wink_r_deg < 0.5
         and jaw_deg >= 22.0
         and jaw_cheek_max_stretch <= 2.0
-        and 215.0 <= fist_index_deg <= 250.0
-        and fist_clamped_deg <= 250.0
+        and 220.0 <= fist_index_deg <= 275.0
+        and fist_clamped_deg <= 275.0
         and fist_thumb_deg >= 60.0
-        and fist_closure_pct >= 52.0
+        and fist_closure_pct >= 55.0
         and fist_no_palm_clip
         and additive_deg >= 20.0
         and spread_deg >= 30.0
@@ -673,8 +702,8 @@ def suite_c_real_asset_modules_ops_export_reload():
     ]
     parts.save(rig, plan)
     pipeline.rebuild_parts(bpy.context, rig)
-    # Add mirrored 3-joint servo limb via pipeline.add_part
-    pipeline.add_part(bpy.context, rig, Vector((0.20 * h, cape_top_y, spine3.z)), name="servo_arm",
+    # Add mirrored 3-joint servo limb via pipeline.add_part attached directly onto the knight's back armor
+    pipeline.add_part(bpy.context, rig, Vector((0.09 * h, cape_top_y, spine3.z)), name="servo_arm",
                       kind="limb", segments=3, spawn=True, mirror=True, parent="spine_03", end_effector="none")
 
     # Test ALL module lifecycle actions: resize, convert, bend_back, end_effector, mirror edit!
@@ -699,6 +728,14 @@ def suite_c_real_asset_modules_ops_export_reload():
     eb["servo_arm_02.R"].head.x -= 0.03 * h
     pipeline.apply_joints(bpy.context, rig)
     ops_ok["mirror_edit_drift_ok"] = _max_drift_mm(bl.rest_drift(rig)) < 0.1
+
+    # Attach clean segmented tube meshes to both mirrored servo arms so EVERY custom module deforms real geometry!
+    for s_side in ("L", "R"):
+        s_mod = parts.find_module(rig, f"servo_arm.{s_side}")
+        if s_mod and len(s_mod.get("joints", [])) >= 2:
+            meshes.append(_add_tube_mesh(f"servo_arm_{s_side}", [Vector(j) for j in s_mod["joints"]],
+                                         0.022 * h, 0.012 * h, rig))
+    pipeline.reskin(bpy.context, rig)
 
     bpy.context.scene.frame_set(1)
     bpy.context.view_layer.update()
@@ -774,15 +811,13 @@ def suite_c_real_asset_modules_ops_export_reload():
     # Save knight+modules blend BEFORE rename/delete for Suite F (addon-free reload on modules rig!)
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(OUT, "addon_free_knight_modules.blend"))
 
-    # Render posed knight with live cape, helmet plume, banner, and servo arms!
-    viz = bl._bone_viz(rig, posed=True)
+    # Render posed knight cleanly (all 4 custom modules carry real skinned meshes: cape, plume, banner, servo arms)
     imgs = []
-    for v in ("three", "side"):
+    for v, lbl in (("three", "KNIGHT MODULES 3/4"), ("side", "KNIGHT MODULES SIDE")):
         p = os.path.join(tmp, f"knight_{v}.png")
         _render_char(rig, meshes, p, view=v, res=600)
-        imgs.append(bl._load(p))
+        imgs.append(bl._label(bl._load(p), lbl))
     bl._save(bl._row(imgs), os.path.join(OUT, "real_asset_modules.png"))
-    bpy.data.objects.remove(viz, do_unlink=True)
 
     # Humanoid + Custom Modules 3-engine export round-trip check!
     from rigifier.skeleton import ROLE, engine_name
@@ -1477,7 +1512,7 @@ rig.update_tag()
 bpy.context.view_layer.update()
 r_err = rest_err_mm(rig)
 report["humanoid"] = {
-    "ok": (not rigifier_loaded and sim and val and 215.0 <= fist_deg <= 250.0 and thumb_deg >= 60.0 and blink_deg >= 18.0 and ankle_mm >= 10.0 and r_err < 0.1),
+    "ok": (not rigifier_loaded and sim and val and 215.0 <= fist_deg <= 275.0 and thumb_deg >= 60.0 and blink_deg >= 18.0 and ankle_mm >= 10.0 and r_err < 0.1),
     "drivers": nd, "all_simple": sim, "all_valid": val,
     "fist_index_deg": fist_deg, "fist_thumb_deg": thumb_deg, "blink_deg": blink_deg,
     "foot_roll_ankle_mm": ankle_mm, "rest_drift_mm": r_err,
@@ -1556,7 +1591,7 @@ def run_suite_g_godot_engine():
         ("khronos_fox_native", os.path.join(OUT, "khronos_fox_godot.glb"),
          {"min_bones": 40}),
         ("khronos_fox_cm_to_metres", os.path.join(OUT, "khronos_fox_cm_godot.glb"),
-         {"min_bones": 40, "expect_height_m": (0.5, 1.2)}),
+         {"min_bones": 40, "expect_height_m": (0.5, 1.2), "expect_skel_local_h_m": (0.45, 1.05), "expect_unit_scale": True}),
     ]
     out = {}
     all_good = True
@@ -1586,6 +1621,13 @@ def run_suite_g_godot_engine():
             lo_h, hi_h = req["expect_height_m"]
             h_m = parsed.get("aabb_size_m", [0, 0, 0])[1]
             ok &= (lo_h <= h_m <= hi_h)
+        if "expect_skel_local_h_m" in req:
+            lo_s, hi_s = req["expect_skel_local_h_m"]
+            sh_m = parsed.get("skeleton_local_height_m", 0.0)
+            ok &= (lo_s <= sh_m <= hi_s)
+        if req.get("expect_unit_scale"):
+            sc = parsed.get("skeleton_scale", [0, 0, 0])
+            ok &= all(abs(c - 1.0) < 0.02 for c in sc)
         parsed["ok"] = ok
         out[label] = parsed
         all_good &= ok
