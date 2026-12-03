@@ -2951,10 +2951,13 @@ def _undo_leave(undo):
 
 def _creature_branch_key(name):
     """Identify the logical chain/limb branch of a creature bone (e.g. 'leg1_03.L' -> 'leg1.L',
-    'abdomen_02' -> 'abdomen') so cross-branch bleed pruning never steps along a single long chain."""
+    'tentacle_03_08' -> 'tentacle_03', 'abdomen_02' -> 'abdomen') so each radial tentacle stays
+    its own branch and cross-branch bleed pruning never steps along a single long chain."""
     stem, dot, side = name.partition(".")
     parts = stem.split("_")
-    while len(parts) > 1 and (parts[-1].isdigit() or parts[-1] in ("foot", "toe", "hand", "ik", "fk")):
+    if len(parts) > 1 and parts[-1] in ("foot", "toe", "hand", "ik", "fk"):
+        parts.pop()
+    if len(parts) > 1 and parts[-1].isdigit():
         parts.pop()
     base = "_".join(parts)
     return f"{base}{dot}{side}" if dot else base
@@ -2998,17 +3001,23 @@ def _prune_creature_cross_bleed(W, rig, names):
     dmat = dist[dom]
     same = same_branch[dom]
     long_c = is_long_chain[dom][:, None]
-    # Cross-branch: prune >= 2 hops (< 0.28) and >= 3 hops (< 0.45).
-    # Long smooth tentacles/tails (>= 7 segs): never prune 2-hop same-chain neighbors; only faint >= 3-hop (< 0.12).
-    # Rigid articulated limbs (<= 6 segs, e.g. spider legs): strip faint 2-hop tip bleed (< 0.15).
-    drop = (
-        ((~same) & (((dmat >= 2) & (W < 0.28)) | ((dmat >= 3) & (W < 0.45))))
-        | (same & long_c & (dmat >= 3) & (W < 0.12))
-        | (same & (~long_c) & (((dmat >= 2) & (W < 0.15)) | ((dmat >= 3) & (W < 0.28))))
-    )
-    if not drop.any():
+    # Cross-branch: smoothly fade out distant branch bleed instead of a hard cliff (prevents weight ledges).
+    # Long smooth tentacles/tails (>= 7 segs): never prune 2-hop same-chain neighbors; fade >= 3-hop (< 0.12).
+    # Rigid articulated limbs (<= 6 segs, e.g. spider legs): fade faint 2-hop tip bleed (< 0.15).
+    fade = np.ones_like(W)
+    m_x2 = (~same) & (dmat == 2)
+    m_x3 = (~same) & (dmat >= 3)
+    m_sl = same & long_c & (dmat >= 3)
+    m_ss2 = same & (~long_c) & (dmat == 2)
+    m_ss3 = same & (~long_c) & (dmat >= 3)
+    fade[m_x2] = np.clip((W[m_x2] - 0.12) / 0.18, 0.0, 1.0)
+    fade[m_x3] = np.clip((W[m_x3] - 0.20) / 0.25, 0.0, 1.0)
+    fade[m_sl] = np.clip((W[m_sl] - 0.05) / 0.10, 0.0, 1.0)
+    fade[m_ss2] = np.clip((W[m_ss2] - 0.08) / 0.12, 0.0, 1.0)
+    fade[m_ss3] = np.clip((W[m_ss3] - 0.15) / 0.15, 0.0, 1.0)
+    if (fade == 1.0).all():
         return
-    W[drop] = 0.0
+    W *= fade
     s = W.sum(axis=1, keepdims=True)
     ok = s[:, 0] > 0
     W[ok] /= s[ok]

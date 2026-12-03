@@ -1591,7 +1591,7 @@ def run_suite_g_godot_engine():
         ("khronos_fox_native", os.path.join(OUT, "khronos_fox_godot.glb"),
          {"min_bones": 40}),
         ("khronos_fox_cm_to_metres", os.path.join(OUT, "khronos_fox_cm_godot.glb"),
-         {"min_bones": 40, "expect_height_m": (0.5, 1.2), "expect_skel_local_h_m": (0.45, 1.05), "expect_unit_scale": True}),
+         {"min_bones": 40, "expect_height_m": (0.75, 0.85), "expect_skel_world_h_m": (0.68, 0.74), "expect_disp_m": (0.28, 0.33)}),
     ]
     out = {}
     all_good = True
@@ -1621,13 +1621,14 @@ def run_suite_g_godot_engine():
             lo_h, hi_h = req["expect_height_m"]
             h_m = parsed.get("aabb_size_m", [0, 0, 0])[1]
             ok &= (lo_h <= h_m <= hi_h)
-        if "expect_skel_local_h_m" in req:
-            lo_s, hi_s = req["expect_skel_local_h_m"]
-            sh_m = parsed.get("skeleton_local_height_m", 0.0)
+        if "expect_skel_world_h_m" in req:
+            lo_s, hi_s = req["expect_skel_world_h_m"]
+            sh_m = parsed.get("skeleton_world_height_m", 0.0)
             ok &= (lo_s <= sh_m <= hi_s)
-        if req.get("expect_unit_scale"):
-            sc = parsed.get("skeleton_scale", [0, 0, 0])
-            ok &= all(abs(c - 1.0) < 0.02 for c in sc)
+        if "expect_disp_m" in req:
+            lo_d, hi_d = req["expect_disp_m"]
+            dm = parsed.get("max_bone_displacement_m", 0.0)
+            ok &= (lo_d <= dm <= hi_d)
         parsed["ok"] = ok
         out[label] = parsed
         all_good &= ok

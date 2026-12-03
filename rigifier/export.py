@@ -335,146 +335,21 @@ def export(context, rig, engine, filepath, animations=True, profile="AUTO"):
 
 def _gltf_in_metres(context, objects, write):
     """glTF is in metres, and Blender's exporter ignores the scene's unit scale: a character modelled
-    in centimetres reached Godot 100 times too big (FBX converts it). Rather than leaving a 0.01
-    scale on the top node (which kept Godot's Skeleton3D bones in centimetres and added scale tracks),
-    temporarily bake the unit scale into the exported armature bones, mesh geometry, and translation
-    keyframes while `write` runs, then restore every original value verbatim."""
+    in centimetres reached Godot 100 times too big (FBX converts it). The exported objects' tops are
+    scaled by it while `write` runs, then put back — keeping every Spline-IK curve, hook, driver,
+    and constraint pose 100% invariant (exact k-scale copy in world metres)."""
     from mathutils import Matrix
     k = float(context.scene.unit_settings.scale_length)
-    if abs(k - 1.0) <= 1e-9:
-        write()
-        return
-    S = Matrix.Scale(k, 4)
-    arms = [o for o in objects if o.type == "ARMATURE"]
-    meshes = [o for o in objects if o.type == "MESH"]
-    tops = [o for o in objects if o.parent not in objects]
-
-    saved_top_mw = {o: o.matrix_world.copy() for o in tops}
-    saved_child_mat = {o: (o.matrix_basis.copy(), o.matrix_parent_inverse.copy()) for o in objects if o not in tops}
-    saved_mesh_co = {}
-    saved_eb = {}
-    saved_pb_loc = {}
-    saved_con = []
-    saved_fcurves = []
-    active = context.view_layer.objects.active
-    prev_mode = context.mode
+    tops = [o for o in objects if o.parent not in objects] if abs(k - 1.0) > 1e-9 else []
+    saved = {o: o.matrix_world.copy() for o in tops}
     try:
-        # 1. Scale mesh vertex coordinates directly in local space (avoiding duplicate data transforms)
-        seen_me = set()
-        for m in meshes:
-            if m.data in seen_me:
-                continue
-            seen_me.add(m.data)
-            co = [v.co.copy() for v in m.data.vertices]
-            sk_co = []
-            if m.data.shape_keys:
-                for kb in m.data.shape_keys.key_blocks:
-                    sk_co.append((kb, [d.co.copy() for d in kb.data]))
-            saved_mesh_co[m.data] = (co, sk_co)
-            m.data.transform(S)
-            if m.data.shape_keys:
-                for kb in m.data.shape_keys.key_blocks:
-                    for d in kb.data:
-                        d.co *= k
-
-        # 2. Scale armature rest bones in edit mode + pose translation/constraint distances
-        for ar in arms:
-            saved_pb_loc[ar] = {p.name: p.location.copy() for p in ar.pose.bones}
-            for p in ar.pose.bones:
-                for c in p.constraints:
-                    if hasattr(c, "rest_length") and c.rest_length > 0.0:
-                        saved_con.append((c, "rest_length", c.rest_length))
-                    if hasattr(c, "distance") and c.distance > 0.0:
-                        saved_con.append((c, "distance", c.distance))
-            context.view_layer.objects.active = ar
-            bpy.ops.object.mode_set(mode="EDIT")
-            saved_eb[ar] = {b.name: (b.head.copy(), b.tail.copy(), b.roll) for b in ar.data.edit_bones}
-            for b in ar.data.edit_bones:
-                b.head = b.head * k
-                b.tail = b.tail * k
-            bpy.ops.object.mode_set(mode="OBJECT")
-            for p in ar.pose.bones:
-                p.location = p.location * k
-            # Scale translation fcurves on every action bound to this armature (active or NLA strips)
-            acts = set()
-            ad = ar.animation_data
-            if ad:
-                if ad.action:
-                    acts.add(ad.action)
-                for tr in ad.nla_tracks:
-                    for st in tr.strips:
-                        if st.action:
-                            acts.add(st.action)
-            for act in acts:
-                for fc in _action_fcurves(act):
-                    if fc.data_path.endswith(".location") or fc.data_path == "location":
-                        pts = [(kp.co.y, kp.handle_left.y, kp.handle_right.y) for kp in fc.keyframe_points]
-                        saved_fcurves.append((fc, pts))
-                        for kp in fc.keyframe_points:
-                            kp.co.y *= k
-                            kp.handle_left.y *= k
-                            kp.handle_right.y *= k
-                        fc.update()
-        for c, attr, val in saved_con:
-            setattr(c, attr, val * k)
-
-        # 3. Scale object translations (never object scale, keeping node scale at 1.0!)
         for o in tops:
-            mw = o.matrix_world.copy()
-            mw.translation = mw.translation * k
-            o.matrix_world = mw
-        for o in objects:
-            if o not in tops:
-                mb = o.matrix_basis.copy()
-                mpi = o.matrix_parent_inverse.copy()
-                mb.translation = mb.translation * k
-                mpi.translation = mpi.translation * k
-                o.matrix_basis = mb
-                o.matrix_parent_inverse = mpi
-
-        if active is not None:
-            context.view_layer.objects.active = active
+            o.matrix_world = Matrix.Scale(k, 4) @ o.matrix_world
         context.view_layer.update()
         write()
     finally:
-        for fc, pts in saved_fcurves:
-            for kp, (cy, ly, ry) in zip(fc.keyframe_points, pts):
-                kp.co.y, kp.handle_left.y, kp.handle_right.y = cy, ly, ry
-            fc.update()
-        for c, attr, val in saved_con:
-            setattr(c, attr, val)
-        for ar, eb_map in saved_eb.items():
-            context.view_layer.objects.active = ar
-            bpy.ops.object.mode_set(mode="EDIT")
-            for name, (hd, tl, rl) in eb_map.items():
-                b = ar.data.edit_bones.get(name)
-                if b is not None:
-                    b.head, b.tail, b.roll = hd, tl, rl
-            bpy.ops.object.mode_set(mode="OBJECT")
-        for ar, pb_map in saved_pb_loc.items():
-            for name, loc in pb_map.items():
-                p = ar.pose.bones.get(name)
-                if p is not None:
-                    p.location = loc
-        for me, (co, sk_co) in saved_mesh_co.items():
-            for v, p in zip(me.vertices, co):
-                v.co = p
-            for kb, pts in sk_co:
-                for d, p in zip(kb.data, pts):
-                    d.co = p
-            me.update()
-        for o, (mb, mpi) in saved_child_mat.items():
-            o.matrix_basis = mb
-            o.matrix_parent_inverse = mpi
-        for o, mw in saved_top_mw.items():
+        for o, mw in saved.items():
             o.matrix_world = mw
-        if active is not None:
-            context.view_layer.objects.active = active
-        if prev_mode != "OBJECT" and active is not None:
-            try:
-                bpy.ops.object.mode_set(mode=prev_mode)
-            except Exception:
-                pass
         context.view_layer.update()
 
 
