@@ -108,12 +108,153 @@ def _body_segments(rig):
     return segs, owners
 
 
+def _mesh_components(n_verts, T):
+    """Connected component ID per vertex via union-find on triangle edges."""
+    parent = np.arange(n_verts, dtype=np.int64)
+    if len(T) == 0:
+        return parent
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for a, b, c in T:
+        ra, rb, rc = find(int(a)), find(int(b)), find(int(c))
+        m = min(ra, rb, rc)
+        parent[ra] = parent[rb] = parent[rc] = m
+    for i in range(n_verts):
+        parent[i] = find(i)
+    return parent
+
+
+def trace_cloth(V, T, tip, height, segs, owners, grid_cols=3, segments=0):
+    """Trace a real 2D cloth sheet/cape/skirt directly onto the garment mesh at `tip`.
+
+    Isolates the garment island (or local garment patch when welded to the body), measures its
+    real top pin edge, bottom hem, and local width along its drape, and projects a `grid_cols x
+    (n_seg + 1)` grid of joints onto the mesh surface. Returns `(columns, width, radius, parent)`
+    or `None` if no cloth surface is found near `tip`.
+    """
+    tip = np.asarray(tip, dtype=np.float64)
+    if len(V) < 8 or len(T) < 4:
+        return None
+    bvh = BVHTree.FromPolygons(V.tolist(), T.tolist(), all_triangles=True)
+    hit = bvh.find_nearest(Vector(tip))
+    if hit[0] is None or (Vector(tip) - hit[0]).length > 0.08 * height:
+        return None
+    hit_pt = np.array(hit[0], dtype=np.float64)
+    seed_v = int(np.argmin(np.linalg.norm(V - hit_pt, axis=1)))
+
+    comp = _mesh_components(len(V), T)
+    island = (comp == comp[seed_v])
+    # If the garment is its own mesh island (most capes, cloaks, skirts), use it directly; if
+    # welded onto the whole character body, restrict to the local drape hanging near `hit_pt`.
+    if island.mean() < 0.45 and int(island.sum()) >= 12:
+        P = V[island]
+    else:
+        # Local garment patch around hit_pt (same side front/back of nearest spine/pelvis bone)
+        rad_xy = max(0.30 * height, 0.05)
+        patch = (np.hypot(V[:, 0] - hit_pt[0], V[:, 1] - hit_pt[1]) < rad_xy) & (
+            V[:, 2] >= hit_pt[2] - 0.15 * height) & (V[:, 2] <= hit_pt[2] + 0.65 * height)
+        P = V[patch] if int(patch.sum()) >= 12 else V[island]
+    if len(P) < 8:
+        return None
+
+    z_top = float(np.percentile(P[:, 2], 97))
+    z_bot = float(np.percentile(P[:, 2], 3))
+    drape_h = z_top - z_bot
+    if drape_h < 0.04 * height:
+        return None
+
+    ncols = max(2, min(int(grid_cols), 8))
+    nseg = int(np.clip(int(segments), 2, 12)) if (segments and int(segments) > 0) else int(
+        np.clip(round(drape_h / max(0.08 * height, 1e-4)), 3, 6)
+    )
+    z_levels = np.linspace(z_top, z_bot, nseg + 1)
+    band = max(0.10 * drape_h, 0.015 * height)
+
+    # Determine garment width and surface curve at each vertical row
+    row_x_lo, row_x_hi, row_y = [], [], []
+    all_x_lo = float(np.percentile(P[:, 0], 10))
+    all_x_hi = float(np.percentile(P[:, 0], 90))
+    all_y_med = float(np.median(P[:, 1]))
+    for zl in z_levels:
+        sl = P[np.abs(P[:, 2] - zl) <= band]
+        if len(sl) < 4:
+            sl = P[np.argsort(np.abs(P[:, 2] - zl))[:max(4, min(12, len(P)))]]
+        x0 = float(np.percentile(sl[:, 0], 10))
+        x1 = float(np.percentile(sl[:, 0], 90))
+        if x1 - x0 < 0.03 * height:
+            x0, x1 = all_x_lo, all_x_hi
+        row_x_lo.append(x0)
+        row_x_hi.append(x1)
+        row_y.append(float(np.median(sl[:, 1])) if len(sl) else all_y_med)
+
+    width = max(float(np.median([hi - lo for lo, hi in zip(row_x_lo, row_x_hi)])), 0.05 * height)
+    # Build a BVH over just the garment triangles so every projected column point lies right on the cloth
+    garment_set = set(np.flatnonzero(island).tolist()) if island.mean() < 0.45 else None
+    if garment_set is not None:
+        g_tri = [t.tolist() for t in T if int(t[0]) in garment_set]
+        gbvh = BVHTree.FromPolygons(V.tolist(), g_tri, all_triangles=True) if g_tri else bvh
+    else:
+        gbvh = bvh
+
+    columns = []
+    for ci in range(ncols):
+        u = ci / float(ncols - 1) if ncols > 1 else 0.5
+        col_pts = []
+        for ri, zl in enumerate(z_levels):
+            x = row_x_lo[ri] + u * (row_x_hi[ri] - row_x_lo[ri])
+            cand = Vector((x, row_y[ri], zl))
+            nh = gbvh.find_nearest(cand)
+            if nh[0] is not None and (nh[0] - cand).length < 0.15 * height:
+                # Keep Z crisp at the row level while taking the true surface Y drape
+                col_pts.append([float(x), float(nh[0].y), float(zl)])
+            else:
+                col_pts.append([float(x), float(row_y[ri]), float(zl)])
+        columns.append(col_pts)
+
+    # Parent to the nearest body deform bone at the top-center pin point
+    top_mid = np.asarray(columns[ncols // 2][0], dtype=np.float64)
+    dists = [_seg_dist(top_mid, [s]) for s in segs]
+    parent = owners[int(np.argmin(dists))] if owners else "root"
+    r = max(0.015 * height, min(0.035 * height, 0.12 * width))
+    return columns, width, r, parent
+
+
 def make_part(V, T, tip, height, rig, centre_x, name="", kind="tentacle", segments=0,
               grid_cols=3, mirror=True, end_effector="none"):
     """Trace one module (and its mirror twin when symmetric) from `tip` in world space."""
     if kind not in VALID_KINDS:
         kind = "tentacle"
     segs, owners = _body_segments(rig)
+    if kind == "cloth":
+        traced = trace_cloth(V, T, tip, height, segs, owners, grid_cols=grid_cols, segments=segments)
+        if traced is not None:
+            columns, width, r, parent = traced
+            mid_col = columns[len(columns) // 2]
+            off = mid_col[-1][0] - centre_x
+            sided = abs(off) > 0.06 * height
+            if not name:
+                name = _guess_name(parent, [np.asarray(p) for p in mid_col], kind)
+            raw = {
+                "name": name,
+                "kind": "cloth",
+                "joints": mid_col,
+                "columns": columns,
+                "parent": parent,
+                "side": ("L" if off > 0 else "R") if sided else "",
+                "radius": r,
+                "sim": {"preset": "light_cloth", "grid_cols": len(columns), "width": width,
+                        "pin_count": 1, "use_colliders": True},
+            }
+            part = normalize(raw)
+            out = [part]
+            if sided and mirror:
+                out.append(mirror_module(part, centre_x))
+            return out
     pts, radii = trace(V, T, tip, height, segs)
     if len(pts) < 3:
         return []

@@ -398,7 +398,32 @@ def pending_shot(ctx):
     shot("picker_adjust_pending.png")
     rig()["rf_knees_back"] = not rig()["rf_knees_back"]
     with bpy.context.temp_override(**ctx):
+        # Multi-operator Undo/Redo verification: IK/FK switch, Mirror Pose, and Reset Selected
         bpy.ops.object.mode_set(mode="POSE")
+        # 1. Undo/redo IK -> FK switch
+        was_ik = bool(addon("snap").is_ik(rig(), "arm", "L"))
+        bpy.ops.ed.undo_push(message="before ik_fk")
+        bpy.ops.rigifier.ik_fk("EXEC_DEFAULT", True, limb="arm", value=0 if was_ik else 1, side="L")
+        ik_switched = (addon("snap").is_ik(rig(), "arm", "L") != was_ik)
+        bpy.ops.ed.undo()
+        ik_undone = (addon("snap").is_ik(rig(), "arm", "L") == was_ik)
+        bpy.ops.ed.redo()
+        ik_redone = (addon("snap").is_ik(rig(), "arm", "L") != was_ik)
+        bpy.ops.ed.undo()  # restore original IK mode
+
+        # 2. Undo/redo Mirror Pose
+        addon("picker").select(rig(), ["c_hand_ik.L"])
+        rig().pose.bones["c_hand_ik.L"].location = (0.05, -0.08, 0.12)
+        rig().pose.bones["c_hand_ik.R"].location = (0.0, 0.0, 0.0)
+        bpy.ops.ed.undo_push(message="before mirror")
+        bpy.ops.rigifier.mirror_pose("EXEC_DEFAULT", True)
+        mir_ok = rig().pose.bones["c_hand_ik.R"].location.length > 0.05
+        bpy.ops.ed.undo()
+        mir_undone = rig().pose.bones["c_hand_ik.R"].location.length < 1e-4
+        bpy.ops.ed.redo()
+        mir_redone = rig().pose.bones["c_hand_ik.R"].location.length > 0.05
+
+        # 3. Undo/redo Reset Selected
         addon("picker").select(rig(), ["c_jaw"])
         pb = rig().pose.bones["c_jaw"]
         pb.rotation_mode = "XYZ"
@@ -410,8 +435,12 @@ def pending_shot(ctx):
         undo_ok = abs(rig().pose.bones["c_jaw"].rotation_euler[0] - 0.35) < 1e-3
         bpy.ops.ed.redo()
         redo_ok = abs(rig().pose.bones["c_jaw"].rotation_euler[0]) < 1e-4
-        check(f"undo/redo works cleanly (reset={reset_ok}, undo={undo_ok}, redo={redo_ok})",
-              reset_ok and undo_ok and redo_ok)
+
+        all_ur = (ik_switched and ik_undone and ik_redone
+                  and mir_ok and mir_undone and mir_redone
+                  and reset_ok and undo_ok and redo_ok)
+        check(f"multi-op undo/redo works cleanly (ik={ik_switched}/{ik_undone}/{ik_redone}, "
+              f"mirror={mir_ok}/{mir_undone}/{mir_redone}, reset={reset_ok}/{undo_ok}/{redo_ok})", all_ur)
         bpy.ops.object.mode_set(mode="OBJECT")
 
 

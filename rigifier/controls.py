@@ -816,8 +816,8 @@ def _setup_pose(rig, scene, shapes, radii, height):
                 if to_pinky.length > 1e-6:
                     thumb_oppose_sign = 1.0 if tx_ax.dot(to_pinky) < 0 else -1.0
             spread_coefs = {"index": 0.34, "middle": 0.08, "ring": -0.18, "pinky": -0.44}
-            thumb_curl_cfg = {1: (0.45, 34.0), 2: (0.60, 44.0), 3: (0.50, 38.0)}
-            finger_curl_deg = {1: 72.0, 2: 86.0, 3: 56.0}
+            thumb_curl_cfg = {1: (0.48, 36.0), 2: (0.65, 48.0), 3: (0.55, 42.0)}
+            finger_curl_deg = {1: 88.0, 2: 96.0, 3: 58.0}
             for f in FINGER_BONES:
                 for i in (1, 2, 3):
                     mch = f"mch_{f}_0{i}_macro.{s}"
@@ -832,8 +832,8 @@ def _setup_pose(rig, scene, shapes, radii, height):
                             # YXZ applies Y pronation around the thumb shaft first (zero shift),
                             # then X flexion and Z opposition/spread across the palm.
                             pb[mch].rotation_mode = "YXZ"
-                            pron = thumb_oppose_sign * math.radians(54.0)
-                            opp = thumb_oppose_sign * math.radians(36.0)
+                            pron = thumb_oppose_sign * math.radians(56.0)
+                            opp = thumb_oppose_sign * math.radians(38.0)
                             thumb_spd = -thumb_oppose_sign * math.radians(24.0)
                             _driver(pb[mch].driver_add("rotation_euler", 1),
                                     f"clamp(fist, -0.5, 1.0) * {pron:.6f}", rig,

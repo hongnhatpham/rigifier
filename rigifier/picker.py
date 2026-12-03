@@ -448,16 +448,28 @@ def face_map(rig, surf, w, h):
     detail = [n for n in controls_of(rig) if is_face_detail(n)]
     if not detail or "head" not in bones:
         return None
-    names = [n for n in ("c_head", "c_neck") if n in bones] + detail
+    names = ["c_head"] + detail if "c_head" in bones else detail
     head = bones["head"]
-    hc = np.array([head.head_local.x, head.head_local.z], dtype=np.float64)
-    head_len = max(float(head.length), 0.05)
-    # Frame generously around the head + neck top
-    pts = np.array([[bones[n].head_local.x, bones[n].head_local.z] for n in names], dtype=np.float64)
-    lo = np.minimum(pts.min(0), hc - np.array([0.85 * head_len, 0.35 * head_len]))
-    hi = np.maximum(pts.max(0), hc + np.array([0.85 * head_len, 1.15 * head_len]))
+    hc_x = float(head.head_local.x)
+    hz0 = float(head.head_local.z)
+    hz1 = float(head.tail_local.z)
+    head_h = max(hz1 - hz0, 0.05)
+    # Crop tightly around the actual head mesh vertices (excluding neck/shoulders) so the face
+    # fills the picker panel cleanly at high zoom.
+    head_pts = []
+    for co, _ in surf:
+        m = (co[:, 2] >= hz0 - 0.10 * head_h) & (co[:, 2] <= hz1 + 0.10 * head_h) & (np.abs(co[:, 0] - hc_x) <= 0.70 * head_h)
+        if m.any():
+            head_pts.append(co[m][:, [0, 2]])
+    if head_pts:
+        hp = np.concatenate(head_pts)
+        lo = np.array([float(np.percentile(hp[:, 0], 1)), float(np.percentile(hp[:, 1], 1))], dtype=np.float64)
+        hi = np.array([float(np.percentile(hp[:, 0], 99)), float(np.percentile(hp[:, 1], 99))], dtype=np.float64)
+    else:
+        lo = np.array([hc_x - 0.55 * head_h, hz0 - 0.12 * head_h], dtype=np.float64)
+        hi = np.array([hc_x + 0.55 * head_h, hz1 + 0.08 * head_h], dtype=np.float64)
     span = np.maximum(hi - lo, 1e-6)
-    lo, hi = lo - span * 0.12, hi + span * 0.12
+    lo, hi = lo - span * 0.08, hi + span * 0.08
     span = hi - lo
     k = min(w / span[0], h / span[1])
     x0, y0 = (w - span[0] * k) / 2, (h - span[1] * k) / 2
@@ -476,17 +488,21 @@ def face_map(rig, surf, w, h):
     for n in names:
         b = bones[n]
         base = base_of(n)
-        pos = b.tail_local if base == "jaw" else b.head_local
+        if base == "jaw":
+            pos = b.tail_local
+        elif base == "head":
+            pos = b.head_local.lerp(b.tail_local, 0.78)  # crown of head, cleanly above eyes
+        else:
+            pos = b.head_local
         cx, cy = px(np.array([[pos.x, pos.z]]))[0]
-        # Nudge upper/lower eyelids slightly apart vertically so they read cleanly on the zoomed face
         if base == "eyelid_upper":
-            cy += 9.0
+            cy += 13.0
         elif base == "eyelid_lower":
-            cy -= 9.0
+            cy -= 13.0
         kind = kind_of(n)
-        r = RADIUS["FK"] if base in ("head", "jaw") else RADIUS["SMALL"] + 0.5
-        dots.append(Dot([n], cx, cy, kind, side_of(n), r, 0.25 if base in ("head", "neck", "eye") else 1.0))
-    mid = px(np.array([[float(head.head_local.x), 0.0]]))[0, 0]
+        r = RADIUS["FK"] + 0.8 if base in ("head", "jaw") else RADIUS["FK"]
+        dots.append(Dot([n], cx, cy, kind, side_of(n), r, 0.25 if base in ("head", "eye") else 1.0))
+    mid = px(np.array([[hc_x, 0.0]]))[0, 0]
     _relax(dots, w, h, mirror_x=mid)
     return Map(w, h, dots, _mask(near, w, h))
 

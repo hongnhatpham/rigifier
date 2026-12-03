@@ -337,19 +337,41 @@ class View:
             _fill(_shape(kind, lx, ly + 3 * s, 3.5 * s), MUTED)
             _text(lx + 6 * s, ly, name, 9 * s, MUTED)
             lx += 40 * s
-        # The hovered control's name, above it (or flipped below so it never covers the header row).
+        # The hovered control's name: pick the side (above, below, right, left) that stays inside
+        # the map below the header row AND covers the fewest neighbouring dots.
         if hover is not None and 0 < hover < len(self.parts) and self.parts[hover].dot is not None:
             d, cx, cy = self.parts[hover].dot
             label = picker.friendly(d.names[0])
             blf.size(FONT, 9.5 * s)
             tw, th = blf.dimensions(FONT, label)
-            bx = min(max(cx - tw / 2 - 5 * s, x0 + 2 * s), x0 + w - tw - 12 * s)
+            bw_t, bh_t = tw + 10 * s, th + 8 * s
             header_bottom = self.tabs_box[1] - 4 * s
-            by = cy + d.r * s + 7 * s
-            if by + th + 8 * s > header_bottom:
-                by = cy - d.r * s - th - 15 * s
-            by = max(y0 + 2 * s, min(by, header_bottom - th - 8 * s))
-            _fill(_round_rect(bx, by, tw + 10 * s, th + 8 * s, 4 * s), (0.067, 0.067, 0.067, 0.95))
+            footer_top = y0 + (picker.FOOT + picker.PAD) * s + 2 * s
+            other_dots = [(p.dot[1], p.dot[2], p.dot[0].r * s) for idx, p in enumerate(self.parts)
+                          if idx != hover and p.dot is not None]
+
+            def _clamp_box(px_l, py_b):
+                px_l = min(max(px_l, x0 + 2 * s), x0 + w - bw_t - 2 * s)
+                py_b = max(footer_top, min(py_b, header_bottom - bh_t))
+                return px_l, py_b
+
+            def _overlaps(px_l, py_b):
+                hits = 0
+                for ox, oy, orad in other_dots:
+                    if (px_l - orad <= ox <= px_l + bw_t + orad) and (py_b - orad <= oy <= py_b + bh_t + orad):
+                        hits += 1
+                return hits
+
+            cands = [
+                _clamp_box(cx - bw_t / 2, cy + d.r * s + 7 * s),   # above
+                _clamp_box(cx - bw_t / 2, cy - d.r * s - bh_t - 7 * s),  # below
+                _clamp_box(cx + d.r * s + 8 * s, cy - bh_t / 2),   # right
+                _clamp_box(cx - d.r * s - bw_t - 8 * s, cy - bh_t / 2),  # left
+            ]
+            # Prefer zero-overlap candidates (above first if clear, else below/side)
+            bx, by = min(cands, key=lambda pos: (_overlaps(pos[0], pos[1]),
+                                                 0 if pos[1] + bh_t <= header_bottom else 1))
+            _fill(_round_rect(bx, by, bw_t, bh_t, 4 * s), (0.067, 0.067, 0.067, 0.95))
             _text(bx + 5 * s, by + 4 * s, label, 9.5 * s, TEXT)
         gpu.state.blend_set("NONE")
 

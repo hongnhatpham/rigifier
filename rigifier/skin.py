@@ -1177,6 +1177,8 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         _trace("hands off legs", W)
         _face_lite_weights(W, Vw, rig, names, stiff, height, Tw)
         _trace("face lite", W)
+    if not is_humanoid:
+        _prune_creature_cross_bleed(W, rig, names)
     _isolate_sim_bones(W, Vw, Tw, piece, held, rig, names, height)
     W = clean(W, max_influences)
     empty = W.sum(1) == 0
@@ -2945,6 +2947,44 @@ def _undo_leave(undo):
             ob.matrix_basis = basis
         for m, viewport, render in rec["mods"]:
             m.show_viewport, m.show_render = viewport, render
+
+
+def _prune_creature_cross_bleed(W, rig, names):
+    """Strip faint bone-heat bleed between distant skeleton branches on non-humanoid creatures
+    (e.g. spider abdomen bleeding onto a rear leg claw tip, or mid-leg bleeding onto the claw)."""
+    n = len(names)
+    if n < 2 or len(W) == 0:
+        return
+    idx = {nm: i for i, nm in enumerate(names)}
+    adj = [[] for _ in range(n)]
+    for i, nm in enumerate(names):
+        b = rig.data.bones.get(nm)
+        p = b.parent if b is not None else None
+        while p is not None and p.name not in idx:
+            p = p.parent
+        if p is not None:
+            j = idx[p.name]
+            adj[i].append(j)
+            adj[j].append(i)
+    dist = np.full((n, n), 99, dtype=np.int32)
+    for src in range(n):
+        dist[src, src] = 0
+        q = [src]
+        for u in q:
+            du = dist[src, u] + 1
+            for v in adj[u]:
+                if dist[src, v] > du:
+                    dist[src, v] = du
+                    q.append(v)
+    dom = np.argmax(W, axis=1)
+    dmat = dist[dom]
+    drop = ((dmat >= 2) & (W < 0.28)) | ((dmat >= 3) & (W < 0.45))
+    if not drop.any():
+        return
+    W[drop] = 0.0
+    s = W.sum(axis=1, keepdims=True)
+    ok = s[:, 0] > 0
+    W[ok] /= s[ok]
 
 
 def _parent(ob, rig):

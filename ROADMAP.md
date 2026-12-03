@@ -47,21 +47,23 @@ From the council's 0.3 review (Claude Opus 5.5/10, GPT 6.0 Astra 6/10), each gua
 
 ## Done in 0.6
 
-- **Modular rig core & best-fit IK/FK defaults**: automatic clavicle follow (`Follow Arm`), upper-arm and forearm twist helpers, coherent 4-weight pruning, garment easing, humanoid arms in IK by default, and composable `rigifier/modules/` stored in the rig plan (`rf_parts`).
+- **Modular rig core & best-fit IK/FK defaults**: opt-in automatic clavicle follow (`Follow Arm` slider on `c_clavicle.{L,R}`, defaulting to `0.0` to avoid double-lifting manual clavicles or jamming armored/mech shoulders), upper-arm twist helpers (organic meshes) and forearm twist helpers, garment easing, humanoid arms in IK by default, and composable `rigifier/modules/` stored in the rig plan (`rf_parts`). Matches 0.5's sentinel headline (`10/14` clean, `71.4%`, `155/166` cases) with zero humanoid skin regressions, while adding double-walled hand deduplication (recovering `goblin`'s 4 fingers) and faint hand-on-leg trace cleanup.
 - **Composable custom bone modules**:
   - **Limb (`limb`)**: adjustable `2..12` segments (human, digitigrade, spider/insect, alien limbs), full FK + N-bone IK + pole + `Bend Back` hinge + stretch + optional Foot/Paw Roll or Hand/Claw end-effector + zero-jump snapping (IK by default).
   - **Tentacle / Chain (`tentacle`)**: adjustable `2..24` segments & Spline-IK handles + FK + Curl working in both IK and FK + zero-jump snapping (IK by default).
-  - **Zero-cycle Hair & Cloth Sim (`hair`, `cloth`)**: 1D hair/ribbon strands and 2D cloth sheets/capes/skirts driven by hidden Blender Cloth proxy meshes + automatic body colliders + presets + Sim/IK/FK blend (Live Sim by default, IK/FK underneath) + 1-click Bake to FK.
+  - **Zero-cycle Hair & Cloth Sim (`hair`, `cloth`)**: 1D hair/ribbon strands and 2D cloth sheets/capes/skirts with real **Trace Cloth Sheet** (isolates the garment mesh island, traces width/drape/pins directly onto the garment surface), hidden Blender Cloth proxy meshes + automatic body colliders + presets + Sim/IK/FK blend (Live Sim by default, IK/FK underneath) + 1-click Bake to FK.
   - **Aim & Socket (`aim`, `socket`)**: look-at IK aim bones (IK default) and rigid attachment bones (FK default).
-- **Mesh-aware creature presets**: Quadruped, Spider/Arachnid, Dragon/Winged, Octopus, and Blank Custom Rig with mesh-fitted initial joints, live add/resize/convert in Adjust Joints, and generalized skinning.
-- **Generic 3-engine export**: Auto / Humanoid / Generic export profiles for Unity, Unreal and Godot, with Cloth/Hair simulation warmup before baking and custom skeleton preservation.
-- **Finger Macros**: `Fist`, `Spread`, and per-finger curl sliders on `c_hand_pose` (mirrored across sides).
-- **Face Lite**: `Jaw`, aim eyes, and `Blink` + upper/lower eyelid controls placed from detected eyeballs.
-- **Top-down dense creature picker**: automatic top-down plan projection for sprawling creatures, clickable `Front` / `Top` view toggle, and `All` toggle to reveal inactive FK chains on dense rigs (>36 controls).
+- **Mesh-aware creature presets**: Quadruped, Spider/Arachnid, Dragon/Winged, Octopus, and Blank Custom Rig with mesh-fitted initial joints, live add/resize/convert in Adjust Joints, and generalized skinning (tested on real CC0 Quaternius Wolf, Quaternius Spider, and Khronos Fox meshes).
+- **Generic & Humanoid 3-engine export**: Auto / Humanoid / Generic export profiles for Unity, Unreal and Godot, with Cloth/Hair simulation warmup before baking, custom skeleton preservation, `0.0 mm` Blender round-trip pose error across Humanoid, Humanoid+Modules, Wolf, and Spider (`0.05 mm` / `0.0006‰` on cm-scale Fox), and live headless **Godot 4.7.2** engine verification (`56/56` `SkeletonProfileHumanoid` match on `male_stylized`, plus `knight_modules`, Wolf, Spider, and cm-to-metre Fox).
+- **Finger Macros**: clamped `Fist`, `Spread` (including thumb abduction), and per-finger curl sliders on `c_hand_pose` (mirrored across sides, additive over individual finger controls).
+- **Face Lite**: `Jaw`, aim eyes, and `Blink` + independent `Wink L` / `Wink R` + upper/lower eyelid controls with smooth head-only weights.
+- **Zoomed Face Tab & Top-down creature picker**: dedicated zoomed `Face` tab alongside `Body | Hand L | Hand R` (with collision-avoiding hover tooltips), automatic top-down plan projection for sprawling creatures with `Front` / `Top` toggles and `All` toggle on dense rigs (>36 controls), verified with simulated clicks and multi-operator undo/redo.
+- **Addon-free reliability**: verified across 3 rig types (Humanoid, Humanoid+Modules, Wolf Creature) in clean Blender with `--disable-autoexec` and Rigifier not loaded (100% simple, valid drivers).
 
 ## Next
 
-- **Release hardening**: Blender 4.2 live CI, macOS and Linux verification, save/reload and reinstall tests, and blind posing tests with students against Auto-Rig Pro and Rigify.
+- **Repin skinning & remaining sentinel climbs**: make `evals/rig` repin hold (`0/14` today under full bone-heat re-solve) via shape-driven blend zones (per DECISIONS.md 2026-11-11), plus remaining sentinel edge cases (`oga_bartender` gown hip, `kenney_male_a`, `kk_mage_arms70`, `goblin`).
+- **Release hardening**: Blender 4.2 LTS live CI, macOS and Linux verification, live Unity & Unreal editor import tests, and blind posing tests with students against Auto-Rig Pro and Rigify.
 
 ## Later or cut
 

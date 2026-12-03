@@ -782,19 +782,29 @@ def _fit_floor_leg(
             elif side == "R" and root_cand[0] > cx - 0.02 * S:
                 root_cand[0] = cx - 0.02 * S
 
+        # Raise the ankle joint slightly above the sole for foot end-effectors so lifting the paw
+        # does not hinge flat on the floor edge and pinch the wrist/ankle cuff.
+        ankle_tip = tip.copy()
+        if m.get("end_effector") == "foot":
+            ankle_tip[2] = fz + min(0.055 * h, 0.25 * max(root_cand[2] - fz, 0.01 * S))
+            if bvh is not None and not _is_inside(bvh, ankle_tip):
+                ankle_tip = _pull_inside(bvh, kd, ankle_tip, 0.5 * radius, S)
+                ankle_tip[2] = max(fz + 0.02 * h, min(ankle_tip[2], fz + 0.08 * h))
+
         z_span_orig = max(orig[0][2] - orig[-1][2], 1e-6)
         pts = [root_cand]
         for i in range(1, n - 1):
             frac = (orig[i][2] - orig[-1][2]) / z_span_orig
-            zk = fz + frac * (root_cand[2] - fz)
-            # Interpolate XY between root and tip, preserving subtle anatomical bend offset.
-            lin_xy = tip[:2] + frac * (root_cand[:2] - tip[:2])
+            zk = ankle_tip[2] + frac * (root_cand[2] - ankle_tip[2])
+            # Interpolate XY between root and ankle, preserving subtle anatomical bend offset.
+            lin_xy = ankle_tip[:2] + frac * (root_cand[:2] - ankle_tip[:2])
             orig_lin_xy = orig[-1][:2] + frac * (orig[0][:2] - orig[-1][:2])
             bend_off = orig[i][:2] - orig_lin_xy
-            pk = np.array([lin_xy[0] + 0.5 * bend_off[0], lin_xy[1] + 0.5 * bend_off[1], zk], dtype=np.float64)
+            pk = np.array([lin_xy[0] + 0.35 * bend_off[0], lin_xy[1] + 0.35 * bend_off[1], zk], dtype=np.float64)
 
-            # Snap intermediate joint to local leg-column cross-section centroid if vertices exist.
-            sl_mask = (np.abs(V_sub[:, 2] - zk) < 0.08 * h) & (np.hypot(V_sub[:, 0] - pk[0], V_sub[:, 1] - pk[1]) < 0.20 * S)
+            # Snap intermediate joint tightly to the local leg-column cross-section centroid
+            # so hock and knee joints stay inside thin quadruped legs.
+            sl_mask = (np.abs(V_sub[:, 2] - zk) < 0.07 * h) & (np.hypot(V_sub[:, 0] - pk[0], V_sub[:, 1] - pk[1]) < 0.16 * S)
             if side == "L":
                 sl_mask &= V_sub[:, 0] > cx
             elif side == "R":
@@ -802,14 +812,19 @@ def _fit_floor_leg(
             sl_pts = V_sub[sl_mask]
             if len(sl_pts) >= 4:
                 sl_xy = np.median(sl_pts[:, :2], axis=0)
-                pk[:2] = 0.80 * sl_xy + 0.20 * pk[:2]
+                pk[:2] = 0.90 * sl_xy + 0.10 * pk[:2]
             if bvh is not None and not _is_inside(bvh, pk):
-                pk = _pull_inside(bvh, kd, pk, radius, S)
+                pk = _pull_inside(bvh, kd, pk, 0.6 * radius, S)
             pts.append(pk)
-        pts.append(tip)
+        pts.append(ankle_tip)
 
-        # Keep strictly coplanar for 0.000 mm IK rest drift.
+        # Keep strictly coplanar for 0.000 mm IK rest drift, then verify interior containment.
         pts = _enforce_coplanar_limb(pts, orig, S)
+        if bvh is not None:
+            for i in range(1, len(pts) - 1):
+                if not _is_inside(bvh, pts[i]):
+                    pts[i] = _pull_inside(bvh, kd, pts[i], 0.4 * radius, S)
+            pts = _enforce_coplanar_limb(pts, orig, S)
         pts = _enforce_min_lengths(pts, 0.01 * S)
         m["joints"] = [[float(c) for c in p] for p in pts]
 
@@ -1209,6 +1224,25 @@ def _fit_to_mesh(
                     tip_t = _pull_inside(bvh, kd, np.median(tip_pool, axis=0), radius, S)
                 else:
                     tip_t = _pull_inside(bvh, kd, orig[-1] + parent_delta, radius, S)
+            elif name == "mandible":
+                # Keep spider chelicerae/mandibles near the front midline so they never snap sideways onto leg1.
+                s_sign = 1.0 if side != "R" else -1.0
+                front_y = float(body_t[1])
+                mand_mask = (
+                    (s_sign * (V_sub[:, 0] - cx) >= 0.01 * w)
+                    & (s_sign * (V_sub[:, 0] - cx) <= 0.16 * w)
+                    & (V_sub[:, 1] <= front_y + 0.05 * S)
+                )
+                mand_pts = V_sub[mand_mask]
+                if len(mand_pts) >= 4:
+                    p0 = _pull_inside(bvh, kd, np.percentile(mand_pts, 65, axis=0), radius, S)
+                    p0[0] = float(np.clip(p0[0], cx - 0.14 * w, cx + 0.14 * w))
+                    front_tip = mand_pts[np.argmin(mand_pts[:, 1])]
+                    tip_t = _pull_inside(bvh, kd, front_tip, radius, S)
+                    tip_t[0] = float(np.clip(tip_t[0], cx - 0.14 * w, cx + 0.14 * w))
+                else:
+                    tip_t = _pull_inside(bvh, kd, orig[-1] + parent_delta, radius, S)
+                    tip_t[0] = float(np.clip(tip_t[0], cx - 0.14 * w, cx + 0.14 * w))
             else:
                 tip_t = _pull_inside(bvh, kd, orig[-1] + parent_delta, radius, S)
 

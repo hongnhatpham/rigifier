@@ -2758,9 +2758,13 @@ def _hand(b, sign, W, T, edge_x, near_path=None):
 
     out = {}
     for name, f in zip(names, rest):
-        # The knuckle sits behind the web, about a third of the visible finger.
+        # The knuckle sits behind the web, about a third of the visible finger; on short/stubby
+        # cartoon or goblin hands where the web sits far out (> 0.62 * Lh), back the knuckle up
+        # cleanly into the palm edge so the whole finger bends instead of just the tip.
         pts = [f["tip"]] + list(f["line"])
-        base = f["line"][-1] - f["dir"] * 0.29 * f["len"]
+        back = max(0.29 * f["len"], (f["web_s"] - 0.56 * Lh) if f["web_s"] > 0.62 * Lh else 0.0)
+        back = min(back, 0.55 * f["web_s"])
+        base = f["line"][-1] - f["dir"] * back
         pts = pts[::-1]
         pts.insert(0, base)
         for k, p in enumerate(_split(pts, (0.0, 0.45, 0.75, 1.0)), 1):
