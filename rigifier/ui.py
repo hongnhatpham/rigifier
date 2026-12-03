@@ -717,7 +717,13 @@ def _selected_box(layout, context, rig):
     if "follow" in pb:
         box.prop(pb, '["follow"]', text="Follow Arm", slider=True)
     if face_head is not None:
-        box.prop(face_head, '["blink"]', text="Blink", slider=True)
+        col = box.column(align=True)
+        col.prop(face_head, '["blink"]', text="Blink", slider=True)
+        row = col.row(align=True)
+        if "blink_L" in face_head:
+            row.prop(face_head, '["blink_L"]', text="Wink L", slider=True)
+        if "blink_R" in face_head:
+            row.prop(face_head, '["blink_R"]', text="Wink R", slider=True)
     if hand_pose is not None:
         col = box.column(align=True)
         col.prop(hand_pose, '["fist"]', text="Fist", slider=True)

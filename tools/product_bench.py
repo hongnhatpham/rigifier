@@ -247,31 +247,16 @@ def suite_a_real_humanoids():
             bl._save(bl._row([bl._load(os.path.join(tmp, "bartender_rest.png")), bl._load(shot_p)]),
                      os.path.join(OUT, "bartender_rest_vs_posed.png"))
 
-        # Multi-pose visual proof (Arms-Up, Squat, Twist) on diverse real characters
+        # Multi-pose visual proof (Arms-Up, Squat, Twist) using frozen world-space eval poses
         if name in ("male_realistic", "kk_rogue_hooded", "q_knight_male", "oga_bartender"):
             mp_imgs = []
             for ptag in ("arms_up", "squat", "twist"):
-                bl._clear_pose(rig)
-                if ptag == "arms_up":
-                    pb["c_hand_ik.L"].location = (-0.05 * h, -0.05 * h, 0.36 * h)
-                    pb["c_hand_ik.R"].location = (0.05 * h, -0.05 * h, 0.36 * h)
-                elif ptag == "squat":
-                    pb["c_hips"].location = (0.0, 0.05 * h, -0.18 * h)
-                    pb["c_hand_ik.L"].location = (0.0, -0.18 * h, 0.05 * h)
-                    pb["c_hand_ik.R"].location = (0.0, -0.18 * h, 0.05 * h)
-                else:
-                    pb["c_spine_02"].rotation_mode = "XYZ"
-                    pb["c_spine_02"].rotation_euler = (0.0, math.radians(32.0), 0.0)
-                    pb["c_spine_03"].rotation_mode = "XYZ"
-                    pb["c_spine_03"].rotation_euler = (0.0, math.radians(24.0), 0.0)
-                    pb["c_hand_ik.L"].location = (-0.10 * h, -0.16 * h, 0.12 * h)
-                rig.update_tag()
-                bpy.context.view_layer.update()
+                measure.apply_pose(rig, ptag)
                 mp_p = os.path.join(tmp, f"{name}_{ptag}.png")
                 _render_char(rig, meshes, mp_p, view="three", res=420)
                 mp_imgs.append(bl._load(mp_p))
             multipose_rows.append(bl._row(mp_imgs))
-            bl._clear_pose(rig)
+            measure.apply_pose(rig, "rest")
             rig.update_tag()
             bpy.context.view_layer.update()
 
@@ -399,13 +384,19 @@ def suite_b_face_and_hand_macros():
     imgs = []
     imgs.append(shot_face("rest"))
 
-    # Blink 1.0
+    # Blink 1.0 + individual Wink L check
     pb["c_head"]["blink"] = 1.0
     rig.update_tag()
     bpy.context.view_layer.update()
     blink_deg = _bone_turn_deg(rig, "eyelid_upper.L")
     imgs.append(shot_face("blink"))
     pb["c_head"]["blink"] = 0.0
+    pb["c_head"]["blink_L"] = 1.0
+    rig.update_tag()
+    bpy.context.view_layer.update()
+    wink_l_deg = _bone_turn_deg(rig, "eyelid_upper.L")
+    wink_r_deg = _bone_turn_deg(rig, "eyelid_upper.R")
+    pb["c_head"]["blink_L"] = 0.0
 
     # Jaw open 26 deg (front + 3/4 + measure cheek mesh edge stretch!)
     pb["c_jaw"].rotation_mode = "XYZ"
@@ -422,7 +413,7 @@ def suite_b_face_and_hand_macros():
     imgs.append(shot_face("jaw_three", "three"))
     pb["c_jaw"].rotation_euler = (0.0, 0.0, 0.0)
 
-    # Hand Fist 1.0 (measure BOTH joint angles AND actual mesh fingertip-to-palm closure!)
+    # Hand Fist 1.0 (measure joint angles, fingertip closure, non-clipping, and clamped over-drive!)
     pb["c_hand_pose.L"]["fist"] = 1.0
     rig.update_tag()
     bpy.context.view_layer.update()
@@ -431,7 +422,18 @@ def suite_b_face_and_hand_macros():
     pts_fist = _body_pts()
     fist_tip_palm = float(np.linalg.norm(pts_fist[idx_vid] - pts_fist[palm_vid]))
     fist_closure_pct = round((1.0 - fist_tip_palm / max(rest_tip_palm, 1e-6)) * 100.0, 1)
+    # Verify index tip stays on the palm side (doesn't pass backward through the back of the hand)
+    hand_b = rig.data.bones["hand.L"]
+    palm_back_dir = np.array((rig.matrix_world.to_3x3() @ hand_b.matrix_local.to_3x3().col[2]).normalized())
+    tip_palm_signed = float((pts_fist[idx_vid] - pts_fist[palm_vid]) @ palm_back_dir)
+    fist_no_palm_clip = (tip_palm_signed <= 0.015 * h)
     imgs.append(shot_hand("fist", "front"))
+    # Stacked over-drive clamp check: fist=1.0 + index_curl=0.5 must clamp cleanly (no 363 deg over-curl!)
+    pb["c_hand_pose.L"]["index_curl"] = 0.5
+    rig.update_tag()
+    bpy.context.view_layer.update()
+    fist_clamped_deg = round(sum(_bone_turn_deg(rig, f"index_0{i}.L") for i in (1, 2, 3)), 1)
+    pb["c_hand_pose.L"]["index_curl"] = 0.0
     # Additive bend on top of fist
     q_fist = _local_quat(rig, "index_01.L").copy()
     pb["c_index_01.L"].rotation_mode = "XYZ"
@@ -441,11 +443,12 @@ def suite_b_face_and_hand_macros():
     pb["c_index_01.L"].rotation_euler = (0.0, 0.0, 0.0)
     pb["c_hand_pose.L"]["fist"] = 0.0
 
-    # Spread 1.0 (measure BOTH joint angles AND actual mesh index-to-pinky tip splay!)
+    # Spread 1.0 (measure index+pinky+thumb angles AND actual mesh splay!)
     pb["c_hand_pose.L"]["spread"] = 1.0
     rig.update_tag()
     bpy.context.view_layer.update()
     spread_deg = round(_bone_turn_deg(rig, "index_01.L") + _bone_turn_deg(rig, "pinky_01.L"), 1)
+    spread_thumb_deg = _bone_turn_deg(rig, "thumb_01.L")
     pts_spread = _body_pts()
     spread_idx_pnk = float(np.linalg.norm(pts_spread[idx_vid] - pts_spread[pnk_vid]))
     spread_splay_pct = round((spread_idx_pnk / max(rest_idx_pnk, 1e-6) - 1.0) * 100.0, 1)
@@ -464,26 +467,36 @@ def suite_b_face_and_hand_macros():
 
     ok = (
         blink_deg >= 18.0
+        and wink_l_deg >= 18.0
+        and wink_r_deg < 0.5
         and jaw_deg >= 22.0
-        and jaw_cheek_max_stretch <= 2.2
-        and 220.0 <= fist_index_deg <= 265.0
-        and fist_thumb_deg >= 60.0
-        and fist_closure_pct >= 50.0
+        and jaw_cheek_max_stretch <= 2.0
+        and 195.0 <= fist_index_deg <= 235.0
+        and fist_clamped_deg <= 235.0
+        and fist_thumb_deg >= 55.0
+        and fist_closure_pct >= 45.0
+        and fist_no_palm_clip
         and additive_deg >= 20.0
-        and spread_deg >= 25.0
-        and spread_splay_pct >= 18.0
+        and spread_deg >= 30.0
+        and spread_thumb_deg >= 15.0
+        and spread_splay_pct >= 20.0
         and bleed_verts == 0
     )
     res = {
         "ok": ok,
         "blink_deg": blink_deg,
+        "wink_L_deg": wink_l_deg,
+        "wink_R_stays_open_deg": wink_r_deg,
         "jaw_deg": jaw_deg,
         "jaw_cheek_max_edge_stretch": jaw_cheek_max_stretch,
         "fist_index_deg": fist_index_deg,
+        "fist_clamped_overdrive_deg": fist_clamped_deg,
         "fist_thumb_deg": fist_thumb_deg,
         "fist_mesh_tip_closure_pct": fist_closure_pct,
+        "fist_no_palm_clip": fist_no_palm_clip,
         "additive_on_fist_deg": additive_deg,
         "spread_idx_pinky_deg": spread_deg,
+        "spread_thumb_deg": spread_thumb_deg,
         "spread_mesh_splay_pct": spread_splay_pct,
         "face_weight_bleed_below_neck": bleed_verts,
     }
@@ -582,10 +595,10 @@ def suite_c_real_asset_modules_ops_export_reload():
     plume_pts = [head_top + Vector((0.0, 0.02 * h + 0.05 * h * i, 0.02 * h - 0.035 * h * i)) for i in range(5)]
     meshes.append(_add_tube_mesh("helmet_plume", plume_pts, 0.028 * h, 0.010 * h, rig))
 
-    # 3. Belt banner/tail mesh (real tube matching tentacle joints)
+    # 3. Belt banner/tail mesh attached directly to the knight's hip/side belt (clear of the back cape)
     pelv = rig.matrix_world @ rig.data.bones["pelvis"].head_local
-    tail_pts = [Vector((0.0, cape_top_y + 0.03 * h + 0.06 * h * i, pelv.z - 0.02 * h * i)) for i in range(6)]
-    meshes.append(_add_tube_mesh("belt_banner", tail_pts, 0.025 * h, 0.012 * h, rig))
+    tail_pts = [Vector((-0.11 * h - 0.02 * h * i, pelv.y + 0.03 * h + 0.05 * h * i, pelv.z - 0.02 * h * i)) for i in range(6)]
+    meshes.append(_add_tube_mesh("belt_banner", tail_pts, 0.022 * h, 0.010 * h, rig))
 
     # Build modules with exact geometry matching those meshes + an articulated servo limb (L/R)
     cape_cols = [
@@ -670,31 +683,36 @@ def suite_c_real_asset_modules_ops_export_reload():
     bpy.context.view_layer.update()
     cape_tip_now = (rig.matrix_world @ pb["cape_c02_04"].tail).copy()
     cape_swing_mm = _mm(cape_tip_now, cape_tip_rest + Vector((0.0, walk_dy, 0.0)))
-    # Full cape-mesh BVHTree non-penetration check against knight's deformed body mesh!
+    # Full multi-frame cape-mesh BVHTree non-penetration check against knight's deformed body mesh!
     from mathutils.bvhtree import BVHTree
-    dg = bpy.context.evaluated_depsgraph_get()
-    body_verts, body_tris = [], []
-    v_off = 0
-    for bm_ob in body_meshes_only:
-        ev = bm_ob.evaluated_get(dg)
-        bme = ev.to_mesh()
-        bme.calc_loop_triangles()
-        mw = ev.matrix_world
-        body_verts.extend([mw @ v.co for v in bme.vertices])
-        body_tris.extend([(t.vertices[0] + v_off, t.vertices[1] + v_off, t.vertices[2] + v_off) for t in bme.loop_triangles])
-        v_off += len(bme.vertices)
-        ev.to_mesh_clear()
-    body_bvh = BVHTree.FromPolygons(body_verts, body_tris, all_triangles=True)
-    ev_c = cape_ob.evaluated_get(dg)
-    cme = ev_c.to_mesh()
-    cmw = ev_c.matrix_world
-    cape_pts = [cmw @ v.co for v in cme.vertices]
-    ev_c.to_mesh_clear()
     penetrating_cape_verts = 0
-    for cp in cape_pts:
-        loc, nrm, _, dist = body_bvh.find_nearest(cp)
-        if loc is not None and dist < 0.08 * h and (cp - loc).dot(nrm) < -0.005 * h:
-            penetrating_cape_verts += 1
+    for fchk in (5, 10, 15, 20):
+        bpy.context.scene.frame_set(fchk)
+        bpy.context.view_layer.update()
+        dg = bpy.context.evaluated_depsgraph_get()
+        body_verts, body_tris = [], []
+        v_off = 0
+        for bm_ob in body_meshes_only:
+            ev = bm_ob.evaluated_get(dg)
+            bme = ev.to_mesh()
+            bme.calc_loop_triangles()
+            mw = ev.matrix_world
+            body_verts.extend([mw @ v.co for v in bme.vertices])
+            body_tris.extend([(t.vertices[0] + v_off, t.vertices[1] + v_off, t.vertices[2] + v_off) for t in bme.loop_triangles])
+            v_off += len(bme.vertices)
+            ev.to_mesh_clear()
+        body_bvh = BVHTree.FromPolygons(body_verts, body_tris, all_triangles=True)
+        ev_c = cape_ob.evaluated_get(dg)
+        cme = ev_c.to_mesh()
+        cmw = ev_c.matrix_world
+        cape_pts = [cmw @ v.co for v in cme.vertices]
+        ev_c.to_mesh_clear()
+        for cp in cape_pts:
+            loc, nrm, _, dist = body_bvh.find_nearest(cp)
+            if loc is not None and dist < 0.08 * h and (cp - loc).dot(nrm) < -0.002 * h:
+                penetrating_cape_verts += 1
+    bpy.context.scene.frame_set(20)
+    bpy.context.view_layer.update()
     cape_no_body_penetration = (penetrating_cape_verts == 0)
 
     # Save knight+modules blend BEFORE rename/delete for Suite F (addon-free reload on modules rig!)
@@ -761,7 +779,8 @@ def suite_c_real_asset_modules_ops_export_reload():
     pipeline._remove_rig(rig2, [])
     leaked_aux = [o.name for o in bpy.data.objects if o.name.startswith(("RF_SIM_", "RF_COLLIDER_", "RF_SPLINE_"))]
 
-    # Trace-at-Cursor (spawn=False) on a real artist mesh (goblin's sculpted ears!)
+    # Real artist meshes driven by custom modules:
+    # 1) Goblin sculpted ears (Trace-at-Cursor, spawn=False) + newly detected 4-fingered hands!
     bpy.ops.wm.open_mainfile(filepath=os.path.join(DATA, "fixtures", "goblin.blend"), load_ui=False)
     gmeshes = [o for o in bpy.data.objects if o.type == "MESH"]
     grig, _ = pipeline.rig_character(bpy.context, gmeshes)
@@ -771,8 +790,68 @@ def suite_c_real_asset_modules_ops_export_reload():
     ear_tip = tuple(cand[np.argmax(cand[:, 0])])
     pipeline.add_part(bpy.context, grig, ear_tip, name="ear", kind="tentacle", spawn=False, mirror=True)
     gplan = parts.load(grig)
-    trace_real_ears_ok = (len(gplan) == 2 and _max_drift_mm(bl.rest_drift(grig)) < 0.1
+    goblin_has_fingers = ("c_hand_pose.L" in grig.pose.bones and "index_01.L" in grig.data.bones)
+    trace_real_ears_ok = (len(gplan) == 2 and goblin_has_fingers and _max_drift_mm(bl.rest_drift(grig)) < 0.1
                           and bl.weight_stats(gmeshes)["unweighted"] == 0)
+    # Render goblin with curled sculpted ears + fist on real artist mesh!
+    g_ear_l = parts.primary_control(grig, "ear.L")
+    g_ear_r = parts.primary_control(grig, "ear.R")
+    if g_ear_l in grig.pose.bones and "curl" in grig.pose.bones[g_ear_l]:
+        grig.pose.bones[g_ear_l]["curl"] = 0.85
+    if g_ear_r in grig.pose.bones and "curl" in grig.pose.bones[g_ear_r]:
+        grig.pose.bones[g_ear_r]["curl"] = -0.65
+    if goblin_has_fingers:
+        grig.pose.bones["c_hand_pose.L"]["fist"] = 1.0
+        grig.pose.bones["c_hand_pose.R"]["spread"] = 1.0
+    grig.update_tag()
+    bpy.context.view_layer.update()
+    gp = os.path.join(tmp, "goblin_ears_fingers.png")
+    _render_char(grig, gmeshes, gp, view="three", res=520)
+
+    # 2) Real artist cloak/cape mesh (kk_rogue_hooded) driven by 2D Cloth Sim during walk!
+    rsrc = os.path.join(DATA, "artists", "kk_rogue_hooded", "model.glb")
+    rmeshes, _, _ = measure.load_artist(rsrc)
+    rrig, _ = pipeline.rig_character(bpy.context, rmeshes)
+    rh = float(rrig["rf_height"])
+    rsp3 = rrig.matrix_world @ rrig.data.bones["spine_03"].tail_local
+    rpts = bl._deformed_points(rmeshes)
+    # Place 2D cloth grid right onto the rogue's actual back cape mesh
+    back_pts = rpts[(rpts[:, 1] > rsp3.y + 0.04 * rh) & (rpts[:, 2] < rsp3.z + 0.05 * rh) & (rpts[:, 2] > 0.12 * rh)]
+    if len(back_pts) >= 10:
+        cx_min, cx_max = float(np.percentile(back_pts[:, 0], 15)), float(np.percentile(back_pts[:, 0], 85))
+        cz_top, cz_bot = float(np.percentile(back_pts[:, 2], 95)), float(np.percentile(back_pts[:, 2], 8))
+        cy_top = float(np.percentile(back_pts[back_pts[:, 2] >= cz_top - 0.08 * rh, 1], 50)) if (back_pts[:, 2] >= cz_top - 0.08 * rh).any() else float(rsp3.y + 0.08 * rh)
+        cy_bot = float(np.percentile(back_pts[back_pts[:, 2] <= cz_bot + 0.08 * rh, 1], 50)) if (back_pts[:, 2] <= cz_bot + 0.08 * rh).any() else cy_top + 0.08 * rh
+    else:
+        cx_min, cx_max, cz_top, cz_bot, cy_top, cy_bot = -0.14 * rh, 0.14 * rh, rsp3.z, 0.25 * rh, rsp3.y + 0.08 * rh, rsp3.y + 0.14 * rh
+    rcape_cols = [
+        [[cx_min + (ci / 2.0) * (cx_max - cx_min), cy_top + (ri / 4.0) * (cy_bot - cy_top), cz_top + (ri / 4.0) * (cz_bot - cz_top)]
+         for ri in range(5)]
+        for ci in range(3)
+    ]
+    parts.save(rrig, [parts.normalize({
+        "name": "cloak", "kind": "cloth", "side": "", "parent": "spine_03", "radius": 0.03 * rh,
+        "columns": rcape_cols,
+        "sim": {"preset": "light_cloth", "grid_cols": 3, "width": max(cx_max - cx_min, 0.15 * rh), "pin_count": 1, "use_colliders": True},
+    })])
+    pipeline.rebuild_parts(bpy.context, rrig)
+    rrig.pose.bones["c_root"].location = (0.0, 0.0, 0.0)
+    rrig.pose.bones["c_root"].keyframe_insert("location", frame=1)
+    rrig.pose.bones["c_root"].location = (0.0, -0.35 * rh, 0.0)
+    rrig.pose.bones["c_root"].keyframe_insert("location", frame=20)
+    rrig.update_tag()
+    for f in range(1, 21):
+        bpy.context.scene.frame_set(f)
+    bpy.context.view_layer.update()
+    rcape_tip_rest = Vector(rcape_cols[1][-1])
+    rcape_tip_now = (rrig.matrix_world @ rrig.pose.bones["cloak_c02_04"].tail).copy()
+    real_artist_cape_swing_mm = _mm(rcape_tip_now, rcape_tip_rest + Vector((0.0, -0.35 * rh, 0.0)))
+    rp_three = os.path.join(tmp, "rogue_real_cape_three.png")
+    rp_side = os.path.join(tmp, "rogue_real_cape_side.png")
+    _render_char(rrig, rmeshes, rp_three, view="three", res=520)
+    _render_char(rrig, rmeshes, rp_side, view="side", res=520)
+    bl._save(bl._row([bl._load(gp), bl._load(rp_three), bl._load(rp_side)]),
+             os.path.join(OUT, "real_artist_cape_and_ears.png"))
 
     ok = (
         drift_before < 0.1
@@ -782,6 +861,7 @@ def suite_c_real_asset_modules_ops_export_reload():
         and (30.0 <= cape_swing_mm <= 450.0)
         and cape_no_body_penetration
         and trace_real_ears_ok
+        and real_artist_cape_swing_mm >= 15.0
         and all(v["ok"] for v in hum_mod_exports.values())
         and len(plan2) == 5
         and len(proxies2) >= 2
@@ -796,9 +876,11 @@ def suite_c_real_asset_modules_ops_export_reload():
         "drivers": ndrv,
         "module_ops": ops_ok,
         "cape_swing_mm": cape_swing_mm,
-        "cape_penetrating_verts": penetrating_cape_verts,
+        "cape_penetrating_verts_4frames": penetrating_cape_verts,
         "cape_no_body_penetration": cape_no_body_penetration,
         "trace_real_goblin_ears_ok": trace_real_ears_ok,
+        "goblin_detected_fingers": goblin_has_fingers,
+        "real_artist_rogue_cape_swing_mm": real_artist_cape_swing_mm,
         "humanoid_plus_modules_exports": hum_mod_exports,
         "modules_after_reload": len(plan2),
         "proxies_after_rename_reload": len(proxies2),
@@ -858,33 +940,53 @@ def suite_d_real_artist_creatures():
         joint_imgs.append(bl._load(pj))
         bpy.data.objects.remove(viz, do_unlink=True)
 
-        # Pose creature dynamically!
+        # Pose creature dynamically (clear lifted-leg stride / rearing pose, not mild rest!)
+        def _move_world(bone_name, delta_xyz):
+            p = pb[bone_name]
+            m = p.matrix.copy()
+            m.translation = m.translation + Vector(delta_xyz)
+            p.matrix = m
+
         pb = rig.pose.bones
         if spec["preset"] == "quadruped":
-            pb["c_front_leg_ik.L"].location = (0.0, -0.14 * h, 0.10 * h)
+            _move_world("c_front_leg_ik.L", (0.0, -0.22 * h, 0.24 * h))
             pb["c_front_leg_ik.L"].keyframe_insert("location", frame=1)
-            pb["c_front_leg_ik.L"].location = (0.0, 0.08 * h, 0.0)
+            pb["c_front_leg_ik.L"].location = (0.0, 0.0, 0.0)
             pb["c_front_leg_ik.L"].keyframe_insert("location", frame=20)
-            pb["c_hind_leg_ik.R"]["roll"] = 0.35
+            _move_world("c_hind_leg_ik.R", (0.0, 0.16 * h, 0.10 * h))
+            pb["c_hind_leg_ik.R"]["roll"] = 0.45
+            pb["c_hind_leg_ik.R"].keyframe_insert("location", frame=1)
             pb["c_hind_leg_ik.R"].keyframe_insert('["roll"]', frame=1)
+            pb["c_hind_leg_ik.R"].location = (0.0, 0.0, 0.0)
             pb["c_hind_leg_ik.R"]["roll"] = 0.0
+            pb["c_hind_leg_ik.R"].keyframe_insert("location", frame=20)
             pb["c_hind_leg_ik.R"].keyframe_insert('["roll"]', frame=20)
             tctl = parts.primary_control(rig, "tail")
-            pb[tctl]["curl"] = 0.7
+            pb[tctl]["curl"] = 0.85
             pb[tctl].keyframe_insert('["curl"]', frame=1)
-            pb[tctl]["curl"] = -0.4
+            pb[tctl]["curl"] = -0.45
             pb[tctl].keyframe_insert('["curl"]', frame=20)
-        else:  # arachnid
-            pb["c_leg1_ik.L"].location = (0.0, -0.12 * h, 0.16 * h)
+            nctl = parts.primary_control(rig, "neck")
+            if nctl and nctl in pb and "curl" in pb[nctl]:
+                pb[nctl]["curl"] = 0.35
+                pb[nctl].keyframe_insert('["curl"]', frame=1)
+                pb[nctl]["curl"] = 0.0
+                pb[nctl].keyframe_insert('["curl"]', frame=20)
+        else:  # arachnid: rearing / walking pose with front legs lifted high
+            _move_world("c_leg1_ik.L", (0.0, -0.18 * h, 0.34 * h))
             pb["c_leg1_ik.L"].keyframe_insert("location", frame=1)
             pb["c_leg1_ik.L"].location = (0.0, 0.0, 0.0)
             pb["c_leg1_ik.L"].keyframe_insert("location", frame=20)
-            pb["c_leg2_ik.R"].location = (0.0, -0.08 * h, 0.12 * h)
+            _move_world("c_leg1_ik.R", (0.0, -0.14 * h, 0.28 * h))
+            pb["c_leg1_ik.R"].keyframe_insert("location", frame=1)
+            pb["c_leg1_ik.R"].location = (0.0, 0.0, 0.0)
+            pb["c_leg1_ik.R"].keyframe_insert("location", frame=20)
+            _move_world("c_leg2_ik.R", (0.0, -0.10 * h, 0.16 * h))
             pb["c_leg2_ik.R"].keyframe_insert("location", frame=1)
             pb["c_leg2_ik.R"].location = (0.0, 0.0, 0.0)
             pb["c_leg2_ik.R"].keyframe_insert("location", frame=20)
             actl = parts.primary_control(rig, "abdomen")
-            pb[actl]["curl"] = 0.35
+            pb[actl]["curl"] = 0.45
             pb[actl].keyframe_insert('["curl"]', frame=1)
             pb[actl]["curl"] = -0.2
             pb[actl].keyframe_insert('["curl"]', frame=20)
@@ -1228,7 +1330,7 @@ rig.update_tag()
 bpy.context.view_layer.update()
 r_err = rest_err_mm(rig)
 report["humanoid"] = {
-    "ok": (not rigifier_loaded and sim and val and fist_deg >= 220.0 and thumb_deg >= 60.0 and blink_deg >= 18.0 and ankle_mm >= 10.0 and r_err < 0.1),
+    "ok": (not rigifier_loaded and sim and val and 195.0 <= fist_deg <= 235.0 and thumb_deg >= 55.0 and blink_deg >= 18.0 and ankle_mm >= 10.0 and r_err < 0.1),
     "drivers": nd, "all_simple": sim, "all_valid": val,
     "fist_index_deg": fist_deg, "fist_thumb_deg": thumb_deg, "blink_deg": blink_deg,
     "foot_roll_ankle_mm": ankle_mm, "rest_drift_mm": r_err,

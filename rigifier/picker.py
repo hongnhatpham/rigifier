@@ -21,7 +21,7 @@ from .skeleton import FINGER_BONES
 
 COLORS = {"L": (0.290, 0.525, 0.910), "R": (0.878, 0.345, 0.298), "C": (0.910, 0.702, 0.227)}
 # Sizes in pixels at UI scale 1.
-WIDTH = 168
+WIDTH = 204
 PAD = 8
 HEAD = 24
 FOOT = 40
@@ -30,6 +30,7 @@ GAP = 1.5
 RADIUS = {"FK": 4.5, "IK": 5.0, "POLE": 5.0, "HIPS": 6.0, "FINGER": 4.5, "SMALL": 3.5}
 ARM_KEYS = ("clavicle", "upperarm", "forearm", "hand", "arm_pole")
 LEG_KEYS = ("thigh", "shin", "foot", "knee_pole", "toe")
+FACE_KEYS = ("jaw", "eye", "eyelid_upper", "eyelid_lower")
 
 
 # Names and groups -------------------------------------------------------------------------------
@@ -64,6 +65,10 @@ def base_of(name):
 
 def is_finger(name):
     return base_of(name).split("_0")[0] in FINGER_BONES or base_of(name) == "hand_pose"
+
+
+def is_face_detail(name):
+    return base_of(name) in FACE_KEYS
 
 
 def kind_of(name):
@@ -322,11 +327,11 @@ def is_sprawling(rig):
     return bool(max(span[0], span[1]) > 1.05 * max(span[2], 1e-6))
 
 
-def body_map(rig, surf, view_mode="AUTO", show_all=False):
+def body_map(rig, surf, view_mode="AUTO", show_all=False, has_face_tab=False):
     """The whole body seen from the front (or from above for sprawling creatures), every control
-    but the fingers. On dense creature rigs (>36 controls), inactive FK dots stay hidden unless
-    `show_all` is enabled, keeping IK/Pole/Sim controls uncluttered and easy to click."""
-    all_names = [n for n in controls_of(rig) if not is_finger(n)]
+    but the fingers (and face-detail dots when the dedicated Face tab is active). On dense creature
+    rigs (>36 controls), inactive FK dots stay hidden unless `show_all` is enabled."""
+    all_names = [n for n in controls_of(rig) if not is_finger(n) and not (has_face_tab and is_face_detail(n))]
     dense = len(all_names) > 36
     if dense and not show_all:
         names = [n for n in all_names if live(rig, n) or n in ("c_root", "c_body")]
@@ -436,29 +441,83 @@ def hand_map(rig, surf, s, w, h):
     return Map(w, h, dots, _mask(near, w, h))
 
 
+def face_map(rig, surf, w, h):
+    """Zoomed front map of the head and Face Lite controls (head, jaw, eyes, upper/lower eyelids).
+    Returns None when the rig has no face-detail controls."""
+    bones = rig.data.bones
+    detail = [n for n in controls_of(rig) if is_face_detail(n)]
+    if not detail or "head" not in bones:
+        return None
+    names = [n for n in ("c_head", "c_neck") if n in bones] + detail
+    head = bones["head"]
+    hc = np.array([head.head_local.x, head.head_local.z], dtype=np.float64)
+    head_len = max(float(head.length), 0.05)
+    # Frame generously around the head + neck top
+    pts = np.array([[bones[n].head_local.x, bones[n].head_local.z] for n in names], dtype=np.float64)
+    lo = np.minimum(pts.min(0), hc - np.array([0.85 * head_len, 0.35 * head_len]))
+    hi = np.maximum(pts.max(0), hc + np.array([0.85 * head_len, 1.15 * head_len]))
+    span = np.maximum(hi - lo, 1e-6)
+    lo, hi = lo - span * 0.12, hi + span * 0.12
+    span = hi - lo
+    k = min(w / span[0], h / span[1])
+    x0, y0 = (w - span[0] * k) / 2, (h - span[1] * k) / 2
+
+    def px(q):
+        return np.stack([(q[:, 0] - lo[0]) * k + x0, (q[:, 1] - lo[1]) * k + y0], 1)
+
+    near = []
+    for co, tri in surf:
+        xz = co[:, [0, 2]]
+        keep = (xz[:, 0] > lo[0]) & (xz[:, 0] < hi[0]) & (xz[:, 1] > lo[1]) & (xz[:, 1] < hi[1])
+        t = tri[keep[tri].all(1)]
+        if len(t):
+            near.append((px(xz), t))
+    dots = []
+    for n in names:
+        b = bones[n]
+        base = base_of(n)
+        pos = b.tail_local if base == "jaw" else b.head_local
+        cx, cy = px(np.array([[pos.x, pos.z]]))[0]
+        # Nudge upper/lower eyelids slightly apart vertically so they read cleanly on the zoomed face
+        if base == "eyelid_upper":
+            cy += 9.0
+        elif base == "eyelid_lower":
+            cy -= 9.0
+        kind = kind_of(n)
+        r = RADIUS["FK"] if base in ("head", "jaw") else RADIUS["SMALL"] + 0.5
+        dots.append(Dot([n], cx, cy, kind, side_of(n), r, 0.25 if base in ("head", "neck", "eye") else 1.0))
+    mid = px(np.array([[float(head.head_local.x), 0.0]]))[0, 0]
+    _relax(dots, w, h, mirror_x=mid)
+    return Map(w, h, dots, _mask(near, w, h))
+
+
 _cache = {}
 
 
 def maps(rig, view_mode="AUTO", show_all=False):
-    """Body and hand maps for a rig, rebuilt when its controls, meshes or view options change."""
-    all_body = [n for n in controls_of(rig) if not is_finger(n)]
+    """Body, face and hand maps for a rig, rebuilt when its controls, meshes or view options change."""
+    has_face = ("head" in rig.data.bones) and any(is_face_detail(n) for n in controls_of(rig))
+    all_body = [n for n in controls_of(rig) if not is_finger(n) and not (has_face and is_face_detail(n))]
     live_sig = tuple(live(rig, n) for n in all_body) if (len(all_body) > 36 and not show_all) else ()
     key = (rig.name, rig.data.name, len(rig.data.bones), rig.get("rf_parts", ""),
            tuple(len(o.data.vertices) for o in pipeline.skinned_meshes(rig)),
-           view_mode, bool(show_all), live_sig)
+           view_mode, bool(show_all), live_sig, has_face)
     got = _cache.get(rig.name)
     if got is None or got[0] != key:
         surf = _surfaces(rig)
-        body = body_map(rig, surf, view_mode=view_mode, show_all=show_all)
+        body = body_map(rig, surf, view_mode=view_mode, show_all=show_all, has_face_tab=has_face)
+        face = face_map(rig, surf, WIDTH - 2 * PAD, body.h) if has_face else None
         hands = {f"HAND_{s}": hand_map(rig, surf, s, WIDTH - 2 * PAD, body.h) for s in ("L", "R")}
-        got = (key, {"BODY": body, **hands})
+        got = (key, {"BODY": body, "FACE": face, **hands})
         _cache[rig.name] = got
     return got[1]
 
 
 # Operators --------------------------------------------------------------------------------------
 
-TABS = (("BODY", "Body", "The whole body"), ("HAND_L", "Hand L", "The left hand's fingers"),
+TABS = (("BODY", "Body", "The whole body"),
+        ("FACE", "Face", "Face controls: jaw, eyes and eyelids"),
+        ("HAND_L", "Hand L", "The left hand's fingers"),
         ("HAND_R", "Hand R", "The right hand's fingers"))
 VIEW_MODES = (
     ("AUTO", "Auto", "Top view for sprawling creatures, front view for upright bodies"),

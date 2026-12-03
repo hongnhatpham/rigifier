@@ -2680,6 +2680,15 @@ def _hand(b, sign, W, T, edge_x, near_path=None):
     tracks, done = [], []
     for sv in np.arange(min(S.max(), 1.3 * Lh) - 0.5 * step, 0.12 * Lh, -step) + 1e-7 * Lh:
         loops = _slice_loops(A, tri, S, sv)
+        # Double-walled or layered hand meshes (e.g. inner skin + outer glove/claw shell) slice into
+        # concentric loops per finger; keep only the outermost loop at each centre so concentric shells
+        # do not merge with each other on every slice and kill the finger track.
+        if len(loops) >= 2:
+            kept = []
+            for c, r in sorted(loops, key=lambda lp: -lp[1]):
+                if all(np.linalg.norm(c - kc) > 0.65 * max(r, kr) for kc, kr in kept):
+                    kept.append((c, r))
+            loops = kept
         alive = [t for t in tracks if t["alive"]]
         claims = {}
         for li, (c, r) in enumerate(loops):

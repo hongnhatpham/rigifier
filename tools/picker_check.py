@@ -113,6 +113,7 @@ def step_fn(f):
 
 @step_fn
 def install(ctx):
+    bpy.context.scene.frame_set(1)
     bpy.ops.extensions.package_install_files(filepath=ZIP, repo="user_default", enable_on_install=True)
     ui = addon("ui")
     for c in (ui.VIEW3D_PT_rigifier_picker, ui.VIEW3D_PT_rigifier):
@@ -205,6 +206,34 @@ def finger_click(ctx):
 def fold(ctx):
     check(f"a finger is picked ({sorted(selected())})", selected() == {"c_index_02.L"})
     shot("picker_hand.png")
+    v = view()
+    face = next((p for p in v.parts[1:] if p.op == "rigifier.picker_tab" and p.props["tab"] == "FACE"), None)
+    check("the rig has a Face tab", face is not None)
+    _, _, region = view3d()
+    x, y, w, h = face.box
+    move((region.x + int(x + w / 2), region.y + int(y + h / 2)))
+
+
+@step_fn
+def face_tab_click(ctx):
+    click()
+
+
+@step_fn
+def face_jaw(ctx):
+    check("the Face tab opens", bpy.context.window_manager.rigifier_picker.tab == "FACE")
+    move(where(is_dot("c_jaw")))
+
+
+@step_fn
+def face_jaw_click(ctx):
+    click()
+
+
+@step_fn
+def face_done(ctx):
+    check(f"jaw is picked on the Face tab ({sorted(selected())})", selected() == {"c_jaw"})
+    shot("picker_face.png")
     move(where(is_op("rigifier.picker_fold")))
 
 
@@ -369,6 +398,20 @@ def pending_shot(ctx):
     shot("picker_adjust_pending.png")
     rig()["rf_knees_back"] = not rig()["rf_knees_back"]
     with bpy.context.temp_override(**ctx):
+        bpy.ops.object.mode_set(mode="POSE")
+        addon("picker").select(rig(), ["c_jaw"])
+        pb = rig().pose.bones["c_jaw"]
+        pb.rotation_mode = "XYZ"
+        pb.rotation_euler = (0.35, 0.0, 0.0)
+        bpy.ops.ed.undo_push(message="pose jaw")
+        bpy.ops.rigifier.reset_selected("EXEC_DEFAULT", True)
+        reset_ok = abs(rig().pose.bones["c_jaw"].rotation_euler[0]) < 1e-4
+        bpy.ops.ed.undo()
+        undo_ok = abs(rig().pose.bones["c_jaw"].rotation_euler[0] - 0.35) < 1e-3
+        bpy.ops.ed.redo()
+        redo_ok = abs(rig().pose.bones["c_jaw"].rotation_euler[0]) < 1e-4
+        check(f"undo/redo works cleanly (reset={reset_ok}, undo={undo_ok}, redo={redo_ok})",
+              reset_ok and undo_ok and redo_ok)
         bpy.ops.object.mode_set(mode="OBJECT")
 
 

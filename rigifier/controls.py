@@ -53,9 +53,9 @@ COLLECTIONS = {
 COLOR = {"L": "THEME04", "R": "THEME01", None: "THEME09"}
 # Share of the elbow's rise above shoulder level that the shoulder joint follows (the clavicle's
 # "follow" property), and the part of that share it follows of the elbow's swing forward or back.
-# A real shoulder girdle lifts about 25 to 30 degrees with an arm overhead and comes forward about
-# half as far in a reach: 0.4 turns a stylised body's clavicle 24 degrees overhead and 11 in a reach.
-FOLLOW = 0.4
+# Built on every humanoid rig and exposed as the "Follow Arm" slider on c_clavicle.{L,R}; defaults
+# to 0.0 so manual clavicle posing and armored/mech shoulders never double-lift unexpectedly.
+FOLLOW = 0.0
 FOLLOW_FORWARD = 0.5
 
 
@@ -668,6 +668,8 @@ def _setup_pose(rig, scene, shapes, radii, height):
             put("c_jaw", "Torso")
         if "c_head" in pb and any(f"c_eyelid_upper.{s}" in pb or f"c_eyelid_lower.{s}" in pb for s in SIDES):
             _prop(pb["c_head"], "blink", 0.0, "Close both eyelids", 0.0, 1.0)
+            _prop(pb["c_head"], "blink_L", 0.0, "Close the left eyelid (wink)", 0.0, 1.0)
+            _prop(pb["c_head"], "blink_R", 0.0, "Close the right eyelid (wink)", 0.0, 1.0)
 
     for s in SIDES:
         has_arm = f"c_hand_ik.{s}" in pb
@@ -729,7 +731,7 @@ def _setup_pose(rig, scene, shapes, radii, height):
             look(pole, "ball", 0.025 * height, 0.025 * height)
             put(pole, ik_coll)
         if has_arm:
-            look(hand_ik, "box", rad(f"hand.{s}", 0.85))
+            look(hand_ik, "box", rad(f"hand.{s}", 0.68))
             put(hand_ik, "Arm IK")
         if has_leg:
             foot_w = rad(f"foot.{s}", 1.0, 0.03)
@@ -788,17 +790,19 @@ def _setup_pose(rig, scene, shapes, radii, height):
                 put(mch, "Mechanism")
                 if "c_head" in pb:
                     pb[mch].rotation_mode = "XYZ"
-                    _driver(pb[mch].driver_add("rotation_euler", 0), f"blink * {coef:.4f}", rig,
-                            {"blink": 'pose.bones["c_head"]["blink"]'})
+                    _driver(pb[mch].driver_add("rotation_euler", 0),
+                            f"clamp(blink + wink, 0.0, 1.0) * {coef:.4f}", rig,
+                            {"blink": 'pose.bones["c_head"]["blink"]',
+                             "wink": f'pose.bones["c_head"]["blink_{s}"]'})
         hand_pose = f"c_hand_pose.{s}"
         if hand_pose in pb:
-            look(hand_pose, "square", max(bones[f"hand.{s}"].length * 0.35, 0.015 * height))
+            look(hand_pose, "square", max(bones[f"hand.{s}"].length * 0.30, 0.012 * height))
             put(hand_pose, "Fingers")
-            _prop(pb[hand_pose], "fist", 0.0, "Curl fingers and thumb into a fist (+) or extend (-)", -0.5, 1.5)
-            _prop(pb[hand_pose], "spread", 0.0, "Spread fingers apart (+) or pinch together (-)", -1.0, 1.0)
-            _prop(pb[hand_pose], "thumb_curl", 0.0, "Curl the thumb (+) or open (-)", -0.5, 1.5)
+            _prop(pb[hand_pose], "fist", 0.0, "Curl fingers and thumb into a fist (+) or extend (-)", -0.5, 1.0)
+            _prop(pb[hand_pose], "spread", 0.0, "Spread fingers and thumb apart (+) or pinch together (-)", -1.0, 1.0)
+            _prop(pb[hand_pose], "thumb_curl", 0.0, "Curl the thumb (+) or open (-)", -0.5, 1.0)
             for f in ("index", "middle", "ring", "pinky"):
-                _prop(pb[hand_pose], f"{f}_curl", 0.0, f"Curl the {f} finger (+) or extend (-)", -0.5, 1.5)
+                _prop(pb[hand_pose], f"{f}_curl", 0.0, f"Curl the {f} finger (+) or extend (-)", -0.5, 1.0)
             spread_sign = -1.0 if s == "L" else 1.0
             if f"index_01.{s}" in bones and f"pinky_01.{s}" in bones:
                 x_ax = bones[f"index_01.{s}"].matrix_local.to_3x3().col[0]
@@ -811,9 +815,9 @@ def _setup_pose(rig, scene, shapes, radii, height):
                 to_pinky = bones[f"pinky_01.{s}"].head_local - bones[f"index_01.{s}"].head_local
                 if to_pinky.length > 1e-6:
                     thumb_oppose_sign = 1.0 if tx_ax.dot(to_pinky) < 0 else -1.0
-            spread_coefs = {"index": 0.34, "middle": 0.08, "ring": -0.15, "pinky": -0.36}
-            thumb_curl_cfg = {1: (0.50, 36.0), 2: (0.65, 48.0), 3: (0.55, 45.0)}
-            finger_curl_deg = {1: 78.0, 2: 96.0, 3: 68.0}
+            spread_coefs = {"index": 0.34, "middle": 0.08, "ring": -0.18, "pinky": -0.44}
+            thumb_curl_cfg = {1: (0.45, 34.0), 2: (0.60, 44.0), 3: (0.50, 38.0)}
+            finger_curl_deg = {1: 72.0, 2: 86.0, 3: 56.0}
             for f in FINGER_BONES:
                 for i in (1, 2, 3):
                     mch = f"mch_{f}_0{i}_macro.{s}"
@@ -826,16 +830,20 @@ def _setup_pose(rig, scene, shapes, radii, height):
                         ang = math.radians(deg)
                         if i == 1:
                             # YXZ applies Y pronation around the thumb shaft first (zero shift),
-                            # then X flexion and Z opposition across the curled fingers.
+                            # then X flexion and Z opposition/spread across the palm.
                             pb[mch].rotation_mode = "YXZ"
-                            pron = thumb_oppose_sign * math.radians(62.0)
-                            opp = thumb_oppose_sign * math.radians(34.0)
-                            _driver(pb[mch].driver_add("rotation_euler", 1), f"fist * {pron:.6f}", rig,
+                            pron = thumb_oppose_sign * math.radians(54.0)
+                            opp = thumb_oppose_sign * math.radians(36.0)
+                            thumb_spd = -thumb_oppose_sign * math.radians(24.0)
+                            _driver(pb[mch].driver_add("rotation_euler", 1),
+                                    f"clamp(fist, -0.5, 1.0) * {pron:.6f}", rig,
                                     {"fist": f'pose.bones["{hand_pose}"]["fist"]'})
-                            _driver(pb[mch].driver_add("rotation_euler", 2), f"fist * {opp:.6f}", rig,
-                                    {"fist": f'pose.bones["{hand_pose}"]["fist"]'})
+                            _driver(pb[mch].driver_add("rotation_euler", 2),
+                                    f"clamp(fist, -0.5, 1.0) * {opp:.6f} + spread * {thumb_spd:.6f}", rig,
+                                    {"fist": f'pose.bones["{hand_pose}"]["fist"]',
+                                     "spread": f'pose.bones["{hand_pose}"]["spread"]'})
                         _driver(pb[mch].driver_add("rotation_euler", 0),
-                                f"-(thumb_curl + {fist_k:.2f} * fist) * {ang:.6f}", rig,
+                                f"-clamp(thumb_curl + {fist_k:.2f} * fist, -0.5, 1.0) * {ang:.6f}", rig,
                                 {"thumb_curl": f'pose.bones["{hand_pose}"]["thumb_curl"]',
                                  "fist": f'pose.bones["{hand_pose}"]["fist"]'})
                     else:
@@ -844,12 +852,13 @@ def _setup_pose(rig, scene, shapes, radii, height):
                             # Positive spread gently extends mid/tip joints so Spread opens the hand cleanly.
                             ext = math.radians(14.0)
                             _driver(pb[mch].driver_add("rotation_euler", 0),
-                                    f"-(fist + fcurl) * {ang:.6f} + max(spread, 0) * {ext:.6f}", rig,
+                                    f"-clamp(fist + fcurl, -0.5, 1.0) * {ang:.6f} + max(spread, 0) * {ext:.6f}", rig,
                                     {"fist": f'pose.bones["{hand_pose}"]["fist"]',
                                      "fcurl": f'pose.bones["{hand_pose}"]["{f}_curl"]',
                                      "spread": f'pose.bones["{hand_pose}"]["spread"]'})
                         else:
-                            _driver(pb[mch].driver_add("rotation_euler", 0), f"-(fist + fcurl) * {ang:.6f}", rig,
+                            _driver(pb[mch].driver_add("rotation_euler", 0),
+                                    f"-clamp(fist + fcurl, -0.5, 1.0) * {ang:.6f}", rig,
                                     {"fist": f'pose.bones["{hand_pose}"]["fist"]',
                                      "fcurl": f'pose.bones["{hand_pose}"]["{f}_curl"]'})
                         if i == 1:
@@ -861,7 +870,7 @@ def _setup_pose(rig, scene, shapes, radii, height):
                 n = f"c_{f}_0{i}.{s}"
                 if n in pb:
                     copy(f"{f}_0{i}.{s}", n)
-                    look(n, "ring", rad(f"{f}_0{i}.{s}", 1.4, 0.004))
+                    look(n, "ring", rad(f"{f}_0{i}.{s}", 1.05, 0.003))
                     put(n, "Fingers")
 
     _spaces(rig, pb, bones, put)

@@ -813,25 +813,30 @@ def _fit_floor_leg(
         pts = _enforce_min_lengths(pts, 0.01 * S)
         m["joints"] = [[float(c) for c in p] for p in pts]
 
-        # Populate explicit floor-aligned end_joints so reverse-foot works at any floor height z0.
+        # Populate explicit floor-aligned end_joints clamped strictly inside the paw cluster
+        # so toe/heel bones never poke out past thin wolf/fox paws.
         if m.get("end_effector") == "foot":
             af = pts[-1]
             if cluster is not None and len(cluster) >= 4:
-                y_front = float(np.percentile(cluster[:, 1], 10))
-                y_back = float(np.percentile(cluster[:, 1], 90))
+                y_front = float(np.percentile(cluster[:, 1], 6))
+                y_back = float(np.percentile(cluster[:, 1], 94))
+                paw_fwd = max(float(af[1]) - y_front, 0.015 * S)
+                paw_back = max(y_back - float(af[1]), 0.01 * S)
+                ball_y = float(af[1]) - 0.55 * paw_fwd
+                toe_y = float(af[1]) - 0.92 * paw_fwd
+                heel_y = float(af[1]) + 0.75 * paw_back
             else:
-                y_front = float(af[1]) - 0.12 * S
-                y_back = float(af[1]) + 0.04 * S
-            ball_y = min(float(af[1]) - 0.04 * S, 0.5 * (float(af[1]) + y_front))
-            toe_y = min(ball_y - 0.03 * S, y_front)
-            heel_y = max(float(af[1]) + 0.02 * S, y_back)
+                ball_y = float(af[1]) - 0.04 * S
+                toe_y = float(af[1]) - 0.07 * S
+                heel_y = float(af[1]) + 0.02 * S
             m["end_joints"] = [
                 _pt(af[0], ball_y, fz),
                 _pt(af[0], toe_y, fz),
                 _pt(af[0], heel_y, fz),
             ]
     else:
-        # Sprawling radial leg (e.g. arachnid): keep root on thorax side, stretch along radial plane to foot.
+        # Sprawling radial leg (e.g. arachnid): keep root on thorax side, trace tightly along
+        # the actual leg mesh tube in its radial plane so bones never poke outside thin legs.
         p0 = orig[0].copy()
         if bvh is not None and not _is_inside(bvh, p0):
             p0 = _pull_inside(bvh, kd, p0, radius, S)
@@ -846,24 +851,50 @@ def _fit_floor_leg(
         else:
             u_xy = dxy / reach
 
+        perp_xy = np.array([-u_xy[1], u_xy[0]], dtype=np.float64)
+        rel_all = V_sub[:, :2] - p0[:2]
+        along_all = rel_all @ u_xy
+        lat_all = np.abs(rel_all @ perp_xy)
+        leg_tube = V_sub[(along_all >= -0.02 * reach) & (along_all <= 1.05 * reach) & (lat_all < 0.065 * S)]
+
         orig_reach = max(horiz_span, 1e-6)
         pts = [p0]
         for i in range(1, n - 1):
             rf = math.hypot(orig[i][0] - orig[0][0], orig[i][1] - orig[0][1]) / orig_reach
             xy_i = p0[:2] + u_xy * (rf * reach)
             zk = orig[i][2]
-            # Refine Z from local leg mesh vertices along this radial station.
-            sl_mask = np.hypot(V_sub[:, 0] - xy_i[0], V_sub[:, 1] - xy_i[1]) < 0.12 * S
-            sl_pts = V_sub[sl_mask]
-            if len(sl_pts) >= 4:
-                zk = float(np.median(sl_pts[:, 2]))
+            # Refine Z and XY from the thin leg tube's tight cross-section at this radial station.
+            if len(leg_tube) >= 4:
+                lt_rel = leg_tube[:, :2] - p0[:2]
+                lt_al = lt_rel @ u_xy
+                sl_pts = leg_tube[np.abs(lt_al - rf * reach) < 0.06 * reach]
+                if len(sl_pts) < 3:
+                    sl_pts = leg_tube[np.hypot(leg_tube[:, 0] - xy_i[0], leg_tube[:, 1] - xy_i[1]) < 0.06 * S]
+                if len(sl_pts) >= 3:
+                    zk = float(np.median(sl_pts[:, 2]))
+                    xy_i = np.median(sl_pts[:, :2], axis=0)
+            else:
+                sl_mask = np.hypot(V_sub[:, 0] - xy_i[0], V_sub[:, 1] - xy_i[1]) < 0.06 * S
+                sl_pts = V_sub[sl_mask]
+                if len(sl_pts) >= 3:
+                    zk = float(np.median(sl_pts[:, 2]))
             pk = np.array([xy_i[0], xy_i[1], zk], dtype=np.float64)
             if bvh is not None and not _is_inside(bvh, pk):
                 pk = _pull_inside(bvh, kd, pk, radius, S)
             pts.append(pk)
         pts.append(tip)
 
-        # Project strictly onto the vertical radial plane through (p0, tip).
+        # Project strictly onto the vertical radial plane through (p0, tip), then pull any
+        # out-of-tube joint back inside the thin leg mesh while keeping it in-plane.
+        pts = _enforce_coplanar_limb(pts, orig, S)
+        if bvh is not None:
+            for i in range(1, len(pts) - 1):
+                if not _is_inside(bvh, pts[i]):
+                    pulled = _pull_inside(bvh, kd, pts[i], 0.5 * radius, S)
+                    # Keep pulled point inside the vertical radial plane of (p0, tip)
+                    d_p = pulled[:2] - pts[0][:2]
+                    al_p = float(d_p @ u_xy)
+                    pts[i] = np.array([pts[0][0] + u_xy[0] * al_p, pts[0][1] + u_xy[1] * al_p, pulled[2]], dtype=np.float64)
         pts = _enforce_coplanar_limb(pts, orig, S)
         pts = _enforce_min_lengths(pts, 0.01 * S)
         m["joints"] = [[float(c) for c in p] for p in pts]

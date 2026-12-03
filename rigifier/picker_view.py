@@ -173,10 +173,14 @@ class View:
         self.view_box = None
         self.all_box = None
         if self.has_hand:
-            tw = self.tabs_box[2] / len(self.tabs)
-            for i, (t, name) in enumerate(self.tabs):
-                b = (x0 + picker.PAD * s + i * tw, top - hh, tw, hh)
+            weights = [max(len(name), 4) + 1.5 for _, name in self.tabs]
+            wsum = sum(weights)
+            cur_x = x0 + picker.PAD * s
+            for (t, name), wt in zip(self.tabs, weights):
+                tw = self.tabs_box[2] * (wt / wsum)
+                b = (cur_x, top - hh, tw, hh)
                 self.parts.append(Part("rigifier.picker_tab", {"tab": t}, b, label=name))
+                cur_x += tw
         elif self.show_creature_bar:
             tx, ty, tw, th = self.tabs_box
             if self.map.dense:

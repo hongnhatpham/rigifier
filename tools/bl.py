@@ -910,7 +910,20 @@ def _reimport(path, want=None, stretched=None):
         bpy.ops.import_scene.gltf(filepath=path)
     new = [o for o in bpy.data.objects if o not in before]
     arms = [o for o in new if o.type == "ARMATURE"]
-    info = {"objects": [f"{o.type}:{o.name}" for o in new][:12]}
+    # Blender's glTF importer creates an unlinked/hidden Icosphere as its default custom bone shape
+    # and populates every skin joint as an empty vertex group on every mesh: exclude importer helper
+    # shapes and count actually weighted groups so the report reflects the exported file truthfully.
+    bone_shapes = {pb.custom_shape for a in arms for pb in a.pose.bones if pb.custom_shape is not None}
+    real_new = [o for o in new if o not in bone_shapes and not (path.endswith(".glb") and o.type == "MESH" and o.name.startswith("Icosphere") and not o.vertex_groups)]
+    info = {"objects": [f"{o.type}:{o.name}" for o in real_new][:12]}
+    if path.endswith(".glb"):
+        import struct
+        raw = open(path, "rb").read()
+        if len(raw) >= 20 and raw[:4] == b"glTF":
+            jlen = struct.unpack("<I", raw[12:16])[0]
+            hdr = json.loads(raw[20:20 + jlen])
+            info["glb_meshes"] = [m.get("name") for m in hdr.get("meshes", [])]
+            info["glb_skin_joints"] = [len(s.get("joints", [])) for s in hdr.get("skins", [])]
     if arms:
         a = arms[0]
         info["armature_scale"] = [round(s, 4) for s in a.matrix_world.to_scale()]
@@ -950,7 +963,7 @@ def _reimport(path, want=None, stretched=None):
             serr = max((max(abs(x - y) for x, y in zip(sorted((a.matrix_world @ a.pose.bones[n].matrix).to_scale()), s))
                         for n, s in stretched["scales"].items() if n in a.pose.bones), default=None)
             info["stretch_scale_error"] = None if serr is None else round(serr, 5)
-            mesh_new = [o for o in new if o.type == "MESH"]
+            mesh_new = [o for o in real_new if o.type == "MESH"]
             P = _deformed_points(mesh_new)
             Q = stretched["points"]
             if len(P) and len(Q):
@@ -961,8 +974,13 @@ def _reimport(path, want=None, stretched=None):
                 step = max(1, len(Q) // 4000)  # a sample of the original's points
                 far = max(tree.find(q)[2] for q in Q[::step])
                 info["stretch_skin_error_mm"] = round(far * scene.unit_settings.scale_length * 1000, 2)
-    meshes = [o for o in new if o.type == "MESH"]
-    info["mesh_groups"] = sum(len(m.vertex_groups) for m in meshes)
+    meshes = [o for o in real_new if o.type == "MESH"]
+    # Count vertex groups with at least one non-zero weight (glTF importer creates empty boilerplate groups for all joints)
+    used_groups = 0
+    for m in meshes:
+        used = {g.group for v in m.data.vertices for g in v.groups if g.weight > 0.0}
+        used_groups += len(used)
+    info["mesh_groups"] = used_groups
     info["skinned_meshes"] = sum(1 for m in meshes if any(md.type == "ARMATURE" and md.object for md in m.modifiers)
                                  and len(m.vertex_groups))
     for o in new:

@@ -1166,7 +1166,10 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         _trace("trim, plates, binding, twins", W)
 
         # 5. Clean, and give any vertex left without weights its nearest bone.
-        _upperarm_twist(W, Vw, rig, names, ~stiff, max_influences)
+        # Upper-arm twist helper preserves organic deltoid caps; skip on coarse/blocky/mech meshes
+        # where splitting a low-poly rigid arm tube mid-segment creases in forward swings.
+        if not coarse:
+            _upperarm_twist(W, Vw, rig, names, ~stiff, max_influences)
         _trace("upper arm twist", W)
         parted = _hands_off_legs(W, names, Tw, worn)
         if parted:
@@ -1175,7 +1178,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         _face_lite_weights(W, Vw, rig, names, stiff, height, Tw)
         _trace("face lite", W)
     _isolate_sim_bones(W, Vw, Tw, piece, held, rig, names, height)
-    W = clean_together(W, Tw, max_influences)
+    W = clean(W, max_influences)
     empty = W.sum(1) == 0
     if empty.any():
         sim_set = {j for j, n in enumerate(names) if rig.data.bones[n].get("rf_mod_kind") in ("hair", "cloth")}
@@ -1632,6 +1635,22 @@ def _hands_off_legs(W, names, T=None, skin=None):
 
     changed = np.zeros(len(W), bool)
     lower = cols(FOREARM_DOWN)
+    legs = cols(LEG_BONES)
+    hands = cols(HAND_BONES)
+    if legs.any() and hands.any():
+        # Faint hand/finger bone-heat bleed (< FAINT) onto a nearby leg/knee/apron drags out into
+        # sharp spikes when the arms lift overhead; hands and legs never share a joint.
+        h_sum = W[:, hands].sum(1)
+        l_sum = W[:, legs].sum(1)
+        m_bleed = (h_sum > 0) & (l_sum > 0.5 * W.sum(1)) & (h_sum < 0.25 * (h_sum + l_sum))
+        if skin is not None:
+            m_bleed &= skin
+        if m_bleed.any():
+            rows = W[m_bleed]
+            total = rows.sum(1)
+            rows[:, hands] = 0.0
+            W[m_bleed] = rows * (total / np.maximum(rows.sum(1), 1e-12))[:, None]
+            changed |= m_bleed
     e_all = None if T is None else np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
     for near, far in ((lower, cols(LEG_BONES)),
                       (cols(HAND_BONES), cols(LEG_BONES + ("pelvis", "spine")))):
@@ -2571,12 +2590,12 @@ def _face_lite_weights(W, P, rig, names, stiff, height, T=None):
         ax = np.abs(P[:, 0] - jh[0])
         # Keep mouth separation crisp at the lips, then widen the vertical falloff and gently lower
         # the transition plane onto the cheeks so opening the jaw stretches smoothly without a crease.
-        cheek_t = _smooth((ax - 0.22 * jaw_len) / max(0.36 * jaw_len, 1e-4 * height))
-        z_band = np.maximum((0.18 + 0.68 * cheek_t) * jaw_len, 1e-4 * height)
-        z_mid = (-0.04 - 0.22 * cheek_t) * jaw_len
+        cheek_t = _smooth((ax - 0.18 * jaw_len) / max(0.32 * jaw_len, 1e-4 * height))
+        z_band = np.maximum((0.24 + 0.85 * cheek_t) * jaw_len, 1e-4 * height)
+        z_mid = (-0.04 - 0.24 * cheek_t) * jaw_len
         fz = _smooth((z_mid + 0.5 * z_band - above) / z_band)
-        fy = _smooth((along + 0.05 * jaw_len) / max(0.80 * jaw_len, 1e-4 * height))
-        fx = 1.0 - _smooth((ax - 0.50 * jaw_len) / max(0.65 * jaw_len, 1e-4 * height))
+        fy = _smooth((along + 0.14 * jaw_len) / max(0.95 * jaw_len, 1e-4 * height))
+        fx = 1.0 - _smooth((ax - 0.55 * jaw_len) / max(0.75 * jaw_len, 1e-4 * height))
         head_share = W[:, head_j] / np.maximum(tot, 1e-12)
         fh = _smooth((head_share - 0.60) / 0.35)
         w_raw = np.where(on_head, fz * fy * fx, 0.0)
@@ -2590,10 +2609,10 @@ def _face_lite_weights(W, P, rig, names, stiff, height, T=None):
                 e = np.concatenate([e, e[:, ::-1]])
                 n = len(P)
                 deg = np.bincount(e[:, 0], minlength=n).astype(np.float64)
-                alpha = 0.65 * _smooth((ax - 0.16 * jaw_len) / max(0.14 * jaw_len, 1e-4 * height))
+                alpha = 0.72 * _smooth((ax - 0.14 * jaw_len) / max(0.14 * jaw_len, 1e-4 * height))
                 has = on_head & (deg > 0) & (alpha > 0.0)
                 if has.any():
-                    for _ in range(8):
+                    for _ in range(16):
                         avg = np.bincount(e[:, 0], weights=w_raw[e[:, 1]], minlength=n)
                         w_raw[has] = (1.0 - alpha[has]) * w_raw[has] + alpha[has] * (avg[has] / deg[has])
         w_jaw = w_raw * fh
