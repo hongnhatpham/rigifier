@@ -300,7 +300,7 @@ def export(context, rig, engine, filepath, animations=True, profile="AUTO"):
                     embed_textures=True,
                 )
             else:
-                _gltf_in_metres(context, [rig, *meshes], lambda: bpy.ops.export_scene.gltf(
+                _gltf_in_metres(context, filepath, lambda: bpy.ops.export_scene.gltf(
                     filepath=filepath,
                     export_format="GLB",
                     use_selection=True,
@@ -333,24 +333,127 @@ def export(context, rig, engine, filepath, animations=True, profile="AUTO"):
     return lines
 
 
-def _gltf_in_metres(context, objects, write):
+def _scale_glb_in_place(filepath, k):
+    """Bake uniform unit scale `k` directly into a written GLB's mesh vertex positions, morph target
+    positions, node translations, skin inverseBindMatrices translations, and animation translation
+    keyframe buffers — leaving every node's scale at [1, 1, 1] so Godot/engines run physics and root
+    motion directly in metres without breaking live Blender constraints during export."""
+    import json
+    import struct
+    import numpy as np
+
+    with open(filepath, "rb") as f:
+        data = f.read()
+    if len(data) < 20 or data[:4] != b"glTF":
+        return
+    magic, version, total_len = struct.unpack_from("<4sII", data, 0)
+    pos = 12
+    jlen, jtype = struct.unpack_from("<I4s", data, pos)
+    pos += 8
+    gltf = json.loads(data[pos : pos + jlen].decode("utf-8"))
+    pos += jlen
+    bin_buf = bytearray()
+    has_bin = False
+    if pos + 8 <= len(data):
+        blen, btype = struct.unpack_from("<I4s", data, pos)
+        if btype == b"BIN\x00":
+            has_bin = True
+            bin_buf = bytearray(data[pos + 8 : pos + 8 + blen])
+
+    accessors = gltf.get("accessors", [])
+    bviews = gltf.get("bufferViews", [])
+
+    def _scale_accessor(acc_idx, kind):
+        if acc_idx is None or not has_bin:
+            return
+        acc = accessors[acc_idx]
+        if acc.get("componentType") != 5126:  # FLOAT32
+            return
+        bv_idx = acc.get("bufferView")
+        if bv_idx is None:
+            return
+        bv = bviews[bv_idx]
+        base = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+        count = int(acc["count"])
+        if kind == "VEC3":
+            stride = bv.get("byteStride", 12)
+            for i in range(count):
+                off = base + i * stride
+                x, y, z = struct.unpack_from("<3f", bin_buf, off)
+                struct.pack_into("<3f", bin_buf, off, x * k, y * k, z * k)
+            if "min" in acc:
+                acc["min"] = [float(v) * k for v in acc["min"]]
+            if "max" in acc:
+                acc["max"] = [float(v) * k for v in acc["max"]]
+        elif kind == "MAT4_TRANS":
+            stride = bv.get("byteStride", 64)
+            for i in range(count):
+                off = base + i * stride + 48  # column 3: elements [12, 13, 14]
+                x, y, z = struct.unpack_from("<3f", bin_buf, off)
+                struct.pack_into("<3f", bin_buf, off, x * k, y * k, z * k)
+
+    scaled_vec3 = set()
+    for mesh in gltf.get("meshes", []):
+        for prim in mesh.get("primitives", []):
+            p_acc = prim.get("attributes", {}).get("POSITION")
+            if p_acc is not None and p_acc not in scaled_vec3:
+                _scale_accessor(p_acc, "VEC3")
+                scaled_vec3.add(p_acc)
+            for tgt in prim.get("targets", []):
+                tp_acc = tgt.get("POSITION")
+                if tp_acc is not None and tp_acc not in scaled_vec3:
+                    _scale_accessor(tp_acc, "VEC3")
+                    scaled_vec3.add(tp_acc)
+
+    for node in gltf.get("nodes", []):
+        if "translation" in node:
+            node["translation"] = [float(v) * k for v in node["translation"]]
+        if "matrix" in node and len(node["matrix"]) == 16:
+            m = list(node["matrix"])
+            m[12], m[13], m[14] = float(m[12]) * k, float(m[13]) * k, float(m[14]) * k
+            node["matrix"] = m
+
+    scaled_ibm = set()
+    for skin_d in gltf.get("skins", []):
+        ibm = skin_d.get("inverseBindMatrices")
+        if ibm is not None and ibm not in scaled_ibm:
+            _scale_accessor(ibm, "MAT4_TRANS")
+            scaled_ibm.add(ibm)
+
+    for anim in gltf.get("animations", []):
+        samplers = anim.get("samplers", [])
+        for ch in anim.get("channels", []):
+            if ch.get("target", {}).get("path") == "translation":
+                out_acc = samplers[ch["sampler"]].get("output")
+                if out_acc is not None and out_acc not in scaled_vec3:
+                    _scale_accessor(out_acc, "VEC3")
+                    scaled_vec3.add(out_acc)
+
+    jbytes = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
+    jpad = (-len(jbytes)) % 4
+    jbytes += b" " * jpad
+    bpad = (-len(bin_buf)) % 4
+    if has_bin and bpad:
+        bin_buf += b"\x00" * bpad
+    new_total = 12 + 8 + len(jbytes) + ((8 + len(bin_buf)) if has_bin else 0)
+    with open(filepath, "wb") as f:
+        f.write(struct.pack("<4sII", magic, version, new_total))
+        f.write(struct.pack("<I4s", len(jbytes), b"JSON"))
+        f.write(jbytes)
+        if has_bin:
+            f.write(struct.pack("<I4s", len(bin_buf), b"BIN\x00"))
+            f.write(bin_buf)
+
+
+def _gltf_in_metres(context, filepath, write):
     """glTF is in metres, and Blender's exporter ignores the scene's unit scale: a character modelled
-    in centimetres reached Godot 100 times too big (FBX converts it). The exported objects' tops are
-    scaled by it while `write` runs, then put back — keeping every Spline-IK curve, hook, driver,
-    and constraint pose 100% invariant (exact k-scale copy in world metres)."""
-    from mathutils import Matrix
+    in centimetres reached Godot 100 times too big (FBX converts it). Export at native scale so all
+    live Blender constraints/hooks/Spline-IK evaluate identically, then bake `scale_length` cleanly
+    into the GLB geometry, bone rest translations, inverseBindMatrices and translation keyframes."""
     k = float(context.scene.unit_settings.scale_length)
-    tops = [o for o in objects if o.parent not in objects] if abs(k - 1.0) > 1e-9 else []
-    saved = {o: o.matrix_world.copy() for o in tops}
-    try:
-        for o in tops:
-            o.matrix_world = Matrix.Scale(k, 4) @ o.matrix_world
-        context.view_layer.update()
-        write()
-    finally:
-        for o, mw in saved.items():
-            o.matrix_world = mw
-        context.view_layer.update()
+    write()
+    if abs(k - 1.0) > 1e-9 and os.path.exists(filepath):
+        _scale_glb_in_place(filepath, k)
 
 
 def _group(ob, name):

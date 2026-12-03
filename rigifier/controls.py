@@ -817,7 +817,7 @@ def _setup_pose(rig, scene, shapes, radii, height):
                     thumb_oppose_sign = 1.0 if tx_ax.dot(to_pinky) < 0 else -1.0
             spread_coefs = {"index": 0.34, "middle": 0.08, "ring": -0.18, "pinky": -0.44}
             thumb_curl_cfg = {1: (0.48, 36.0), 2: (0.65, 48.0), 3: (0.55, 42.0)}
-            finger_curl_deg = {1: 84.0, 2: 112.0, 3: 72.0}
+            finger_curl_deg = {1: 88.0, 2: 112.0, 3: 76.0}
             for f in FINGER_BONES:
                 for i in (1, 2, 3):
                     mch = f"mch_{f}_0{i}_macro.{s}"
@@ -836,29 +836,42 @@ def _setup_pose(rig, scene, shapes, radii, height):
                             opp = thumb_oppose_sign * math.radians(38.0)
                             thumb_spd = -thumb_oppose_sign * math.radians(24.0)
                             _driver(pb[mch].driver_add("rotation_euler", 1),
-                                    f"clamp(fist, -0.5, 1.0) * {pron:.6f}", rig,
+                                    f"clamp(fist, -0.2, 1.0) * {pron:.6f}", rig,
                                     {"fist": f'pose.bones["{hand_pose}"]["fist"]'})
                             _driver(pb[mch].driver_add("rotation_euler", 2),
-                                    f"clamp(fist, -0.5, 1.0) * {opp:.6f} + spread * {thumb_spd:.6f}", rig,
+                                    f"clamp(fist, -0.2, 1.0) * {opp:.6f} + spread * {thumb_spd:.6f}", rig,
                                     {"fist": f'pose.bones["{hand_pose}"]["fist"]',
                                      "spread": f'pose.bones["{hand_pose}"]["spread"]'})
-                        _driver(pb[mch].driver_add("rotation_euler", 0),
-                                f"-clamp(thumb_curl + {fist_k:.2f} * fist, -0.5, 1.0) * {ang:.6f}", rig,
-                                {"thumb_curl": f'pose.bones["{hand_pose}"]["thumb_curl"]',
-                                 "fist": f'pose.bones["{hand_pose}"]["fist"]'})
+                            _driver(pb[mch].driver_add("rotation_euler", 0),
+                                    f"-clamp(thumb_curl + {fist_k:.2f} * fist, -0.2, 1.0) * {ang:.6f}", rig,
+                                    {"thumb_curl": f'pose.bones["{hand_pose}"]["thumb_curl"]',
+                                     "fist": f'pose.bones["{hand_pose}"]["fist"]'})
+                        elif i == 2:
+                            # Straighten thumb mid-joint slightly during Spread so it abducts cleanly without hooking.
+                            t_ext = math.radians(10.0)
+                            _driver(pb[mch].driver_add("rotation_euler", 0),
+                                    f"-clamp(thumb_curl + {fist_k:.2f} * fist, -0.15, 1.0) * {ang:.6f} + max(spread, 0) * {t_ext:.6f}", rig,
+                                    {"thumb_curl": f'pose.bones["{hand_pose}"]["thumb_curl"]',
+                                     "fist": f'pose.bones["{hand_pose}"]["fist"]',
+                                     "spread": f'pose.bones["{hand_pose}"]["spread"]'})
+                        else:
+                            _driver(pb[mch].driver_add("rotation_euler", 0),
+                                    f"-clamp(thumb_curl + {fist_k:.2f} * fist, -0.1, 1.0) * {ang:.6f}", rig,
+                                    {"thumb_curl": f'pose.bones["{hand_pose}"]["thumb_curl"]',
+                                     "fist": f'pose.bones["{hand_pose}"]["fist"]'})
                     else:
                         ang = math.radians(finger_curl_deg[i])
                         if i >= 2:
-                            # Positive spread gently extends mid/tip joints so Spread opens the hand cleanly.
-                            ext = math.radians(14.0)
+                            # PIP/DIP joints extend at most ~6 deg backwards (never hyperextending 56 deg on fist=-0.5).
+                            ext = math.radians(10.0)
                             _driver(pb[mch].driver_add("rotation_euler", 0),
-                                    f"-clamp(fist + fcurl, -0.5, 1.0) * {ang:.6f} + max(spread, 0) * {ext:.6f}", rig,
+                                    f"-clamp(fist + fcurl, -0.06, 1.0) * {ang:.6f} + max(spread, 0) * {ext:.6f}", rig,
                                     {"fist": f'pose.bones["{hand_pose}"]["fist"]',
                                      "fcurl": f'pose.bones["{hand_pose}"]["{f}_curl"]',
                                      "spread": f'pose.bones["{hand_pose}"]["spread"]'})
                         else:
                             _driver(pb[mch].driver_add("rotation_euler", 0),
-                                    f"-clamp(fist + fcurl, -0.5, 1.0) * {ang:.6f}", rig,
+                                    f"-clamp(fist + fcurl, -0.22, 1.0) * {ang:.6f}", rig,
                                     {"fist": f'pose.bones["{hand_pose}"]["fist"]',
                                      "fcurl": f'pose.bones["{hand_pose}"]["{f}_curl"]'})
                         if i == 1:
@@ -868,10 +881,31 @@ def _setup_pose(rig, scene, shapes, radii, height):
         for f in FINGER_BONES:
             for i in (1, 2, 3):
                 n = f"c_{f}_0{i}.{s}"
+                df = f"{f}_0{i}.{s}"
                 if n in pb:
-                    copy(f"{f}_0{i}.{s}", n)
-                    look(n, "ring", rad(f"{f}_0{i}.{s}", 1.05, 0.003))
+                    copy(df, n)
+                    look(n, "ring", rad(df, 1.05, 0.003))
                     put(n, "Fingers")
+                    # Anatomical rotation limits on both individual finger controls and deform bones so
+                    # neither manual posing nor stacked macro+manual curl can over-curl or hyperextend.
+                    if f == "thumb":
+                        x_lo, x_hi = {1: (-65, 30), 2: (-75, 18), 3: (-85, 15)}[i]
+                        y_lo, y_hi = {1: (-70, 70), 2: (-20, 20), 3: (-15, 15)}[i]
+                        z_lo, z_hi = {1: (-55, 55), 2: (-25, 25), 3: (-15, 15)}[i]
+                    else:
+                        x_lo, x_hi = {1: (-98, 25), 2: (-115, 10), 3: (-88, 10)}[i]
+                        y_lo, y_hi = (-10, 10)
+                        z_lo, z_hi = (-28, 28) if i == 1 else (-8, 8)
+                    for target_b in (n, df):
+                        if target_b not in pb:
+                            continue
+                        lim = _con(pb[target_b], "LIMIT_ROTATION")
+                        lim.owner_space = "LOCAL"
+                        lim.use_transform_limit = (target_b == n)
+                        lim.use_limit_x = lim.use_limit_y = lim.use_limit_z = True
+                        lim.min_x, lim.max_x = math.radians(x_lo), math.radians(x_hi)
+                        lim.min_y, lim.max_y = math.radians(y_lo), math.radians(y_hi)
+                        lim.min_z, lim.max_z = math.radians(z_lo), math.radians(z_hi)
 
     _spaces(rig, pb, bones, put)
     _auto_shoulder(rig, pb, bones, copy, switch, put)

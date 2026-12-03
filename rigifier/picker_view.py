@@ -41,21 +41,67 @@ def _fill(tris, color):
 
 
 def _poly(pts):
-    """Triangles of a convex polygon, as a fan."""
+    """Triangles of a convex polygon, fanned from its centroid to avoid acute sliver seams."""
+    n = len(pts)
+    if n < 3:
+        return []
+    cx = sum(p[0] for p in pts) / n
+    cy = sum(p[1] for p in pts) / n
+    center = (cx, cy)
     out = []
-    for i in range(1, len(pts) - 1):
-        out += [pts[0], pts[i], pts[i + 1]]
+    for i in range(n):
+        out += [center, pts[i], pts[(i + 1) % n]]
     return out
 
 
+def _quad(x, y, w, h):
+    if w <= 0.0 or h <= 0.0:
+        return []
+    return [(x, y), (x + w, y), (x + w, y + h), (x, y), (x + w, y + h), (x, y + h)]
+
+
 def _round_rect(x, y, w, h, r):
+    """Rounded rectangle decomposed into axis-aligned quads and local corner fans so no acute
+    diagonal triangle ever spans the panel (which caused hairline blend seams in alpha mode)."""
     r = max(min(r, w / 2, h / 2), 0.0)
-    pts = []
-    for cx, cy, a0 in ((x + w - r, y + r, -90), (x + w - r, y + h - r, 0), (x + r, y + h - r, 90), (x + r, y + r, 180)):
-        for i in range(7):
-            a = math.radians(a0 + i * 15)
-            pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
-    return _poly(pts)
+    if r <= 1e-4:
+        return _quad(x, y, w, h)
+    out = []
+    # Center strip (full width, inset vertically by r) + top and bottom horizontal bars
+    out += _quad(x, y + r, w, h - 2 * r)
+    out += _quad(x + r, y, w - 2 * r, r)
+    out += _quad(x + r, y + h - r, w - 2 * r, r)
+    # Four quarter-circle corner fans centered at each corner arc center
+    for cx, cy, a0 in ((x + w - r, y + r, -90), (x + w - r, y + h - r, 0),
+                       (x + r, y + h - r, 90), (x + r, y + r, 180)):
+        c = (cx, cy)
+        arc = [(cx + r * math.cos(math.radians(a0 + i * 15)),
+                cy + r * math.sin(math.radians(a0 + i * 15))) for i in range(7)]
+        for i in range(6):
+            out += [c, arc[i], arc[i + 1]]
+    return out
+
+
+def _stroke_strip(pts, thickness, color, closed=False):
+    """Draw a thin anti-aliased polyline strip as quads (avoids GPU line-width quirks)."""
+    n = len(pts)
+    if n < 2:
+        return
+    segs = n if closed else n - 1
+    tris = []
+    half = thickness * 0.5
+    for i in range(segs):
+        x0, y0 = pts[i]
+        x1, y1 = pts[(i + 1) % n]
+        dx, dy = x1 - x0, y1 - y0
+        ln = math.hypot(dx, dy)
+        if ln < 1e-5:
+            continue
+        nx, ny = -dy / ln * half, dx / ln * half
+        a, b = (x0 + nx, y0 + ny), (x0 - nx, y0 - ny)
+        c, d = (x1 - nx, y1 - ny), (x1 + nx, y1 + ny)
+        tris += [a, b, c, a, c, d]
+    _fill(tris, color)
 
 
 def _circle(x, y, r, n=20):
@@ -305,6 +351,59 @@ class View:
                 _images.clear()
             img = _images[key] = _Silhouette(self.map.mask)
         img.draw(self.map_box[0], self.map_box[1], s, SIL)
+        # Subtle facial feature guides and micro-labels on the zoomed Face tab so every eyelid,
+        # eye, jaw and head control is readable at a glance without hovering.
+        if self.tab == "FACE":
+            guide_col = (1.0, 1.0, 1.0, 0.20)
+            dot_pos = {}
+            for p in self.parts:
+                if p.dot is not None:
+                    dot_pos[p.dot[0].names[0]] = (p.dot[1], p.dot[2])
+            for side_tag in ("L", "R"):
+                ep = dot_pos.get(f"c_eye.{side_tag}")
+                if ep is not None:
+                    ex, ey = ep
+                    rx, ry = 13.0 * s, 6.0 * s
+                    almond = [(ex + rx * math.cos(a), ey + ry * math.sin(a))
+                              for a in [math.radians(k * 20) for k in range(18)]]
+                    _stroke_strip(almond, 1.1 * s, guide_col, closed=True)
+                    brow = [(ex + rx * 1.15 * math.cos(math.radians(a)),
+                             ey + 18.0 * s + 3.5 * s * math.sin(math.radians(a)))
+                            for a in (155, 130, 105, 80, 55, 25)]
+                    _stroke_strip(brow, 1.2 * s, guide_col, closed=False)
+            eye_l, eye_r = dot_pos.get("c_eye.L"), dot_pos.get("c_eye.R")
+            jaw_p = dot_pos.get("c_jaw")
+            if eye_l and eye_r:
+                nx = 0.5 * (eye_l[0] + eye_r[0])
+                ny_top = 0.5 * (eye_l[1] + eye_r[1]) + 2.0 * s
+                ny_bot = (jaw_p[1] + 24.0 * s) if jaw_p else (ny_top - 26.0 * s)
+                _stroke_strip([(nx, ny_top), (nx - 2.5 * s, ny_bot + 2 * s),
+                               (nx, ny_bot), (nx + 2.5 * s, ny_bot + 2 * s)], 1.1 * s, guide_col)
+            if jaw_p:
+                jx, jy = jaw_p
+                mw = 18.0 * s
+                mouth = [(jx - mw, jy + 13.0 * s), (jx - mw * 0.45, jy + 10.5 * s),
+                         (jx, jy + 10.0 * s), (jx + mw * 0.45, jy + 10.5 * s), (jx + mw, jy + 13.0 * s)]
+                _stroke_strip(mouth, 1.2 * s, guide_col)
+            # Crisp micro-labels beside each face dot (outward for L/R eye columns, centered for head/jaw)
+            lbl_col = (0.78, 0.78, 0.78, 0.85)
+            blf.size(FONT, 8.0 * s)
+            for nm, (dx, dy) in dot_pos.items():
+                base = picker.base_of(nm)
+                side = picker.side_of(nm)
+                tag = {"eyelid_upper": "Up", "eye": "Eye", "eyelid_lower": "Lo",
+                       "head": "Head", "jaw": "Jaw"}.get(base)
+                if not tag:
+                    continue
+                tw, th = blf.dimensions(FONT, tag)
+                if side == "L":
+                    _text(dx + 8.5 * s, dy - th * 0.45, tag, 8.0 * s, lbl_col)
+                elif side == "R":
+                    _text(dx - 8.5 * s - tw, dy - th * 0.45, tag, 8.0 * s, lbl_col)
+                elif base == "head":
+                    _text(dx, dy + 11.0 * s, tag, 8.0 * s, lbl_col, center=True)
+                elif base == "jaw":
+                    _text(dx, dy - 12.0 * s, tag, 8.0 * s, lbl_col, center=True)
         # Dots: dimmed ones (the limb's unused mode) first, then live ones, the hovered one last.
         for d, cx, cy in self.dim:
             _fill(_shape(d.kind, cx, cy, d.r * s), (*picker.COLORS[d.side], 0.22))
@@ -349,6 +448,8 @@ class View:
             footer_top = y0 + (picker.FOOT + picker.PAD) * s + 2 * s
             other_dots = [(p.dot[1], p.dot[2], p.dot[0].r * s) for idx, p in enumerate(self.parts)
                           if idx != hover and p.dot is not None]
+            other_dots += [(ox, oy, od.r * s) for od, ox, oy in self.dim]
+            pad_d = 3.5 * s
 
             def _clamp_box(px_l, py_b):
                 px_l = min(max(px_l, x0 + 2 * s), x0 + w - bw_t - 2 * s)
@@ -357,20 +458,33 @@ class View:
 
             def _overlaps(px_l, py_b):
                 hits = 0
+                # Also avoid covering the hovered dot itself
+                if (px_l - d.r * s - 2 * s <= cx <= px_l + bw_t + d.r * s + 2 * s
+                        and py_b - d.r * s - 2 * s <= cy <= py_b + bh_t + d.r * s + 2 * s):
+                    hits += 10
                 for ox, oy, orad in other_dots:
-                    if (px_l - orad <= ox <= px_l + bw_t + orad) and (py_b - orad <= oy <= py_b + bh_t + orad):
+                    if (px_l - orad - pad_d <= ox <= px_l + bw_t + orad + pad_d
+                            and py_b - orad - pad_d <= oy <= py_b + bh_t + orad + pad_d):
                         hits += 1
                 return hits
 
+            gap_y = d.r * s + 7 * s
+            gap_x = d.r * s + 8 * s
             cands = [
-                _clamp_box(cx - bw_t / 2, cy + d.r * s + 7 * s),   # above
-                _clamp_box(cx - bw_t / 2, cy - d.r * s - bh_t - 7 * s),  # below
-                _clamp_box(cx + d.r * s + 8 * s, cy - bh_t / 2),   # right
-                _clamp_box(cx - d.r * s - bw_t - 8 * s, cy - bh_t / 2),  # left
+                _clamp_box(cx - bw_t / 2, cy + gap_y),                      # above
+                _clamp_box(cx - bw_t / 2, cy - bh_t - gap_y),               # below
+                _clamp_box(cx + gap_x, cy - bh_t / 2),                      # right
+                _clamp_box(cx - bw_t - gap_x, cy - bh_t / 2),               # left
+                _clamp_box(cx + gap_x, cy + gap_y),                         # top-right
+                _clamp_box(cx - bw_t - gap_x, cy + gap_y),                  # top-left
+                _clamp_box(cx + gap_x, cy - bh_t - gap_y),                  # bottom-right
+                _clamp_box(cx - bw_t - gap_x, cy - bh_t - gap_y),           # bottom-left
+                _clamp_box(x0 + (w - bw_t) / 2, header_bottom - bh_t),      # clean top banner
+                _clamp_box(x0 + (w - bw_t) / 2, footer_top),                # clean bottom banner
             ]
-            # Prefer zero-overlap candidates (above first if clear, else below/side)
+            # Pick candidate with fewest overlapping dots, breaking ties by proximity to hovered dot.
             bx, by = min(cands, key=lambda pos: (_overlaps(pos[0], pos[1]),
-                                                 0 if pos[1] + bh_t <= header_bottom else 1))
+                                                 math.hypot(pos[0] + bw_t / 2 - cx, pos[1] + bh_t / 2 - cy)))
             _fill(_round_rect(bx, by, bw_t, bh_t, 4 * s), (0.067, 0.067, 0.067, 0.95))
             _text(bx + 5 * s, by + 4 * s, label, 9.5 * s, TEXT)
         gpu.state.blend_set("NONE")

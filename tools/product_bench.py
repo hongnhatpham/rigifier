@@ -287,30 +287,36 @@ def suite_a_real_humanoids():
             mp_imgs = []
             short_nm = {"male_stylized": "STYLIZED", "male_realistic": "REALISTIC", "goblin": "GOBLIN",
                         "kk_rogue_hooded": "ROGUE", "q_knight_male": "KNIGHT", "oga_bartender": "BARTENDER"}[name]
-            # Capture rest edge lengths on main body mesh for honest skin-stretch reporting in Suite A
-            body_a = max(meshes, key=lambda o: len(o.data.vertices))
-            ed_a = np.empty(len(body_a.data.edges) * 2, np.int64)
-            body_a.data.edges.foreach_get("vertices", ed_a)
-            ed_a = ed_a.reshape(-1, 2)
+            # Capture rest edge lengths across ALL skinned meshes for honest skin-stretch reporting in Suite A
+            edge_meshes = []
+            for om in meshes:
+                if len(om.data.edges):
+                    ed_m = np.empty(len(om.data.edges) * 2, np.int64)
+                    om.data.edges.foreach_get("vertices", ed_m)
+                    edge_meshes.append((om, ed_m.reshape(-1, 2)))
             def _a_elens():
                 dg_a = bpy.context.evaluated_depsgraph_get()
-                ev_a = body_a.evaluated_get(dg_a)
-                me_a = ev_a.to_mesh()
-                co_a = np.empty(len(me_a.vertices) * 3)
-                me_a.vertices.foreach_get("co", co_a)
-                mw_a = np.array(ev_a.matrix_world)
-                pts_a = co_a.reshape(-1, 3) @ mw_a[:3, :3].T + mw_a[:3, 3]
-                ev_a.to_mesh_clear()
-                return np.linalg.norm(pts_a[ed_a[:, 1]] - pts_a[ed_a[:, 0]], axis=1)
+                parts_l = []
+                for om, ed_m in edge_meshes:
+                    ev_a = om.evaluated_get(dg_a)
+                    me_a = ev_a.to_mesh()
+                    co_a = np.empty(len(me_a.vertices) * 3)
+                    me_a.vertices.foreach_get("co", co_a)
+                    mw_a = np.array(ev_a.matrix_world)
+                    pts_a = co_a.reshape(-1, 3) @ mw_a[:3, :3].T + mw_a[:3, 3]
+                    ev_a.to_mesh_clear()
+                    if len(pts_a) > int(ed_m.max()):
+                        parts_l.append(np.linalg.norm(pts_a[ed_m[:, 1]] - pts_a[ed_m[:, 0]], axis=1))
+                return np.concatenate(parts_l) if parts_l else np.ones(1)
             measure.apply_pose(rig, "rest")
             rest_el_a = np.maximum(_a_elens(), 1e-6)
             worst_pm, worst_st = 0.0, 1.0
-            for ptag in ("arms_up", "squat", "twist"):
+            for ptag in ("arms_up", "reach", "squat", "twist"):
                 measure.apply_pose(rig, ptag)
                 sr_a = _a_elens() / rest_el_a
                 worst_pm = max(worst_pm, float((sr_a > 2.5).mean() * 1000.0))
                 worst_st = max(worst_st, float(sr_a.max()))
-                if name not in ("male_stylized", "goblin"):
+                if ptag != "reach" and name not in ("male_stylized", "goblin"):
                     mp_p = os.path.join(tmp, f"{name}_{ptag}.png")
                     _render_char(rig, meshes, mp_p, view="three", res=420)
                     mp_imgs.append(bl._label(bl._load(mp_p), f"{short_nm} {ptag.replace('_', ' ')}"))
@@ -325,8 +331,7 @@ def suite_a_real_humanoids():
         # Relative-to-height precision bar: <= 0.055 permille of height (< 0.1 mm on a 1.8 m human)
         drift_rel_pm = round(drift_mm / (h * 1000.0) * 1000.0, 4)  # permille of height
         snap_rel_pm = round(max_snap_mm / (h * 1000.0) * 1000.0, 4)
-        stretch_ok = (pose_stretch is None or name in ("oga_bartender", "kk_rogue_hooded")
-                      or pose_stretch["max_stretched_permille"] <= 5.0)
+        stretch_ok = (pose_stretch is None or pose_stretch["max_stretched_permille"] <= 2.5)
         ok = (
             wstats["unweighted"] == 0
             and wstats["max_influences"] <= 4
@@ -523,7 +528,19 @@ def suite_b_face_and_hand_macros():
     bpy.context.view_layer.update()
     additive_deg = _bone_turn_deg(rig, "index_01.L", q_fist)
     pb["c_index_01.L"].rotation_euler = (0.0, 0.0, 0.0)
+    # Negative fist=-0.5 must NOT hyperextend middle/distal finger joints backwards!
+    pb["c_hand_pose.L"]["fist"] = -0.5
+    rig.update_tag()
+    bpy.context.view_layer.update()
+    neg_fist_mid_deg = _bone_turn_deg(rig, "index_02.L")
     pb["c_hand_pose.L"]["fist"] = 0.0
+    # Manual over-rotation on an individual finger control must be clamped by LIMIT_ROTATION
+    pb["c_index_02.L"].rotation_mode = "XYZ"
+    pb["c_index_02.L"].rotation_euler = (math.radians(-150.0), 0.0, 0.0)
+    rig.update_tag()
+    bpy.context.view_layer.update()
+    manual_limit_deg = _bone_turn_deg(rig, "index_02.L")
+    pb["c_index_02.L"].rotation_euler = (0.0, 0.0, 0.0)
 
     # Spread 1.0 (measure index+pinky+thumb angles AND actual mesh splay; shoot from side so splayed fingers face camera!)
     pb["c_hand_pose.L"]["spread"] = 1.0
@@ -547,6 +564,43 @@ def suite_b_face_and_hand_macros():
         and any(g.group in face_gids and g.weight > 0.01 for g in v.groups)
     )
 
+    # Repin crease-tracking proof: move knee.L up by 3% of height, run apply_joints, and verify
+    # the thigh/shin weight transition actually shifts along the leg to track the new joint pivot
+    # (proves repin transports blend zones instead of freezing old weights).
+    def _knee_crease_z():
+        tg = body.vertex_groups["thigh.L"].index
+        sg = body.vertex_groups["shin.L"].index
+        zs = []
+        for v in body.data.vertices:
+            wt = ws = 0.0
+            for g in v.groups:
+                if g.group == tg:
+                    wt = g.weight
+                elif g.group == sg:
+                    ws = g.weight
+            if wt + ws > 0.5 and 0.25 <= ws / (wt + ws) <= 0.75:
+                zs.append((body.matrix_world @ v.co).z)
+        return float(np.mean(zs)) if zs else 0.0
+
+    pb["c_hand_pose.L"]["spread"] = 0.0
+    rig.update_tag()
+    bpy.context.view_layer.update()
+    z_cr0 = _knee_crease_z()
+    j_kn0 = (rig.matrix_world @ rig.data.bones["shin.L"].head_local).z
+    dz_k = 0.03 * h
+    bpy.context.view_layer.objects.active = rig
+    bpy.ops.object.mode_set(mode="EDIT")
+    eb_b = rig.data.edit_bones
+    eb_b["thigh.L"].tail.z += dz_k
+    eb_b["shin.L"].head.z += dz_k
+    bpy.ops.object.mode_set(mode="OBJECT")
+    pipeline.apply_joints(bpy.context, rig)
+    z_cr1 = _knee_crease_z()
+    j_kn1 = (rig.matrix_world @ rig.data.bones["shin.L"].head_local).z
+    repin_joint_dz_mm = round((j_kn1 - j_kn0) * 1000.0, 1)
+    repin_crease_dz_mm = round((z_cr1 - z_cr0) * 1000.0, 1)
+    repin_crease_track_pct = round(100.0 * (z_cr1 - z_cr0) / max(j_kn1 - j_kn0, 1e-6), 1)
+
     ok = (
         blink_deg >= 18.0
         and blink_mesh_gap_close_pct >= 25.0
@@ -554,16 +608,19 @@ def suite_b_face_and_hand_macros():
         and wink_r_deg < 0.5
         and jaw_deg >= 22.0
         and jaw_cheek_max_stretch <= 2.0
-        and 220.0 <= fist_index_deg <= 275.0
-        and fist_clamped_deg <= 275.0
+        and 250.0 <= fist_index_deg <= 290.0
+        and fist_clamped_deg <= 290.0
         and fist_thumb_deg >= 60.0
-        and fist_closure_pct >= 55.0
+        and fist_closure_pct >= 62.0
         and fist_no_palm_clip
         and additive_deg >= 20.0
+        and neg_fist_mid_deg <= 12.0
+        and manual_limit_deg <= 118.0
         and spread_deg >= 30.0
         and spread_thumb_deg >= 15.0
         and spread_splay_pct >= 20.0
         and bleed_verts == 0
+        and repin_crease_track_pct >= 65.0
     )
     res = {
         "ok": ok,
@@ -580,10 +637,15 @@ def suite_b_face_and_hand_macros():
         "fist_worst_tip_back_mm": worst_tip_back_mm,
         "fist_no_palm_clip": fist_no_palm_clip,
         "additive_on_fist_deg": additive_deg,
+        "neg_fist_mid_back_deg": neg_fist_mid_deg,
+        "manual_limit_clamped_deg": manual_limit_deg,
         "spread_idx_pinky_deg": spread_deg,
         "spread_thumb_deg": spread_thumb_deg,
         "spread_mesh_splay_pct": spread_splay_pct,
         "face_weight_bleed_below_neck": bleed_verts,
+        "repin_knee_joint_dz_mm": repin_joint_dz_mm,
+        "repin_knee_crease_dz_mm": repin_crease_dz_mm,
+        "repin_crease_track_pct": repin_crease_track_pct,
     }
     print("[bench] B face_hand", json.dumps(res), flush=True)
     return res
@@ -1512,7 +1574,7 @@ rig.update_tag()
 bpy.context.view_layer.update()
 r_err = rest_err_mm(rig)
 report["humanoid"] = {
-    "ok": (not rigifier_loaded and sim and val and 215.0 <= fist_deg <= 275.0 and thumb_deg >= 60.0 and blink_deg >= 18.0 and ankle_mm >= 10.0 and r_err < 0.1),
+    "ok": (not rigifier_loaded and sim and val and 250.0 <= fist_deg <= 290.0 and thumb_deg >= 60.0 and blink_deg >= 18.0 and ankle_mm >= 10.0 and r_err < 0.1),
     "drivers": nd, "all_simple": sim, "all_valid": val,
     "fist_index_deg": fist_deg, "fist_thumb_deg": thumb_deg, "blink_deg": blink_deg,
     "foot_roll_ankle_mm": ankle_mm, "rest_drift_mm": r_err,
@@ -1591,7 +1653,8 @@ def run_suite_g_godot_engine():
         ("khronos_fox_native", os.path.join(OUT, "khronos_fox_godot.glb"),
          {"min_bones": 40}),
         ("khronos_fox_cm_to_metres", os.path.join(OUT, "khronos_fox_cm_godot.glb"),
-         {"min_bones": 40, "expect_height_m": (0.75, 0.85), "expect_skel_world_h_m": (0.68, 0.74), "expect_disp_m": (0.28, 0.33)}),
+         {"min_bones": 40, "expect_height_m": (0.75, 0.85), "expect_skel_local_h_m": (0.68, 0.74),
+          "expect_skel_world_h_m": (0.68, 0.74), "expect_unit_scale": True, "expect_disp_m": (0.28, 0.33)}),
     ]
     out = {}
     all_good = True
@@ -1621,10 +1684,17 @@ def run_suite_g_godot_engine():
             lo_h, hi_h = req["expect_height_m"]
             h_m = parsed.get("aabb_size_m", [0, 0, 0])[1]
             ok &= (lo_h <= h_m <= hi_h)
+        if "expect_skel_local_h_m" in req:
+            lo_sl, hi_sl = req["expect_skel_local_h_m"]
+            sl_m = parsed.get("skeleton_local_height_m", 0.0)
+            ok &= (lo_sl <= sl_m <= hi_sl)
         if "expect_skel_world_h_m" in req:
             lo_s, hi_s = req["expect_skel_world_h_m"]
             sh_m = parsed.get("skeleton_world_height_m", 0.0)
             ok &= (lo_s <= sh_m <= hi_s)
+        if req.get("expect_unit_scale"):
+            sc = parsed.get("skeleton_scale", [0, 0, 0])
+            ok &= all(abs(float(v) - 1.0) <= 1e-3 for v in sc)
         if "expect_disp_m" in req:
             lo_d, hi_d = req["expect_disp_m"]
             dm = parsed.get("max_bone_displacement_m", 0.0)

@@ -2763,12 +2763,36 @@ def _swing(W, P, T, rig, names, mask):
         hang = np.degrees(np.arcsin(np.clip(-d[2] / Lb, -1, 1)))
         fade = float(np.clip((hang - SWING_HANG[0]) / (SWING_HANG[1] - SWING_HANG[0]), 0.0, 1.0))
         fade = fade * fade * (3 - 2 * fade)
-        if fade <= 0.0:
-            continue
         arm = np.array([k in ARM_BONES and n.endswith(f".{s}") for k, n in zip(kinds, names)])
         # Only the spine chain and this arm's clavicle: neck, head (a hunched creature's jaw by the
         # shoulder), parts, props and the other arm keep their weights, as the legs do.
         torso = np.array([k in SWING_TORSO or n == f"clavicle.{s}" for k, n in zip(kinds, names)])
+        # A-pose shoulders (30..66 deg hang): raising overhead still bends ~120 deg across one joint,
+        # which pinches a 2-bone LBS blend (cos 60 = 0.50). Split existing clavicle/upperarm overlap
+        # in place through the halfway helper without expanding the blend zone: same mean turn angle f,
+        # 50% more volume at the crease, zero armpit boundary shift.
+        apose_fade = float(np.clip((hang - 38.0) / 18.0, 0.0, 1.0))
+        apose_fade = apose_fade * apose_fade * (3 - 2 * apose_fade) * (1.0 - fade)
+        if apose_fade > 0.0:
+            ua = W[:, u]
+            tv = W[:, torso].sum(1)
+            mix = mask & (ua > 0.04) & (tv > 0.04)
+            if mix.any():
+                mi = np.flatnonzero(mix)
+                rows_a = W[mi]
+                mass_a = ua[mi] + tv[mi]
+                fa = ua[mi] / np.maximum(mass_a, 1e-12)
+                tw_a = rows_a[:, torso]
+                ts_a = tw_a.sum(1, keepdims=True)
+                sh_a = np.where(ts_a > 1e-9, tw_a / np.maximum(ts_a, 1e-12), 0.0)
+                new_a = rows_a.copy()
+                new_a[:, torso] = sh_a * (mass_a * (1.0 - fa) ** 2)[:, None]
+                new_a[:, h] += mass_a * 2.0 * fa * (1.0 - fa)
+                new_a[:, u] = mass_a * fa * fa
+                W[mi] = apose_fade * new_a + (1.0 - apose_fade) * rows_a
+                total |= mix
+        if fade <= 0.0:
+            continue
         a, t = W[:, arm].sum(1), W[:, torso].sum(1)
         x = ((P - J) @ d) / (Lb * Lb)
         r = np.linalg.norm(P - J, axis=1)
@@ -2949,29 +2973,14 @@ def _undo_leave(undo):
             m.show_viewport, m.show_render = viewport, render
 
 
-def _creature_branch_key(name):
-    """Identify the logical chain/limb branch of a creature bone (e.g. 'leg1_03.L' -> 'leg1.L',
-    'tentacle_03_08' -> 'tentacle_03', 'abdomen_02' -> 'abdomen') so each radial tentacle stays
-    its own branch and cross-branch bleed pruning never steps along a single long chain."""
-    stem, dot, side = name.partition(".")
-    parts = stem.split("_")
-    if len(parts) > 1 and parts[-1] in ("foot", "toe", "hand", "ik", "fk"):
-        parts.pop()
-    if len(parts) > 1 and parts[-1].isdigit():
-        parts.pop()
-    base = "_".join(parts)
-    return f"{base}{dot}{side}" if dot else base
-
-
-def _prune_creature_cross_bleed(W, rig, names):
-    """Strip faint bone-heat bleed between distant skeleton branches on non-humanoid creatures
-    (e.g. spider abdomen bleeding onto a rear leg claw tip, or mandible bleeding onto leg1)
-    while preserving smooth multi-segment blending along the same chain/tentacle."""
+def _creature_branches(rig, names):
+    """Assign each deform bone a purely topological branch ID from the skeleton tree (zero bone-name
+    dependence, so renamed user bones produce identical grouping): every root or multi-child hub bone
+    starts distinct branches for each of its children, and unbranched chains share one branch ID."""
     n = len(names)
-    if n < 2 or len(W) == 0:
-        return
     idx = {nm: i for i, nm in enumerate(names)}
-    adj = [[] for _ in range(n)]
+    parent = [-1] * n
+    children = [[] for _ in range(n)]
     for i, nm in enumerate(names):
         b = rig.data.bones.get(nm)
         p = b.parent if b is not None else None
@@ -2979,8 +2988,44 @@ def _prune_creature_cross_bleed(W, rig, names):
             p = p.parent
         if p is not None:
             j = idx[p.name]
-            adj[i].append(j)
-            adj[j].append(i)
+            parent[i] = j
+            children[j].append(i)
+    branches = [-1] * n
+    next_id = 0
+    # Top-down traversal from roots: an unbranched child continues its parent's chain unless
+    # the parent is a root or hub (>= 2 children), in which case each child starts its own branch.
+    roots = [i for i in range(n) if parent[i] < 0]
+    queue = list(roots)
+    for r in roots:
+        branches[r] = next_id
+        next_id += 1
+    for u in queue:
+        kids = children[u]
+        is_hub = (parent[u] < 0) or (len(kids) >= 2)
+        for v in kids:
+            if is_hub:
+                branches[v] = next_id
+                next_id += 1
+            else:
+                branches[v] = branches[u]
+            queue.append(v)
+    return branches, parent, children
+
+
+def _prune_creature_cross_bleed(W, rig, names):
+    """Strip faint bone-heat bleed between distant skeleton branches on non-humanoid creatures
+    (e.g. spider abdomen bleeding onto a rear leg claw tip, or mandible bleeding onto leg1)
+    using pure skeleton topology (invariant to bone renames) and a smooth continuous vertex-weight
+    compatibility score (zero step/jump when dominant bones swap)."""
+    n = len(names)
+    if n < 2 or len(W) == 0:
+        return
+    branches, parent, children = _creature_branches(rig, names)
+    adj = [[] for _ in range(n)]
+    for i in range(n):
+        if parent[i] >= 0:
+            adj[i].append(parent[i])
+            adj[parent[i]].append(i)
     dist = np.full((n, n), 99, dtype=np.int32)
     for src in range(n):
         dist[src, src] = 0
@@ -2991,31 +3036,31 @@ def _prune_creature_cross_bleed(W, rig, names):
                 if dist[src, v] > du:
                     dist[src, v] = du
                     q.append(v)
-    branches = [_creature_branch_key(nm) for nm in names]
     branch_counts = {}
     for br in branches:
         branch_counts[br] = branch_counts.get(br, 0) + 1
-    is_long_chain = np.array([branch_counts[br] >= 7 for br in branches], dtype=bool)
-    same_branch = np.array([[branches[i] == branches[j] for j in range(n)] for i in range(n)], dtype=bool)
-    dom = np.argmax(W, axis=1)
-    dmat = dist[dom]
-    same = same_branch[dom]
-    long_c = is_long_chain[dom][:, None]
-    # Cross-branch: smoothly fade out distant branch bleed instead of a hard cliff (prevents weight ledges).
-    # Long smooth tentacles/tails (>= 7 segs): never prune 2-hop same-chain neighbors; fade >= 3-hop (< 0.12).
-    # Rigid articulated limbs (<= 6 segs, e.g. spider legs): fade faint 2-hop tip bleed (< 0.15).
-    fade = np.ones_like(W)
-    m_x2 = (~same) & (dmat == 2)
-    m_x3 = (~same) & (dmat >= 3)
-    m_sl = same & long_c & (dmat >= 3)
-    m_ss2 = same & (~long_c) & (dmat == 2)
-    m_ss3 = same & (~long_c) & (dmat >= 3)
-    fade[m_x2] = np.clip((W[m_x2] - 0.12) / 0.18, 0.0, 1.0)
-    fade[m_x3] = np.clip((W[m_x3] - 0.20) / 0.25, 0.0, 1.0)
-    fade[m_sl] = np.clip((W[m_sl] - 0.05) / 0.10, 0.0, 1.0)
-    fade[m_ss2] = np.clip((W[m_ss2] - 0.08) / 0.12, 0.0, 1.0)
-    fade[m_ss3] = np.clip((W[m_ss3] - 0.15) / 0.15, 0.0, 1.0)
-    if (fade == 1.0).all():
+    is_hub = np.array([(parent[i] < 0) or (len(children[i]) >= 2) for i in range(n)], dtype=bool)
+    is_long = np.array([branch_counts[br] >= 7 for br in branches], dtype=bool)
+    same_br = np.array([[branches[i] == branches[j] for j in range(n)] for i in range(n)], dtype=bool)
+    # Conflict matrix: 1.0 when two non-hub bones belong to DIFFERENT branches (e.g. spider leg1 vs
+    # leg2 or abdomen vs leg4 claw), or are far apart along a chain (>= 2 hops on rigid articulated
+    # limbs, >= 3 hops on long smooth tentacles). Hub-to-branch sockets have 0 conflict, so legitimate
+    # body-to-leg blends stay 100% intact while cross-branch bleed fades smoothly with C0 continuity.
+    conflict_mat = np.zeros((n, n), dtype=np.float64)
+    non_hub_pair = (~is_hub[:, None]) & (~is_hub[None, :])
+    conflict_mat[non_hub_pair & (~same_br) & (dist >= 2)] = 1.0
+    conflict_mat[same_br & (~is_long[:, None]) & (dist >= 2)] = 0.75
+    conflict_mat[same_br & is_long[:, None] & (dist >= 3)] = 0.75
+    W_sum = np.maximum(W.sum(axis=1, keepdims=True), 1e-12)
+    W_norm = W / W_sum
+    # Continuous per-(vertex, bone) conflict mass from incompatible bones on the same vertex
+    conflict = np.clip(W_norm @ conflict_mat, 0.0, 1.0)
+    # Only fade when incompatible bones carry real weight (>= 0.20) AND this bone is weak (< 0.42).
+    # Smooth ramp in both conflict and weight -> C0 continuous across every boundary (zero jumps).
+    c_strength = np.clip((conflict - 0.15) / 0.25, 0.0, 1.0)
+    w_keep = np.clip((W_norm - 0.22) / 0.20, 0.0, 1.0)
+    fade = 1.0 - c_strength * (1.0 - w_keep)
+    if (fade >= 0.9999).all():
         return
     W *= fade
     s = W.sum(axis=1, keepdims=True)
