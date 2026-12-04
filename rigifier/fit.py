@@ -680,7 +680,7 @@ def _cap_influences(W, k):
     return out
 
 
-def untear(V, T, W, rig, names, mask, extra_poses=(), max_influences=None, ignore_collapse=None, tear=TEAR):
+def untear(V, T, W, rig, names, mask, extra_poses=(), max_influences=None, ignore_collapse=None, tear=TEAR, allow_collapse=False):
     """Ease weight jumps that would tear, in place, on the points in `mask`: wherever an edge
     stretches past TEAR times its rest length in a check pose, both ends move toward each other's
     weights, round after round, until no edge does. Equal weights cannot stretch an edge, so the
@@ -724,7 +724,7 @@ def untear(V, T, W, rig, names, mask, extra_poses=(), max_influences=None, ignor
         # between them (a robot's plates folded flat when their jumps were eased).
         at = np.zeros(len(V), bool)
         at[u] = True
-        tri = Tm_col[at[Tm_col].any(1)]
+        tri = Tm_col[at[Tm_col].any(1)] if not allow_collapse else np.zeros((0, 3), dtype=np.int64)
         if len(tri):
             vt, lt = np.unique(tri, return_inverse=True)
             lt = lt.reshape(-1, 3)

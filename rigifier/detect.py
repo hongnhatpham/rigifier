@@ -840,8 +840,9 @@ def detect(V, T, fingers=True):
                 float(np.linalg.norm(side_joints[s]["shoulder"] - side_joints[s]["hand_end"]))
                 for s in side_joints
             )
-            if not all(v is not None for v in pa.values()) and (sil_asym > 0.15 * H or min_sil_arm < 0.18 * H):
-                pa_scan = {s: v if v is not None else _piece_arm(b, 1 if s == "L" else -1, cx, tips[s], scan_all=True)
+            broken_low = any(side_joints[s]["shoulder"][2] < b.zmin + 0.45 * H for s in side_joints)
+            if not all(v is not None for v in pa.values()) and (sil_asym > 0.15 * H or min_sil_arm < 0.18 * H or broken_low):
+                pa_scan = {s: v if v is not None else _piece_arm(b, 1 if s == "L" else -1, cx, tips[s], scan_all=True, allow_hand_ext=broken_low)
                            for s, v in pa.items()}
                 if all(v is not None for v in pa_scan.values()):
                     ls = [float(np.linalg.norm(v[1] - v[0])) for v in pa_scan.values()]
@@ -850,14 +851,14 @@ def detect(V, T, fingers=True):
                         pa = pa_scan
             # Accept symmetric piece arms when the silhouette's chain is a stub on both sides
             # (walked in from the hand, it stopped where the arm met the trunk) OR when the left and
-            # right silhouette arms strongly disagree (e.g. a hat/cape/staff misled one side) while
-            # the mirrored arm pieces are longer and symmetric.
+            # right silhouette arms strongly disagree (e.g. a hat/cape/staff misled one side) OR when
+            # a silhouette shoulder fell below 45% of height (a low stub on hanging arms).
             stub = all(v is not None and np.linalg.norm(side_joints[s]["shoulder"] - side_joints[s]["hand_end"])
                        < 0.5 * np.linalg.norm(v[1] - v[0]) for s, v in pa.items())
             broken_asym = (all(v is not None for v in pa.values()) and sil_asym > 0.15 * H
                            and all(np.linalg.norm(side_joints[s]["shoulder"] - side_joints[s]["hand_end"])
                                    < 0.70 * np.linalg.norm(v[1] - v[0]) for s, v in pa.items()))
-            if stub or broken_asym:
+            if stub or broken_asym or (broken_low and all(v is not None for v in pa.values())):
                 side_joints = {s: _arm(b, s, 1 if s == "L" else -1, cx, c, tips[s], armpits[s], neck_base_z, fingers,
                                        traced=pa[s]) for s in side_joints}
                 for s, v in pa.items():
@@ -2415,7 +2416,7 @@ def _walled(P, p, r):
     return True
 
 
-def _piece_arm(b, sign, cx, tip2, scan_all=False):
+def _piece_arm(b, sign, cx, tip2, scan_all=False, allow_hand_ext=False):
     """An arm posed down that is a piece of its own (not the biggest piece, the trunk), long and
     narrow, its inner end nearer the middle than its outer end: (shoulder, fingertip, [], radius,
     (empty, empty)) in `_trace_arm`'s form, or None. The shoulder is the middle of the piece's inner
@@ -2448,13 +2449,13 @@ def _piece_arm(b, sign, cx, tip2, scan_all=False):
         t = (Q - c0) @ a
         L = float(np.ptp(t))
         rad = float(np.median(np.linalg.norm((Q - c0) - np.outer(t, a), axis=1)))
-        if L < 0.15 * H or rad > 0.25 * L:
+        if L < (0.12 if allow_hand_ext else 0.15) * H or rad > (0.27 if allow_hand_ext else 0.25) * L:
             continue
         ends = [Q[t <= t.min() + 0.08 * L].mean(0), Q[t >= t.max() - 0.08 * L].mean(0)]
         inner, outer = sorted(ends, key=lambda e: abs(e[0] - cx))
         if sign * (outer[0] - cx) < 0:
             continue
-        if scan_all and not (0.45 * H <= inner[2] <= 0.85 * H):
+        if scan_all and not (b.zmin + 0.45 * H <= inner[2] <= b.zmin + 0.85 * H):
             continue
         if abs(outer[0] - cx) - abs(inner[0] - cx) < 0.05 * H or inner[2] < outer[2]:
             continue
@@ -2479,11 +2480,11 @@ def _piece_arm(b, sign, cx, tip2, scan_all=False):
     if len(tb):
         gaps = np.flatnonzero(np.diff(tb) > 0.03 * H)
         end = float(tb[gaps[0]] if len(gaps) else tb[-1])
-    if end > 1.1 * L:
+    if end > (2.6 if allow_hand_ext else 1.1) * L:
         # A hand of its own beyond the piece (an armoured trooper's): where along the line the
         # wrist and fingertip lie is a guess, and its skin tore when guessed.
         return None
-    T = S + L * a
+    T = S + (end if (allow_hand_ext and end > L) else L) * a
     S = S + rad * a  # the joint's middle, a radius in from the piece's end
     # Supply exact mesh vertices of this arm piece vs centerline-trunk pieces using `b._ptri`
     # (never KDTree-snapping across pieces, and never including the opposite arm!).

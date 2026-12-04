@@ -240,17 +240,35 @@ def suite_a_real_humanoids():
         blink_mesh_gap_close_pct = None
         blink_ok = None
         if has_blink:
-            up_vg = body_m.vertex_groups.get("eyelid_upper.L")
-            lo_vg = body_m.vertex_groups.get("eyelid_lower.L")
-            up_vs = [v.index for v in body_m.data.vertices if up_vg and any(g.group == up_vg.index and g.weight > 0.25 for g in v.groups)]
-            lo_vs = [v.index for v in body_m.data.vertices if lo_vg and any(g.group == lo_vg.index and g.weight > 0.25 for g in v.groups)]
+            eye_m, up_vs, lo_vs = None, [], []
+            for om in meshes:
+                up_vg = om.vertex_groups.get("eyelid_upper.L")
+                lo_vg = om.vertex_groups.get("eyelid_lower.L")
+                if not (up_vg and lo_vg):
+                    continue
+                uv = [v.index for v in om.data.vertices if any(g.group == up_vg.index and g.weight > 0.25 for g in v.groups)]
+                lv = [v.index for v in om.data.vertices if any(g.group == lo_vg.index and g.weight > 0.25 for g in v.groups)]
+                if uv and lv:
+                    eye_m, up_vs, lo_vs = om, uv, lv
+                    break
+            def _pts_of_m(om):
+                dg = bpy.context.evaluated_depsgraph_get()
+                ev = om.evaluated_get(dg)
+                me = ev.to_mesh()
+                co = np.empty(len(me.vertices) * 3)
+                me.vertices.foreach_get("co", co)
+                mw = np.array(ev.matrix_world)
+                pts = co.reshape(-1, 3) @ mw[:3, :3].T + mw[:3, 3]
+                ev.to_mesh_clear()
+                return pts
+            pts_eye_rest = _pts_of_m(eye_m) if eye_m is not None else None
             pb["c_head"]["blink"] = 1.0
             rig.update_tag()
             bpy.context.view_layer.update()
             blink_deg = _bone_turn_deg(rig, "eyelid_upper.L")
-            if up_vs and lo_vs:
-                pts_a_blk = _body_pts_a()
-                gap_rest = max(float(pts_a_rest[up_vs, 2].mean() - pts_a_rest[lo_vs, 2].mean()), 1e-6)
+            if eye_m is not None and up_vs and lo_vs:
+                pts_a_blk = _pts_of_m(eye_m)
+                gap_rest = max(float(pts_eye_rest[up_vs, 2].mean() - pts_eye_rest[lo_vs, 2].mean()), 1e-6)
                 gap_blk = float(pts_a_blk[up_vs, 2].mean() - pts_a_blk[lo_vs, 2].mean())
                 blink_mesh_gap_close_pct = round((1.0 - max(gap_blk, 0.0) / gap_rest) * 100.0, 1)
             pb["c_head"]["blink"] = 0.0
@@ -1354,6 +1372,258 @@ def suite_d_real_artist_creatures():
 
     if joint_imgs and posed_imgs:
         bl._save(_stack_rows(bl._row(joint_imgs), bl._row(posed_imgs)), os.path.join(OUT, "real_creatures_sheet.png"))
+
+    # Also test all remaining creature presets (winged, octopus, custom) end-to-end so all 5 presets
+    # in rigifier/modules/presets.py have automated auto-fit, pose, export, and visual verification.
+    def _make_capsule_mesh(name, segs_pts, radii, n_ring=12, n_sub=4):
+        bm = bmesh.new()
+        for pts, rad in zip(segs_pts, radii):
+            pts = [Vector(p) for p in pts]
+            rings = []
+            for k in range(len(pts) - 1):
+                a, b = pts[k], pts[k + 1]
+                for s in range(n_sub if k < len(pts) - 2 else n_sub + 1):
+                    t = s / float(n_sub)
+                    c = a.lerp(b, t)
+                    d = (b - a).normalized()
+                    up = Vector((0, 0, 1)) if abs(d.z) < 0.9 else Vector((1, 0, 0))
+                    u = d.cross(up).normalized()
+                    v = d.cross(u).normalized()
+                    r = rad * (1.0 - 0.35 * ((k + t) / max(len(pts) - 1, 1)))
+                    ring = [bm.verts.new(c + (u * math.cos(2 * math.pi * i / n_ring) + v * math.sin(2 * math.pi * i / n_ring)) * r)
+                            for i in range(n_ring)]
+                    rings.append(ring)
+            for r0, r1 in zip(rings[:-1], rings[1:]):
+                for i in range(n_ring):
+                    bm.faces.new((r0[i], r0[(i + 1) % n_ring], r1[(i + 1) % n_ring], r1[i]))
+            if rings:
+                bm.faces.new(list(reversed(rings[0])))
+                bm.faces.new(rings[-1])
+        me = bpy.data.meshes.new(name)
+        bm.to_mesh(me)
+        bm.free()
+        ob = bpy.data.objects.new(name, me)
+        bpy.context.scene.collection.objects.link(ob)
+        return ob
+
+    def _edge_lens_p(obs):
+        dg = bpy.context.evaluated_depsgraph_get()
+        lens = []
+        for ob in obs:
+            ev = ob.evaluated_get(dg)
+            me = ev.to_mesh()
+            co = np.empty(len(me.vertices) * 3)
+            me.vertices.foreach_get("co", co)
+            mw = np.array(ev.matrix_world)
+            pts = co.reshape(-1, 3) @ mw[:3, :3].T + mw[:3, 3]
+            if len(me.edges):
+                ed = np.empty(len(me.edges) * 2, np.int64)
+                me.edges.foreach_get("vertices", ed)
+                ed = ed.reshape(-1, 2)
+                lens.append(np.linalg.norm(pts[ed[:, 1]] - pts[ed[:, 0]], axis=1))
+            ev.to_mesh_clear()
+        return np.concatenate(lens) if lens else np.ones(1)
+
+    p_joint_imgs, p_posed_imgs = [], []
+    # 1) Winged (Dragon) preset
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    S = 1.6
+    from rigifier.modules import presets as _presets
+    _, w_mods = _presets._winged(0.0, 0.0, 0.0, S, S)
+    segs_w = [[(0.0, 0.30 * S, 0.56 * S), (0.0, -0.32 * S, 0.72 * S)]]
+    rads_w = [0.16 * S]
+    for m in w_mods:
+        if m["kind"] in ("limb", "tentacle"):
+            segs_w.append(m["joints"])
+            rads_w.append(max(float(m.get("radius", 0.04 * S)) * 1.4, 0.04 * S))
+    dragon_ob = _make_capsule_mesh("DragonBody", segs_w, rads_w)
+    # Add a cloth back cape/membrane mesh aligned to the winged cape joints
+    bm_c = bmesh.new()
+    rows_c = []
+    for r in range(6):
+        t = r / 5.0
+        yc = (-0.12 + 0.46 * t) * S
+        zc = (0.68 - 0.42 * t) * S
+        rows_c.append([bm_c.verts.new((-0.18 * S + 0.36 * S * (c_i / 4.0), yc, zc)) for c_i in range(5)])
+    for r0, r1 in zip(rows_c[:-1], rows_c[1:]):
+        for c_i in range(4):
+            bm_c.faces.new((r0[c_i], r0[c_i + 1], r1[c_i + 1], r1[c_i]))
+    me_c = bpy.data.meshes.new("DragonCape")
+    bm_c.to_mesh(me_c); bm_c.free()
+    cape_ob = bpy.data.objects.new("DragonCape", me_c)
+    bpy.context.scene.collection.objects.link(cape_ob)
+    w_meshes = [dragon_ob, cape_ob]
+    w_rig, _ = pipeline.new_custom_rig(bpy.context, w_meshes, preset="winged")
+    bpy.context.scene.frame_set(1); bpy.context.view_layer.update()
+    w_h = float(w_rig["rf_height"])
+    w_drift = _max_drift_mm(bl.rest_drift(w_rig))
+    w_drift_pm = round(w_drift / (w_h * 1000.0) * 1000.0, 4)
+    w_ws = bl.weight_stats(w_meshes)
+    w_sim_ok, w_ndrv = _simple_drivers(w_rig)
+    viz = bl._bone_viz(w_rig, posed=False)
+    pj = os.path.join(tmp, "preset_winged_joints.png")
+    _render_char(w_rig, w_meshes, pj, view="three", res=500)
+    p_joint_imgs.append(bl._label(bl._load(pj), "WINGED REST FIT"))
+    bpy.data.objects.remove(viz, do_unlink=True)
+    w_rest_e = np.maximum(_edge_lens_p(w_meshes), 1e-6)
+    wpb = w_rig.pose.bones
+    for wn in ("c_wing_ik.L", "c_wing_ik.R"):
+        if wn in wpb:
+            m_w = wpb[wn].matrix.copy(); m_w.translation.z += 0.25 * w_h; wpb[wn].matrix = m_w
+            wpb[wn].keyframe_insert("location", frame=1)
+            wpb[wn].location = (0, 0, 0); wpb[wn].keyframe_insert("location", frame=20)
+    if "c_hind_leg_ik.L" in wpb:
+        wpb["c_hind_leg_ik.L"]["roll"] = 0.35
+    tctl_w = parts.primary_control(w_rig, "tail")
+    if tctl_w and tctl_w in wpb:
+        wpb[tctl_w]["curl"] = 0.6
+        wpb[tctl_w].keyframe_insert('["curl"]', frame=1)
+        wpb[tctl_w]["curl"] = -0.3; wpb[tctl_w].keyframe_insert('["curl"]', frame=20)
+    w_rig.update_tag()
+    for o_sim in bpy.data.objects:
+        if o_sim.type == "MESH" and o_sim.get("rf_sim_proxy") == 1:
+            for md in o_sim.modifiers:
+                if md.type == "CLOTH" and md.point_cache:
+                    md.point_cache.frame_start = 1
+                    md.point_cache.frame_end = 20
+                    bpy.context.scene.frame_set(1)
+                    with bpy.context.temp_override(scene=bpy.context.scene, active_object=o_sim, point_cache=md.point_cache):
+                        bpy.ops.ptcache.bake(bake=True)
+    bpy.context.scene.frame_set(1); bpy.context.view_layer.update()
+    w_sr = _edge_lens_p(w_meshes) / w_rest_e
+    w_st = {"stretched_permille": round(float((w_sr > 2.5).mean() * 1000.0), 2), "tears_over_3x": int((w_sr > 3.0).sum()), "worst_stretch": round(float(w_sr.max()), 2)}
+    pp = os.path.join(tmp, "preset_winged_posed.png")
+    _render_char(w_rig, w_meshes, pp, view="three", res=500)
+    p_posed_imgs.append(bl._label(bl._load(pp), "WINGED POSED"))
+    w_want = {}
+    for f in (1, 10, 20):
+        bpy.context.scene.frame_set(f); bpy.context.view_layer.update()
+        w_want[f] = {export.generic_bone_name(b.name): np.array(w_rig.matrix_world @ w_rig.pose.bones[b.name].head)
+                     for b in w_rig.data.bones if b.use_deform}
+    bpy.context.scene.frame_set(1)
+    w_ep = os.path.join(OUT, "winged_dragon_godot.glb")
+    w_lines = export.export(bpy.context, w_rig, "GODOT", w_ep, animations=True, profile="AUTO")
+    w_chk = bl._reimport(w_ep, w_want)
+    w_perr = w_chk.get("pose_error_mm", 99)
+    w_ok = (w_ws["unweighted"] == 0 and w_ws["max_influences"] <= 4 and w_drift_pm <= 0.055 and w_sim_ok
+            and w_st["tears_over_3x"] == 0 and (w_perr / (w_h * 1000.0) * 1000.0) <= 0.055
+            and not w_chk.get("missing_bones") and not any("Humanoid" in ln for ln in w_lines))
+    results["preset_winged"] = {
+        "ok": w_ok, "preset": "winged", "height": round(w_h, 2),
+        "bones": sum(1 for b in w_rig.data.bones if b.use_deform),
+        "drift_mm": w_drift, "drift_permille_h": w_drift_pm, "weights": w_ws,
+        "pose_stretch": w_st, "simple_drivers": w_sim_ok, "drivers": w_ndrv,
+        "godot_export_pose_error_mm": w_perr,
+    }
+    print("[bench] D preset_winged", json.dumps(results["preset_winged"]), flush=True)
+
+    # 2) Octopus preset (6 radial 8-segment Spline-IK tentacles + aim eyes)
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    _, o_mods = _presets._octopus(0.0, 0.0, 0.0, 1.5, 1.5)
+    segs_o = [[(0.0, 0.0, 0.30 * 1.5), (0.0, 0.0, 0.72 * 1.5)]]
+    rads_o = [0.24 * 1.5]
+    for m in o_mods:
+        if m["kind"] == "tentacle":
+            segs_o.append(m["joints"])
+            rads_o.append(0.065 * 1.5)
+    octo_ob = _make_capsule_mesh("OctopusMesh", segs_o, rads_o)
+    o_meshes = [octo_ob]
+    o_rig, _ = pipeline.new_custom_rig(bpy.context, o_meshes, preset="octopus")
+    bpy.context.scene.frame_set(1); bpy.context.view_layer.update()
+    o_h = float(o_rig["rf_height"])
+    o_drift = _max_drift_mm(bl.rest_drift(o_rig))
+    o_drift_pm = round(o_drift / (o_h * 1000.0) * 1000.0, 4)
+    o_ws = bl.weight_stats(o_meshes)
+    o_sim_ok, o_ndrv = _simple_drivers(o_rig)
+    viz = bl._bone_viz(o_rig, posed=False)
+    pj = os.path.join(tmp, "preset_octopus_joints.png")
+    _render_char(o_rig, o_meshes, pj, view="three", res=500)
+    p_joint_imgs.append(bl._label(bl._load(pj), "OCTOPUS REST FIT"))
+    bpy.data.objects.remove(viz, do_unlink=True)
+    o_rest_e = np.maximum(_edge_lens_p(o_meshes), 1e-6)
+    opb = o_rig.pose.bones
+    for k in range(1, 7):
+        tc = parts.primary_control(o_rig, f"tentacle_{k:02d}")
+        if tc and tc in opb and "curl" in opb[tc]:
+            opb[tc]["curl"] = 0.75 if (k % 2 == 1) else -0.45
+            opb[tc].keyframe_insert('["curl"]', frame=1)
+            opb[tc]["curl"] = -0.35 if (k % 2 == 1) else 0.55
+            opb[tc].keyframe_insert('["curl"]', frame=20)
+    o_rig.update_tag(); bpy.context.scene.frame_set(1); bpy.context.view_layer.update()
+    o_sr = _edge_lens_p(o_meshes) / o_rest_e
+    o_st = {"stretched_permille": round(float((o_sr > 2.5).mean() * 1000.0), 2), "tears_over_3x": int((o_sr > 3.0).sum()), "worst_stretch": round(float(o_sr.max()), 2)}
+    pp = os.path.join(tmp, "preset_octopus_posed.png")
+    _render_char(o_rig, o_meshes, pp, view="three", res=500)
+    p_posed_imgs.append(bl._label(bl._load(pp), "OCTOPUS POSED"))
+    o_want = {}
+    for f in (1, 10, 20):
+        bpy.context.scene.frame_set(f); bpy.context.view_layer.update()
+        o_want[f] = {export.generic_bone_name(b.name): np.array(o_rig.matrix_world @ o_rig.pose.bones[b.name].head)
+                     for b in o_rig.data.bones if b.use_deform}
+    bpy.context.scene.frame_set(1)
+    o_ep = os.path.join(OUT, "octopus_preset_godot.glb")
+    o_lines = export.export(bpy.context, o_rig, "GODOT", o_ep, animations=True, profile="AUTO")
+    o_chk = bl._reimport(o_ep, o_want)
+    o_perr = o_chk.get("pose_error_mm", 99)
+    o_ok = (o_ws["unweighted"] == 0 and o_ws["max_influences"] <= 4 and o_drift_pm <= 0.055 and o_sim_ok
+            and o_st["tears_over_3x"] == 0 and (o_perr / (o_h * 1000.0) * 1000.0) <= 0.055
+            and not o_chk.get("missing_bones") and not any("Humanoid" in ln for ln in o_lines))
+    results["preset_octopus"] = {
+        "ok": o_ok, "preset": "octopus", "height": round(o_h, 2),
+        "bones": sum(1 for b in o_rig.data.bones if b.use_deform),
+        "drift_mm": o_drift, "drift_permille_h": o_drift_pm, "weights": o_ws,
+        "pose_stretch": o_st, "simple_drivers": o_sim_ok, "drivers": o_ndrv,
+        "godot_export_pose_error_mm": o_perr,
+    }
+    print("[bench] D preset_octopus", json.dumps(results["preset_octopus"]), flush=True)
+
+    # 3) Custom blank preset + user-added Limb & Tentacle modules
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    cust_ob = _make_capsule_mesh("CustomMech", [
+        [(0.0, 0.0, 0.25), (0.0, 0.0, 1.15)],
+        [(0.18, 0.0, 0.90), (0.45, -0.08, 0.72), (0.68, -0.02, 0.50)],
+        [(0.0, 0.14, 0.45), (0.0, 0.42, 0.40), (0.0, 0.70, 0.28), (0.0, 0.95, 0.18)],
+    ], [0.22, 0.075, 0.055])
+    c_meshes = [cust_ob]
+    c_rig, _ = pipeline.new_custom_rig(bpy.context, c_meshes, preset="custom")
+    parts.save(c_rig, [
+        parts.normalize({"name": "arm", "kind": "limb", "side": "L", "parent": "body", "end_effector": "hand",
+                         "joints": [[0.18, 0.0, 0.90], [0.45, -0.08, 0.72], [0.68, -0.02, 0.50]]}),
+        parts.normalize({"name": "tail", "kind": "tentacle", "side": "", "parent": "body", "handles": 2,
+                         "joints": [[0.0, 0.14, 0.45], [0.0, 0.42, 0.40], [0.0, 0.70, 0.28], [0.0, 0.95, 0.18]]}),
+    ])
+    pipeline.rebuild_parts(bpy.context, c_rig)
+    bpy.context.scene.frame_set(1); bpy.context.view_layer.update()
+    c_h = float(c_rig["rf_height"])
+    c_drift = _max_drift_mm(bl.rest_drift(c_rig))
+    c_drift_pm = round(c_drift / (c_h * 1000.0) * 1000.0, 4)
+    c_ws = bl.weight_stats(c_meshes)
+    c_sim_ok, c_ndrv = _simple_drivers(c_rig)
+    viz = bl._bone_viz(c_rig, posed=False)
+    pj = os.path.join(tmp, "preset_custom_joints.png")
+    _render_char(c_rig, c_meshes, pj, view="three", res=500)
+    p_joint_imgs.append(bl._label(bl._load(pj), "CUSTOM REST FIT"))
+    bpy.data.objects.remove(viz, do_unlink=True)
+    cpb = c_rig.pose.bones
+    if "c_arm_ik.L" in cpb:
+        mc = cpb["c_arm_ik.L"].matrix.copy(); mc.translation.z += 0.20 * c_h; cpb["c_arm_ik.L"].matrix = mc
+    tc_c = parts.primary_control(c_rig, "tail")
+    if tc_c and tc_c in cpb and "curl" in cpb[tc_c]:
+        cpb[tc_c]["curl"] = 0.75
+    c_rig.update_tag(); bpy.context.view_layer.update()
+    pp = os.path.join(tmp, "preset_custom_posed.png")
+    _render_char(c_rig, c_meshes, pp, view="three", res=500)
+    p_posed_imgs.append(bl._label(bl._load(pp), "CUSTOM POSED"))
+    c_ok = (c_ws["unweighted"] == 0 and c_ws["max_influences"] <= 4 and c_drift_pm <= 0.055 and c_sim_ok)
+    results["preset_custom"] = {
+        "ok": c_ok, "preset": "custom", "height": round(c_h, 2),
+        "bones": sum(1 for b in c_rig.data.bones if b.use_deform),
+        "drift_mm": c_drift, "drift_permille_h": c_drift_pm, "weights": c_ws,
+        "simple_drivers": c_sim_ok, "drivers": c_ndrv,
+    }
+    print("[bench] D preset_custom", json.dumps(results["preset_custom"]), flush=True)
+    if p_joint_imgs and p_posed_imgs:
+        bl._save(_stack_rows(bl._row(p_joint_imgs), bl._row(p_posed_imgs)), os.path.join(OUT, "all_presets_sheet.png"))
     return results
 
 
@@ -1717,6 +1987,10 @@ def run_suite_g_godot_engine():
         ("khronos_fox_cm_to_metres", os.path.join(OUT, "khronos_fox_cm_godot.glb"),
          {"min_bones": 40, "expect_height_m": (0.75, 0.85), "expect_skel_local_h_m": (0.68, 0.74),
           "expect_skel_world_h_m": (0.68, 0.74), "expect_unit_scale": True, "expect_disp_m": (0.28, 0.33)}),
+        ("winged_dragon_preset", os.path.join(OUT, "winged_dragon_godot.glb"),
+         {"min_bones": 35}),
+        ("octopus_preset", os.path.join(OUT, "octopus_preset_godot.glb"),
+         {"min_bones": 50}),
     ]
     out = {}
     all_good = True
@@ -1885,6 +2159,14 @@ def main():
     g_ok = rep.get("suite_g_godot_engine_import", {}).get("ok", False) if "g" in want_suites else True
     rep["all_ok"] = bool(a_ok and b_ok and c_ok and d_ok and e_ok and f_ok and g_ok)
     json.dump(rep, open(os.path.join(OUT, "product_bench.json"), "w"), indent=2)
+    # Clean up temporary per-suite render frames and Blender .blend1 backups
+    for td in ("tmp_a", "tmp_b", "tmp_c", "tmp_d"):
+        shutil.rmtree(os.path.join(OUT, td), ignore_errors=True)
+    for b1 in glob.glob(os.path.join(OUT, "*.blend1")):
+        try:
+            os.remove(b1)
+        except OSError:
+            pass
     print("\n=== PRODUCT BENCH SUMMARY ===")
     print(json.dumps({
         "all_ok": rep["all_ok"],

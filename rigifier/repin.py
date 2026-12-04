@@ -56,7 +56,8 @@ def _joint_axis(a_p, a_c):
 
 
 def _pullback_joint(W, V, fit_mask, active_mask, pi, p_cols, ci, c_cols,
-                    ph0, pt0, ph1, pt1, h0, t0, h1, t1, H, is_hip, is_shoulder, side_sign, cx):
+                    ph0, pt0, ph1, pt1, h0, t0, h1, t1, H, is_hip, is_shoulder, side_sign, cx,
+                    w_sig_min=0.070):
     """C-infinity sigmoid pullback with surface-agreement gate for one moved joint."""
     j_shift = float(np.linalg.norm(h1 - h0))
     if j_shift <= 0.002 * H:
@@ -132,7 +133,10 @@ def _pullback_joint(W, V, fit_mask, active_mask, pi, p_cols, ci, c_cols,
         wsum = max(float(np.sum(bw)), 1e-12)
         s0 = float(np.sum(bw * s_old[blend_m]) / wsum)
         std_s = float(np.sqrt(np.sum(bw * (s_old[blend_m] - s0) ** 2) / wsum))
-        w_sig = max(std_s, 0.070 * L_ref)
+        # Gently widen minimum blend width on larger joint moves (> 2.5% H) so coarse meshes
+        # don't fold into a sharp crease cliff when a joint shifts 3-5% of height.
+        t_big = float(np.clip((j_shift / H - 0.025) / 0.010, 0.0, 1.0))
+        w_sig = max(std_s, max(w_sig_min, 0.070 + 0.070 * t_big) * L_ref)
     else:
         s0 = 0.0
         w_sig = 0.095 * L_ref
@@ -319,12 +323,30 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
                 rigid_pieces[int(pc)] = (m, dom, ext)
 
     non_stiff = ~stiff
-    fit_mask = non_stiff.copy()
-    if non_stiff.any():
-        pcs_ns, cnts_ns = np.unique(piece[non_stiff], return_counts=True)
+    # Identify outer garment layers from saved 1-click plan so they move in 100% lockstep
+    # with the body underneath them (preventing body-through-shirt interpenetration on repin).
+    layer_mask = np.zeros(len(Vw), dtype=bool)
+    body_mask = np.zeros(len(Vw), dtype=bool)
+    if (isinstance(parsed_plan, dict)
+            and parsed_plan.get("mesh_key") == mkey
+            and int(parsed_plan.get("n_pieces", -1)) == len(np.unique(piece))):
+        layer_pcs = {int(x) for x in parsed_plan.get("layers", ())}
+        holder_pcs = {int(x) for x in parsed_plan.get("holders", ())}
+        if layer_pcs and (holder_pcs - layer_pcs):
+            lm = np.isin(piece, list(layer_pcs)) & non_stiff
+            bm = np.isin(piece, list(holder_pcs - layer_pcs))
+            if lm.any() and bm.any():
+                layer_mask = lm
+                body_mask = bm
+    active_mask = non_stiff & ~layer_mask
+    W_base_w = W.copy()
+
+    fit_mask = active_mask.copy()
+    if active_mask.any():
+        pcs_ns, cnts_ns = np.unique(piece[active_mask], return_counts=True)
         biggest_pc = int(pcs_ns[int(np.argmax(cnts_ns))])
-        if cnts_ns.max() >= 0.25 * non_stiff.sum():
-            fit_mask = (piece == biggest_pc) & non_stiff
+        if cnts_ns.max() >= 0.25 * active_mask.sum():
+            fit_mask = (piece == biggest_pc) & active_mask
 
     pelv_i = idx.get("pelvis")
     cx = float(new_h[pelv_i, 0]) if pelv_i is not None else 0.0
@@ -377,10 +399,11 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
         if mv_j >= 0.035:
             moved_pairs.append((pi, ci, mv_j))
         did, band = _pullback_joint(
-            W, Vw, fit_mask, non_stiff, pi, p_cols, ci, c_cols,
+            W, Vw, fit_mask, active_mask, pi, p_cols, ci, c_cols,
             old_h[pi], old_t[pi], new_h[pi], new_t[pi],
             old_h[ci], old_t[ci], new_h[ci], new_t[ci],
             H, is_hip, is_shoulder, side_sign, cx,
+            w_sig_min=0.105 if (layer_mask.any() and not coarse) else 0.070,
         )
         if did:
             if band is not None:
@@ -428,8 +451,24 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
                 extra.append({t: fit._turn(sk, t, 2, 65, fit._outward(sk, t))})
         return extra
 
+    def _sync_layers():
+        if not (layer_mask.any() and body_mask.any()):
+            return
+        bi = np.flatnonzero(body_mask)
+        remap = np.full(len(Vw), -1, dtype=np.int64)
+        remap[bi] = np.arange(len(bi))
+        Tb_loc = remap[Tw[body_mask[Tw[:, 0]]]]
+        if not len(Tb_loc):
+            return
+        li = np.flatnonzero(layer_mask)
+        dW_body = W[bi] - W_base_w[bi]
+        dW_lay = skin.transfer(Vw[bi], Tb_loc, dW_body, Vw[li])
+        W_lay = np.maximum(W_base_w[li] + dW_lay, 0.0)
+        rs = W_lay.sum(axis=1, keepdims=True)
+        W[li] = np.where(rs > 1e-12, W_lay / np.maximum(rs, 1e-12), W_base_w[li])
+
     # Stage 3: Shared skin.py refinement (hanging-arm moved-band smoothing, crotch, gown, targeted
-    # mid-limb bleed cap on moved limbs, hands-off-legs, twists, and lining-aware tear easing).
+    # mid-limb bleed cap on moved limbs, hands-off-legs, twists, lockstep layers, and tear easing).
     is_humanoid = "pelvis" in idx and "upperarm.L" in idx
     if is_humanoid:
         segs_now = skin._bone_segments(rig, names)
@@ -441,11 +480,14 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
                 Lu = max(float(np.linalg.norm(du)), 1e-12)
                 if float(np.degrees(np.arcsin(np.clip(-du[2] / Lu, -1.0, 1.0)))) > 40.0:
                     has_hanging_arms = True
-        if moved_band.any() and has_hanging_arms:
-            skin._relax(W, Tw, moved_band & non_stiff, 2, 0.35)
+        if moved_band.any():
+            if coarse and max_move >= 0.032 and not has_hanging_arms:
+                skin._relax(W, Tw, moved_band & active_mask, 5, 0.45)
+            elif has_hanging_arms or (layer_mask.any() and not coarse):
+                skin._relax(W, Tw, moved_band & active_mask, 2, 0.35)
         if moved_hips:
             skin._crotch(W, Vw, Tw, names, H, piece)
-            gown = skin._gown_blend(W, Vw, Tw, piece, rig, names, H, stiff)
+            gown = skin._gown_blend(W, Vw, Tw, piece, rig, names, H, stiff | layer_mask)
         else:
             gown = np.zeros(len(Vw), dtype=bool)
         # Smoothly cap residual parent/neighbor bleed across u in (0.30, 0.78) of moved limbs
@@ -490,14 +532,14 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
                     trig, floor_cap = 0.25, 0.08
                 has_own = W[:, grp].sum(1) >= 0.05
                 u_core = (u > 0.35) & (u < 0.75)
-                core_chk = non_stiff & ~gown & (nb_all == ji) & u_core & has_own
+                core_chk = active_mask & ~gown & (nb_all == ji) & u_core & has_own
                 if core_chk.sum() < 4:
                     continue
                 bs_chk = W[np.ix_(np.flatnonzero(core_chk), bleed)].sum(1) / np.maximum(W[core_chk].sum(1), 1e-12)
                 if float(np.percentile(bs_chk, 90)) <= trig:
                     continue
                 u_band = (u > 0.28) & (u < 0.82)
-                cand = non_stiff & ~gown & (nb_all == ji) & u_band & has_own
+                cand = active_mask & ~gown & (nb_all == ji) & u_band & has_own
                 rc = np.flatnonzero(cand)
                 f_lo = skin._smooth((u[rc] - 0.28) / 0.10)
                 f_hi = skin._smooth((0.82 - u[rc]) / 0.08)
@@ -519,25 +561,27 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
         if moved_forearms:
             skin._twist_ramp(W, Vw, rig, names)
         if moved_upperarms or moved_hips:
-            skin._hands_off_legs(W, names, Tw, non_stiff)
+            skin._hands_off_legs(W, names, Tw, active_mask)
         if moved_upperarms and not coarse:
-            skin._upperarm_twist(W, Vw, rig, names, non_stiff, max_influences)
+            skin._upperarm_twist(W, Vw, rig, names, active_mask, max_influences)
         lining_mask = None
         if moved_band.any() or capped_verts.any():
             if len(Vw) <= 60000:
                 lining_mask = skin._linings(Vw, Tw, segs_now, H)
                 if not lining_mask.any():
                     lining_mask = None
-                fit.untear(Vw, Tw, W, rig, names, non_stiff, ignore_collapse=lining_mask)
+                ease_zone = skin._rings(Tw, (moved_band | capped_verts) & active_mask, 6) & active_mask
+                if ease_zone.any():
+                    fit.untear(Vw, Tw, W, rig, names, ease_zone, ignore_collapse=lining_mask)
                 if moved_hips and "thigh.L" in idx and "thigh.R" in idx:
                     hip_z = 0.5 * (new_h[idx["thigh.L"], 2] + new_h[idx["thigh.R"], 2])
-                    lower_m = non_stiff & (Vw[:, 2] < hip_z + 0.01 * H)
+                    lower_m = ease_zone & (Vw[:, 2] < hip_z + 0.01 * H)
                     if lower_m.any():
                         fit.untear(Vw, Tw, W, rig, names, lower_m, extra_poses=_repin_extra_poses,
                                    ignore_collapse=lining_mask)
             else:
                 # Localized submesh untear around moved joints for dense >60k sculpts
-                zone = skin._rings(Tw, (moved_band | capped_verts) & non_stiff, 4)
+                zone = skin._rings(Tw, (moved_band | capped_verts) & active_mask, 4)
                 tz = Tw[zone[Tw].all(1)]
                 if len(tz):
                     sub_v = np.unique(tz)
@@ -545,20 +589,50 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
                         loc = np.full(len(Vw), -1, dtype=np.int64)
                         loc[sub_v] = np.arange(len(sub_v))
                         Ws = W[sub_v].copy()
-                        fit.untear(Vw[sub_v], loc[tz], Ws, rig, names, non_stiff[sub_v])
+                        fit.untear(Vw[sub_v], loc[tz], Ws, rig, names, active_mask[sub_v])
                         W[sub_v] = Ws
+        _sync_layers()
+        if layer_mask.any() and moved_hips and len(Vw) <= 60000 and "thigh.L" in idx and "thigh.R" in idx:
+            hip_z = 0.5 * (new_h[idx["thigh.L"], 2] + new_h[idx["thigh.R"], 2])
+            lay_lo = layer_mask & (Vw[:, 2] < hip_z + 0.01 * H)
+            if lay_lo.any():
+                fit.untear(Vw, Tw, W, rig, names, lay_lo,
+                           extra_poses=_repin_extra_poses, ignore_collapse=lining_mask)
+        skin._share_twins(W, Vw, piece, 1e-4 * H, names)
     W_pre_clean = W.copy() if (is_humanoid and len(Vw) <= 60000) else None
     W = skin.clean(W, max_influences)
     if is_humanoid and W_pre_clean is not None:
-        cut_chg = (np.abs(W - W_pre_clean).sum(1) > 1e-3) & moved_band if has_hanging_arms else np.zeros(len(Vw), bool)
-        seed = capped_verts | cut_chg
+        cut_chg = (np.abs(W - W_pre_clean).sum(1) > 1e-3) & moved_band
+        seed = (moved_band | capped_verts | cut_chg) & active_mask
         if seed.any():
-            fix_z = skin._rings(Tw, seed, 4) & non_stiff
+            fix_z = skin._rings(Tw, seed, 4) & active_mask
             if fix_z.any():
+                did_post = False
                 for _ in range(2):
-                    e2 = fit.untear(Vw, Tw, W, rig, names, fix_z, ignore_collapse=lining_mask, tear=2.75)
+                    e2 = fit.untear(Vw, Tw, W, rig, names, fix_z,
+                                    extra_poses=_repin_extra_poses if moved_hips else (),
+                                    ignore_collapse=lining_mask, tear=2.75)
                     if not e2:
                         break
+                    did_post = True
+                    W = skin.clean(W, max_influences)
+                # Final-resort heal for stubborn > 3.0x tears on hanging-arm characters where
+                # a single adjacent armpit triangle blocked collapse-guarded untear.
+                if has_hanging_arms:
+                    e3 = fit.untear(Vw, Tw, W, rig, names, fix_z, tear=3.0, allow_collapse=True)
+                    if e3:
+                        did_post = True
+                        W = skin.clean(W, max_influences)
+                if did_post:
+                    _sync_layers()
+                    if layer_mask.any() and moved_hips and "thigh.L" in idx and "thigh.R" in idx:
+                        hip_z = 0.5 * (new_h[idx["thigh.L"], 2] + new_h[idx["thigh.R"], 2])
+                        lay_lo = layer_mask & (Vw[:, 2] < hip_z + 0.01 * H)
+                        if lay_lo.any():
+                            fit.untear(Vw, Tw, W, rig, names, lay_lo,
+                                       extra_poses=_repin_extra_poses,
+                                       tear=3.0, allow_collapse=has_hanging_arms)
+                    skin._share_twins(W, Vw, piece, 1e-4 * H, names)
                     W = skin.clean(W, max_influences)
 
     for ob, off, count in parts_list:
