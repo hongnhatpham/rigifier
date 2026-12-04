@@ -946,7 +946,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None, frozen_plan=No
     rep = SkinReport()
     LININGS.clear()  # per skin, whichever solve (bone heat, the voxel copy) finds them
     from . import repin as _repin
-    _repin.clear_base_cache(rig.name)
+    _repin.clear_base_cache(rig)
     rig["rf_max_weights"] = int(max_influences)
     height = float(rig.get("rf_height", 1.8))
     is_humanoid = "pelvis" in rig.data.bones and "upperarm.L" in rig.data.bones
@@ -1347,6 +1347,8 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
                 ob.vertex_groups.remove(vg)
         _write(ob, Wo, names, keep, max_influences)
         _hook(ob, rig)
+    from . import repin as _repin
+    _repin.record_digest(rig, [ob for ob, _, _ in parts], names)
     return rep.done()
 
 

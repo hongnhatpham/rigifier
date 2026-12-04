@@ -17,7 +17,9 @@ When the user adjusts joints and clicks Apply Joints:
 
 from __future__ import annotations
 
+import hashlib
 import time
+import uuid
 
 import numpy as np
 
@@ -25,16 +27,62 @@ from . import fit, skin
 from .skeleton import ROLE, helper
 
 STRUCTURAL_MOVE = 0.12  # moves >= 12% of height fall back to a full fresh skin.skin() solve
-_BASE_CACHE = {}  # (rig_name, mkey, tuple(names)) -> (base_jpos, {ob_name: W_copy})
+_BASE_CACHE = {}  # (rig_uid, mkey, tuple(names)) -> (base_jpos, base_W, last_applied_W)
 
 
-def clear_base_cache(rig_name=None):
+def _rig_uid(rig) -> str:
+    """Stable per-rig identifier that survives rig renames."""
+    uid = rig.get("rf_uid")
+    if not isinstance(uid, str) or not uid:
+        uid = uuid.uuid4().hex
+        rig["rf_uid"] = uid
+    return uid
+
+
+def clear_base_cache(rig_or_id=None):
     """Clear cached 1-click base weights (called on fresh skin.skin())."""
-    if rig_name is None:
+    if rig_or_id is None:
         _BASE_CACHE.clear()
+        return
+    if isinstance(rig_or_id, str):
+        keys = {rig_or_id}
     else:
-        for k in [k for k in _BASE_CACHE if k[0] == rig_name]:
-            del _BASE_CACHE[k]
+        keys = {rig_or_id.name}
+        uid = rig_or_id.get("rf_uid")
+        if isinstance(uid, str) and uid:
+            keys.add(uid)
+    for k in [k for k in _BASE_CACHE if k[0] in keys]:
+        del _BASE_CACHE[k]
+
+
+def weights_digest(W_dict: dict) -> str:
+    """Quantized SHA-1 digest of deform weight matrices (survives save/reload & rig renames)."""
+    h = hashlib.sha1()
+    for k in sorted(W_dict):
+        arr = np.asarray(W_dict[k], dtype=np.float64)
+        h.update(k.encode("utf-8"))
+        h.update(np.round(arr * 50.0).astype(np.int16).tobytes())
+    return h.hexdigest()
+
+
+def record_digest(rig, objects, names) -> None:
+    """Persist the current deform weight digest on `rig` so hand-painted edits are detected."""
+    from . import pipeline as _pipeline
+    cur = _pipeline._read_deform_weights(objects, names)
+    rig["rf_w_digest"] = weights_digest(cur)
+
+
+def _weights_edited(cur_W: dict, last_W: dict | None, tol: float = 0.015) -> bool:
+    """True when the user modified weights on any mesh since the last Apply Joints write."""
+    if not last_W or set(cur_W.keys()) != set(last_W.keys()):
+        return True
+    for k, Wc in cur_W.items():
+        Wl = last_W.get(k)
+        if Wl is None or Wc.shape != Wl.shape:
+            return True
+        if len(Wc) and float(np.max(np.abs(Wc - Wl))) > tol:
+            return True
+    return False
 
 
 def _unit(v):
@@ -184,18 +232,28 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
     mw_rig = np.array(rig.matrix_world)
     idx = {nm: i for i, nm in enumerate(names)}
 
-    # Keep a session-local base snapshot of the first skinning state so repeated Apply Joints
-    # edits (e.g. moving a joint out and moving it back) are stateless and exact-reversible.
+    # Keep a rename-proof base snapshot for exact move-and-back reversibility, while detecting any
+    # hand-painted weight edits between two Apply Joints calls (even across save/reload or rename)
+    # so user paint is never overwritten.
+    uid = _rig_uid(rig)
     mkey = skin.mesh_key([ob for ob in objects if len(ob.data.vertices)])
-    bkey = (rig.name, mkey, tuple(names))
-    if bkey not in _BASE_CACHE:
-        if len(_BASE_CACHE) >= 4:
-            _BASE_CACHE.clear()
-        _BASE_CACHE[bkey] = (
-            {k: list(v) for k, v in old_jpos.items()},
-            {k: v.copy() for k, v in old_W.items()},
-        )
-    base_jpos, base_W = _BASE_CACHE[bkey]
+    bkey = (uid, mkey, tuple(names))
+    saved_dig = rig.get("rf_w_digest")
+    cur_dig = weights_digest(old_W)
+    user_painted = isinstance(saved_dig, str) and bool(saved_dig) and (cur_dig != saved_dig)
+    if bkey in _BASE_CACHE:
+        base_jpos, base_W, last_applied_W = _BASE_CACHE[bkey]
+        if user_painted or _weights_edited(old_W, last_applied_W):
+            user_painted = True
+            base_jpos = {k: list(v) for k, v in old_jpos.items()}
+            base_W = {k: v.copy() for k, v in old_W.items()}
+            _BASE_CACHE[bkey] = (base_jpos, base_W, {k: v.copy() for k, v in old_W.items()})
+    else:
+        if len(_BASE_CACHE) >= 16:
+            _BASE_CACHE.pop(next(iter(_BASE_CACHE)))
+        base_jpos = {k: list(v) for k, v in old_jpos.items()}
+        base_W = {k: v.copy() for k, v in old_W.items()}
+        _BASE_CACHE[bkey] = (base_jpos, base_W, {k: v.copy() for k, v in old_W.items()})
     old_jpos = base_jpos
     old_W = base_W
 
@@ -223,15 +281,19 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
 
     if max_move <= 1e-5:
         # Restoring original joints after an earlier edit restores the base weights bit-for-bit.
+        applied = {}
         for ob in objects:
             Wo = old_W.get(ob.name)
             if Wo is not None and len(Wo) == len(ob.data.vertices):
                 skin._write(ob, Wo, names, None, max_influences)
                 skin._hook(ob, rig)
+                applied[ob.name] = Wo.copy()
+        _BASE_CACHE[bkey] = (base_jpos, base_W, applied)
+        record_digest(rig, objects, names)
         rig["rf_jpos"] = {b.name: list(b.head_local) + list(b.tail_local) for b in rig.data.bones if b.use_deform}
         return True, ["repin: joints unchanged, weights kept"]
     if max_move >= STRUCTURAL_MOVE:
-        clear_base_cache(rig.name)
+        clear_base_cache(rig)
         raw_plan = rig.get("rf_skin_plan")
         frozen = None
         if isinstance(raw_plan, str):
@@ -247,7 +309,9 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
         return True, list(lines) + [f"repinned via full solve (move {max_move:.1%} H) in {time.time() - t0:.1f} s"]
 
     # Clean organic bodies (non-coarse, few pieces — e.g. single-mesh sculpts + eyes) benefit from
-    # unified skin.solve() with ARAP practice-pose fitting (`fit.fit`) at the exact new joint pivots.
+    # unified skin.solve() with ARAP practice-pose fitting (`fit.fit`) at the exact new joint pivots,
+    # unless the user hand-painted weights since the last Apply Joints (in which case stay on
+    # lockstep pullback so painted strokes survive).
     raw_plan = rig.get("rf_skin_plan")
     parsed_plan = None
     if isinstance(raw_plan, str):
@@ -256,7 +320,7 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
             parsed_plan = _json.loads(raw_plan)
         except Exception:
             parsed_plan = None
-    if (isinstance(parsed_plan, dict) and not parsed_plan.get("coarse", True)
+    if (not user_painted and isinstance(parsed_plan, dict) and not parsed_plan.get("coarse", True)
             and int(parsed_plan.get("n_pieces", 99)) <= 8 and not parsed_plan.get("layers")):
         lines = skin.skin(context, rig, objects, max_influences=max_influences, frozen_plan=parsed_plan)
         rig["rf_jpos"] = {b.name: list(b.head_local) + list(b.tail_local) for b in rig.data.bones if b.use_deform}
@@ -635,8 +699,13 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
                     skin._share_twins(W, Vw, piece, 1e-4 * H, names)
                     W = skin.clean(W, max_influences)
 
+    applied = {}
     for ob, off, count in parts_list:
-        skin._write(ob, W[inv[off : off + count]], names, None, max_influences)
+        W_out = W[inv[off : off + count]]
+        skin._write(ob, W_out, names, None, max_influences)
         skin._hook(ob, rig)
+        applied[ob.name] = W_out.copy()
+    _BASE_CACHE[bkey] = (base_jpos, base_W, applied)
+    record_digest(rig, objects, names)
     rig["rf_jpos"] = {b.name: list(b.head_local) + list(b.tail_local) for b in rig.data.bones if b.use_deform}
     return True, [f"repinned weights via lockstep pullback in {time.time() - t0:.1f} s"]

@@ -1550,8 +1550,57 @@ def workflow_check(a):
                                               and same(body.matrix_world, keep[2]))
     r.parent = None
     r.matrix_world = home
-    log("workflow", json.dumps(out))
-    json.dump(out, open(os.path.join(a["out"], "workflow.json"), "w"), indent=1)
+    # 16. Hand-painted (unlocked) weights made between two Apply Joints calls survive the second
+    # Apply Joints, even if the rig was renamed in between.
+    pipeline.edit_joints(bpy.context, r)
+    ed = r.data.edit_bones
+    ed["shin.L"].head.z += 0.02 * H
+    ed["thigh.L"].tail.z += 0.02 * H
+    pipeline.apply_joints(bpy.context, r)
+    # Paint an unlocked chest vertex explicitly to 0.65 spine_03 / 0.35 spine_02, then rename rig
+    vg_s3 = body.vertex_groups["spine_03"]
+    vg_s2 = body.vertex_groups["spine_02"]
+    s3_verts = [v.index for v in body.data.vertices
+                if any(g.group == vg_s3.index and g.weight > 0.5 for g in v.groups)
+                and not any(body.vertex_groups[g.group].lock_weight for g in v.groups)][:5]
+    for vg in body.vertex_groups:
+        if not vg.lock_weight:
+            vg.remove(s3_verts)
+    vg_s3.add(s3_verts, 0.65, "REPLACE")
+    vg_s2.add(s3_verts, 0.35, "REPLACE")
+    r.name = r.name + "_renamed"
+    pipeline.edit_joints(bpy.context, r)
+    ed = r.data.edit_bones
+    ed["shin.L"].head.z -= 0.01 * H
+    ed["thigh.L"].tail.z -= 0.01 * H
+    pipeline.apply_joints(bpy.context, r)
+    vg_s3 = body.vertex_groups["spine_03"]
+    vg_s2 = body.vertex_groups["spine_02"]
+    paint_err = 0.0
+    for vi in s3_verts:
+        w3 = next((g.weight for g in body.data.vertices[vi].groups if g.group == vg_s3.index), 0.0)
+        w2 = next((g.weight for g in body.data.vertices[vi].groups if g.group == vg_s2.index), 0.0)
+        paint_err = max(paint_err, abs(w3 - 0.65), abs(w2 - 0.35))
+    out["repin_keeps_hand_paint"] = bool(s3_verts) and paint_err < 0.005
+    # Stamp git_head, git_dirty, code_hash, and timestamp for provenance
+    import datetime, subprocess
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    sys.path.insert(0, os.path.join(repo_root, "evals", "rig"))
+    import run as erun
+    try:
+        g_head = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=repo_root, text=True).strip()
+        g_dirty = bool(subprocess.check_output(["git", "status", "--porcelain", "--", "rigifier", "tools"], cwd=repo_root, text=True).strip())
+    except Exception:
+        g_head, g_dirty = "unknown", True
+    stamped = {
+        "git_head": g_head,
+        "git_dirty": g_dirty,
+        "code_hash": erun.code_hash(),
+        "generated_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        **out,
+    }
+    log("workflow", json.dumps(stamped))
+    json.dump(stamped, open(os.path.join(a["out"], "workflow.json"), "w"), indent=1)
 
 
 def _artist_weights(meshes, arm):
