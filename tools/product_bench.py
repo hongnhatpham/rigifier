@@ -1623,7 +1623,7 @@ rig.update_tag()
 bpy.context.view_layer.update()
 r_err = rest_err_mm(rig)
 report["humanoid"] = {
-    "ok": (not rigifier_loaded and sim and val and 250.0 <= fist_deg <= 290.0 and thumb_deg >= 60.0 and blink_deg >= 18.0 and ankle_mm >= 10.0 and r_err < 0.1),
+    "ok": (not rigifier_loaded and sim and val and 270.0 <= fist_deg <= 315.0 and thumb_deg >= 70.0 and blink_deg >= 35.0 and ankle_mm >= 10.0 and r_err < 0.1),
     "drivers": nd, "all_simple": sim, "all_valid": val,
     "fist_index_deg": fist_deg, "fist_thumb_deg": thumb_deg, "blink_deg": blink_deg,
     "foot_roll_ankle_mm": ankle_mm, "rest_drift_mm": r_err,
