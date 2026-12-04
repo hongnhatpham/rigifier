@@ -267,7 +267,7 @@ def _mask(flat, w, h):
     return mask
 
 
-def _relax(dots, w, h, mirror_x=None):
+def _relax(dots, w, h, mirror_x=None, mirror_sign=1.0):
     """Push overlapping dots apart. Heavy dots (FK chain, torso) barely move; IK, poles and parts
     move out of their way. Dots stacked exactly (an IK hand on the FK hand) part sideways, outward."""
     n = len(dots)
@@ -276,7 +276,7 @@ def _relax(dots, w, h, mirror_x=None):
     P = np.array([[d.x, d.y] for d in dots], float)
     R = np.array([d.r for d in dots])
     M = np.array([d.weight for d in dots])
-    S = np.array([{"L": 1.0, "R": -1.0}.get(d.side, 0.0) for d in dots])
+    S = np.array([{"L": mirror_sign, "R": -mirror_sign}.get(d.side, 0.0) for d in dots])
     for _ in range(80):
         moved = False
         for i in range(n):
@@ -306,8 +306,8 @@ def _relax(dots, w, h, mirror_x=None):
                 if twin is not None:
                     off = (abs(P[i, 0] - mirror_x) + abs(P[twin, 0] - mirror_x)) / 2
                     y = (P[i, 1] + P[twin, 1]) / 2
-                    P[i] = (mirror_x + off, y)
-                    P[twin] = (mirror_x - off, y)
+                    P[i] = (mirror_x + mirror_sign * off, y)
+                    P[twin] = (mirror_x - mirror_sign * off, y)
     for d, (x, y) in zip(dots, P):
         d.x, d.y = float(x), float(y)
 
@@ -340,12 +340,14 @@ def body_map(rig, surf, view_mode="AUTO", show_all=False, has_face_tab=False):
     use_top = (view_mode == "TOP") or (view_mode == "AUTO" and is_sprawling(rig))
 
     def proj(arr):
-        return np.stack([arr[:, 0], -arr[:, 1]], 1) if use_top else arr[:, [0, 2]]
+        # True non-mirrored view from above (-Z) with head (-Y) at top: (-x, -y) has det +1,
+        # so left (.L, +X) sits on screen-left and right (.R, -X) sits on screen-right.
+        return np.stack([-arr[:, 0], -arr[:, 1]], 1) if use_top else arr[:, [0, 2]]
 
     bones = rig.data.bones
     pts = []
     if names:
-        pts.append(np.array([[bones[n].head_local.x,
+        pts.append(np.array([[-bones[n].head_local.x if use_top else bones[n].head_local.x,
                               -bones[n].head_local.y if use_top else bones[n].head_local.z] for n in names]))
     pts += [proj(co) for co, _ in surf]
     allp = np.concatenate([p for p in pts if len(p)]) if any(len(p) for p in pts) else np.zeros((1, 2))
@@ -368,13 +370,13 @@ def body_map(rig, surf, view_mode="AUTO", show_all=False, has_face_tab=False):
         if kind == "ROOT":
             continue
         hl = bones[n].head_local
-        x, y = px(np.array([[hl.x, -hl.y if use_top else hl.z]]))[0]
+        x, y = px(np.array([[-hl.x if use_top else hl.x, -hl.y if use_top else hl.z]]))[0]
         small = dense or _part_of(rig, n) or base_of(n) in ("eye", "eyelid_upper", "eyelid_lower", "jaw")
         r = RADIUS["SMALL"] if small else RADIUS.get(kind, RADIUS["FK"])
         heavy = kind in ("FK", "HIPS") and not small
         dots.append(Dot([n], x, y, kind, side_of(n), r, 0.15 if heavy else 1.0))
     mid = px(np.array([[0.0, 0.0]]))[0, 0]
-    _relax(dots, w, h + root_band, mirror_x=mid)
+    _relax(dots, w, h + root_band, mirror_x=mid, mirror_sign=-1.0 if use_top else 1.0)
     if "c_root" in rig.data.bones:
         dots.append(Dot(["c_root"], w / 2, root_band * 0.45, "ROOT", "C", 3.0, 0.0))
     return Map(w, h + root_band, dots, mask, is_top=use_top, dense=dense)

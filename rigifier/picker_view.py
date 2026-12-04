@@ -385,10 +385,17 @@ class View:
                 mouth = [(jx - mw, jy + 13.0 * s), (jx - mw * 0.45, jy + 10.5 * s),
                          (jx, jy + 10.0 * s), (jx + mw * 0.45, jy + 10.5 * s), (jx + mw, jy + 13.0 * s)]
                 _stroke_strip(mouth, 1.2 * s, guide_col)
-            # Crisp micro-labels beside each face dot (outward for L/R eye columns, centered for head/jaw)
-            lbl_col = (0.78, 0.78, 0.78, 0.85)
-            blf.size(FONT, 8.0 * s)
+            # Readable labels beside each face dot (hide the hovered dot's own label so its tooltip never overlaps it)
+            lbl_col = (0.84, 0.84, 0.84, 0.90)
+            lbl_sz = 9.5 * s
+            hovered_nm = (self.parts[hover].dot[0].names[0]
+                          if (hover is not None and 0 < hover < len(self.parts) and self.parts[hover].dot is not None)
+                          else None)
+            face_label_rects = []
+            blf.size(FONT, lbl_sz)
             for nm, (dx, dy) in dot_pos.items():
+                if nm == hovered_nm:
+                    continue
                 base = picker.base_of(nm)
                 side = picker.side_of(nm)
                 tag = {"eyelid_upper": "Up", "eye": "Eye", "eyelid_lower": "Lo",
@@ -397,13 +404,17 @@ class View:
                     continue
                 tw, th = blf.dimensions(FONT, tag)
                 if side == "L":
-                    _text(dx + 8.5 * s, dy - th * 0.45, tag, 8.0 * s, lbl_col)
+                    lx_t, ly_t = dx + 9.0 * s, dy - th * 0.45
                 elif side == "R":
-                    _text(dx - 8.5 * s - tw, dy - th * 0.45, tag, 8.0 * s, lbl_col)
+                    lx_t, ly_t = dx - 9.0 * s - tw, dy - th * 0.45
                 elif base == "head":
-                    _text(dx, dy + 11.0 * s, tag, 8.0 * s, lbl_col, center=True)
-                elif base == "jaw":
-                    _text(dx, dy - 12.0 * s, tag, 8.0 * s, lbl_col, center=True)
+                    lx_t, ly_t = dx - tw / 2, dy + 10.0 * s
+                else:
+                    lx_t, ly_t = dx - tw / 2, dy - 12.0 * s - th * 0.5
+                _text(lx_t, ly_t, tag, lbl_sz, lbl_col)
+                face_label_rects.append((lx_t, ly_t, tw, th))
+        else:
+            face_label_rects = []
         # Dots: dimmed ones (the limb's unused mode) first, then live ones, the hovered one last.
         for d, cx, cy in self.dim:
             _fill(_shape(d.kind, cx, cy, d.r * s), (*picker.COLORS[d.side], 0.22))
@@ -443,22 +454,22 @@ class View:
             label = picker.friendly(d.names[0])
             blf.size(FONT, 9.5 * s)
             tw, th = blf.dimensions(FONT, label)
-            bw_t, bh_t = tw + 10 * s, th + 8 * s
+            bw_t, bh_t = tw * 1.04 + 12 * s, th + 8 * s
             header_bottom = self.tabs_box[1] - 4 * s
             footer_top = y0 + (picker.FOOT + picker.PAD) * s + 2 * s
             other_dots = [(p.dot[1], p.dot[2], p.dot[0].r * s) for idx, p in enumerate(self.parts)
                           if idx != hover and p.dot is not None]
             other_dots += [(ox, oy, od.r * s) for od, ox, oy in self.dim]
             pad_d = 3.5 * s
+            inset = picker.PAD * s
 
             def _clamp_box(px_l, py_b):
-                px_l = min(max(px_l, x0 + 2 * s), x0 + w - bw_t - 2 * s)
+                px_l = min(max(px_l, x0 + inset), x0 + w - bw_t - inset)
                 py_b = max(footer_top, min(py_b, header_bottom - bh_t))
                 return px_l, py_b
 
             def _overlaps(px_l, py_b):
                 hits = 0
-                # Also avoid covering the hovered dot itself
                 if (px_l - d.r * s - 2 * s <= cx <= px_l + bw_t + d.r * s + 2 * s
                         and py_b - d.r * s - 2 * s <= cy <= py_b + bh_t + d.r * s + 2 * s):
                     hits += 10
@@ -466,6 +477,10 @@ class View:
                     if (px_l - orad - pad_d <= ox <= px_l + bw_t + orad + pad_d
                             and py_b - orad - pad_d <= oy <= py_b + bh_t + orad + pad_d):
                         hits += 1
+                for rx, ry, rw, rh in face_label_rects:
+                    if not (px_l + bw_t + 2 * s < rx or rx + rw + 2 * s < px_l
+                            or py_b + bh_t + 2 * s < ry or ry + rh + 2 * s < py_b):
+                        hits += 3
                 return hits
 
             gap_y = d.r * s + 7 * s

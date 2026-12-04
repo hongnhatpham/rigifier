@@ -816,8 +816,13 @@ def _setup_pose(rig, scene, shapes, radii, height):
                 if to_pinky.length > 1e-6:
                     thumb_oppose_sign = 1.0 if tx_ax.dot(to_pinky) < 0 else -1.0
             spread_coefs = {"index": 0.34, "middle": 0.08, "ring": -0.18, "pinky": -0.44}
-            thumb_curl_cfg = {1: (0.48, 36.0), 2: (0.65, 48.0), 3: (0.55, 42.0)}
+            fist_converge = {"index": -0.04, "middle": 0.0, "ring": 0.04, "pinky": 0.07}
+            fist_cascade = {"index": 0.99, "middle": 1.00, "ring": 1.01, "pinky": 1.02}
+            thumb_curl_cfg = {1: (0.52, 34.0), 2: (0.70, 48.0), 3: (0.62, 42.0)}
             finger_curl_deg = {1: 88.0, 2: 112.0, 3: 76.0}
+            # Zero at fist=0.0, delays thumb wrap until fist > 0.15, reaches 1.0 at fist=1.0,
+            # and gently extends to -0.2 at fist=-0.5 (exact 0.0 mm rest drift).
+            thumb_ramp = "(clamp((fist - 0.15) * 1.17647, 0.0, 1.0) + max(min(fist, 0.0), -0.5) * 0.4)"
             for f in FINGER_BONES:
                 for i in (1, 2, 3):
                     mch = f"mch_{f}_0{i}_macro.{s}"
@@ -829,40 +834,40 @@ def _setup_pose(rig, scene, shapes, radii, height):
                         fist_k, deg = thumb_curl_cfg[i]
                         ang = math.radians(deg)
                         if i == 1:
-                            # YXZ applies Y pronation around the thumb shaft first (zero shift),
-                            # then X flexion and Z opposition/spread across the palm.
                             pb[mch].rotation_mode = "YXZ"
-                            pron = thumb_oppose_sign * math.radians(56.0)
-                            opp = thumb_oppose_sign * math.radians(38.0)
-                            thumb_spd = -thumb_oppose_sign * math.radians(24.0)
+                            pron = thumb_oppose_sign * math.radians(55.0)
+                            opp = thumb_oppose_sign * math.radians(44.0)
+                            thumb_spd = -thumb_oppose_sign * math.radians(16.0)
+                            thumb_sup = -thumb_oppose_sign * math.radians(10.0)
+                            t_ext1 = math.radians(8.0)
                             _driver(pb[mch].driver_add("rotation_euler", 1),
-                                    f"clamp(fist, -0.2, 1.0) * {pron:.6f}", rig,
-                                    {"fist": f'pose.bones["{hand_pose}"]["fist"]'})
+                                    f"{thumb_ramp} * {pron:.6f} + max(spread, 0) * {thumb_sup:.6f}", rig,
+                                    {"fist": f'pose.bones["{hand_pose}"]["fist"]',
+                                     "spread": f'pose.bones["{hand_pose}"]["spread"]'})
                             _driver(pb[mch].driver_add("rotation_euler", 2),
-                                    f"clamp(fist, -0.2, 1.0) * {opp:.6f} + spread * {thumb_spd:.6f}", rig,
+                                    f"{thumb_ramp} * {opp:.6f} + spread * {thumb_spd:.6f}", rig,
                                     {"fist": f'pose.bones["{hand_pose}"]["fist"]',
                                      "spread": f'pose.bones["{hand_pose}"]["spread"]'})
                             _driver(pb[mch].driver_add("rotation_euler", 0),
-                                    f"-clamp(thumb_curl + {fist_k:.2f} * fist, -0.2, 1.0) * {ang:.6f}", rig,
+                                    f"-clamp(thumb_curl + {fist_k:.2f} * {thumb_ramp}, -0.2, 1.0) * {ang:.6f} + max(spread, 0) * {t_ext1:.6f}", rig,
                                     {"thumb_curl": f'pose.bones["{hand_pose}"]["thumb_curl"]',
-                                     "fist": f'pose.bones["{hand_pose}"]["fist"]'})
+                                     "fist": f'pose.bones["{hand_pose}"]["fist"]',
+                                     "spread": f'pose.bones["{hand_pose}"]["spread"]'})
                         elif i == 2:
-                            # Straighten thumb mid-joint slightly during Spread so it abducts cleanly without hooking.
                             t_ext = math.radians(10.0)
                             _driver(pb[mch].driver_add("rotation_euler", 0),
-                                    f"-clamp(thumb_curl + {fist_k:.2f} * fist, -0.15, 1.0) * {ang:.6f} + max(spread, 0) * {t_ext:.6f}", rig,
+                                    f"-clamp(thumb_curl + {fist_k:.2f} * {thumb_ramp}, -0.15, 1.0) * {ang:.6f} + max(spread, 0) * {t_ext:.6f}", rig,
                                     {"thumb_curl": f'pose.bones["{hand_pose}"]["thumb_curl"]',
                                      "fist": f'pose.bones["{hand_pose}"]["fist"]',
                                      "spread": f'pose.bones["{hand_pose}"]["spread"]'})
                         else:
                             _driver(pb[mch].driver_add("rotation_euler", 0),
-                                    f"-clamp(thumb_curl + {fist_k:.2f} * fist, -0.1, 1.0) * {ang:.6f}", rig,
+                                    f"-clamp(thumb_curl + {fist_k:.2f} * {thumb_ramp}, -0.1, 1.0) * {ang:.6f}", rig,
                                     {"thumb_curl": f'pose.bones["{hand_pose}"]["thumb_curl"]',
                                      "fist": f'pose.bones["{hand_pose}"]["fist"]'})
                     else:
-                        ang = math.radians(finger_curl_deg[i])
+                        ang = math.radians(finger_curl_deg[i] * fist_cascade[f])
                         if i >= 2:
-                            # PIP/DIP joints extend at most ~6 deg backwards (never hyperextending 56 deg on fist=-0.5).
                             ext = math.radians(10.0)
                             _driver(pb[mch].driver_add("rotation_euler", 0),
                                     f"-clamp(fist + fcurl, -0.06, 1.0) * {ang:.6f} + max(spread, 0) * {ext:.6f}", rig,
@@ -876,15 +881,18 @@ def _setup_pose(rig, scene, shapes, radii, height):
                                      "fcurl": f'pose.bones["{hand_pose}"]["{f}_curl"]'})
                         if i == 1:
                             coef = spread_sign * spread_coefs[f]
-                            _driver(pb[mch].driver_add("rotation_euler", 2), f"spread * {coef:.6f}", rig,
-                                    {"spread": f'pose.bones["{hand_pose}"]["spread"]'})
+                            conv = spread_sign * fist_converge[f]
+                            _driver(pb[mch].driver_add("rotation_euler", 2),
+                                    f"spread * {coef:.6f} + max(fist, 0) * {conv:.6f}", rig,
+                                    {"spread": f'pose.bones["{hand_pose}"]["spread"]',
+                                     "fist": f'pose.bones["{hand_pose}"]["fist"]'})
         for f in FINGER_BONES:
             for i in (1, 2, 3):
                 n = f"c_{f}_0{i}.{s}"
                 df = f"{f}_0{i}.{s}"
                 if n in pb:
                     copy(df, n)
-                    look(n, "ring", rad(df, 1.05, 0.003))
+                    look(n, "ring", rad(df, 0.72, 0.0022))
                     put(n, "Fingers")
                     # Anatomical rotation limits on both individual finger controls and deform bones so
                     # neither manual posing nor stacked macro+manual curl can over-curl or hyperextend.

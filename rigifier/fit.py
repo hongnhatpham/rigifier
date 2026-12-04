@@ -447,7 +447,7 @@ def _simplex_qp(H, g, valid):
     return out / np.maximum(out.sum(1, keepdims=True), 1e-12)
 
 
-def fit(V, T, W, rig, names, height, report=None):
+def fit(V, T, W, rig, names, height, report=None, guard_collapse=False):
     """Weights W (points x bones in `names`) on the mesh (V, T) refitted in their blend zones to
     target shapes over the practice poses. Returns new weights; W is left alone."""
     t0 = time.time()
@@ -551,6 +551,24 @@ def fit(V, T, W, rig, names, height, report=None):
         # was among refitted neighbours, it stood out as a step that tore the seat in sit.
         ring = _neighbour_mean(np.c_[new, old], ea)
         worse = (new > old) & (ring[:, 0] >= ring[:, 1])
+        if guard_collapse:
+            # In repin refits, also refuse any refitted point where faces newly collapse under
+            # COLLAPSE * rest_area across practice poses compared to the transported weights Ca.
+            a0 = _areas(Va[None], Ta)[0]
+            hom = np.c_[Va, np.ones(len(Va))]
+            col_new = np.zeros(len(Va))
+            col_old = np.zeros(len(Va))
+            for p_i in range(len(Sg)):
+                carried = (hom @ Sg[p_i, :, :3, :].transpose(2, 0, 1).reshape(4, -1)).reshape(len(Va), K, 3)
+                xn = np.einsum("nk,nka->na", cur, carried)
+                xo = np.einsum("nk,nka->na", Ca, carried)
+                bn = _areas(xn[None], Ta)[0] < COLLAPSE * a0
+                bo = _areas(xo[None], Ta)[0] < COLLAPSE * a0
+                if bn.any():
+                    col_new += np.bincount(Ta[bn].ravel(), minlength=len(Va))
+                if bo.any():
+                    col_old += np.bincount(Ta[bo].ravel(), minlength=len(Va))
+            worse |= (col_new > col_old)
         keep = worse.astype(float)
         for _ in range(GUARD_RINGS):
             keep = np.maximum(keep, _neighbour_mean(keep[:, None], ea)[:, 0])
@@ -601,7 +619,7 @@ EASE_ROUNDS = 60
 COLLAPSE = 0.3  # a face shrunk under this share of its rest area has collapsed
 
 
-def untear(V, T, W, rig, names, mask):
+def untear(V, T, W, rig, names, mask, extra_poses=()):
     """Ease weight jumps that would tear, in place, on the points in `mask`: wherever an edge
     stretches past TEAR times its rest length in a check pose, both ends move toward each other's
     weights, round after round, until no edge does. Equal weights cannot stretch an edge, so the
@@ -610,7 +628,8 @@ def untear(V, T, W, rig, names, mask):
     and one long edge tore when the head turned. Returns how many points were eased."""
     sk = Skeleton(rig)
     cols = [sk.index[n] for n in names]
-    S = np.array([sk.skinning(p)[cols][:, :3, :] for p in checks(sk)])  # poses x bones x 3 x 4
+    poses = checks(sk) + list(extra_poses(sk) if callable(extra_poses) else extra_poses)
+    S = np.array([sk.skinning(p)[cols][:, :3, :] for p in poses])  # poses x bones x 3 x 4
     Tm = T[mask[T].all(1)]
     e = _edges(Tm)
     L0 = np.linalg.norm(V[e[:, 0]] - V[e[:, 1]], axis=1)

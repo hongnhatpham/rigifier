@@ -1112,6 +1112,9 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
             _limb_roots(W, Vw, rig, names, np.isin(piece, armless))
             _hip_tops(W, Vw, rig, names, piece)
         _crotch(W, Vw, Tw, names, height, piece)
+        gown = _gown_blend(W, Vw, Tw, piece, rig, names, height, stiff)
+        if gown.any():
+            rep.add(f"{int(gown.sum())} points of a tubular gown blend smoothly across the legs")
         _trace("roots and crotch", W)
         arms = own_skin = None
         if coarse:
@@ -1121,8 +1124,8 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
                 own = [j for j, n in enumerate(names) if n.endswith(f".{s}") and n.partition(".")[0].split("_0")[0] in ARM_BONES]
                 own_skin[s] = (np.isin(piece, [pc for pc, js in held.items() if js & set(own)])
                                | (W[:, own].sum(1) >= 0.5 * W.sum(1)))
-        cores = _limb_cores(W, Vw, Tw, rig, names, stiff if trunk is None else stiff | trunk,
-                            arms, own_skin)
+        skip_cores = stiff | gown if trunk is None else stiff | trunk | gown
+        cores = _limb_cores(W, Vw, Tw, rig, names, skip_cores, arms, own_skin)
         if cores:
             rep.add(f"{cores} points in the middle of a limb follow it")
         _twist_ramp(W, Vw, rig, names)
@@ -1841,6 +1844,104 @@ def _contacts(P, piece, mask, height):
     pairs = [(i, idx[k]) for i in idx for _, k, _ in kd.find_range(P[i], r)
              if idx[k] > i and piece[idx[k]] != piece[i]]
     return np.array(pairs, np.int64).reshape(-1, 2)
+
+
+def _gown_blend(W, V, T, piece, rig, names, height, stiff):
+    """Detect floor-length or knee-length tubular gowns/robes wrapping both legs as one unbroken
+    surface across the centerline (front and back), and replace skin-tight bone heat below the hips
+    with a smooth lateral + vertical skirt drape. Returns a boolean vertex mask of gown vertices so
+    `_limb_cores` leaves them loose instead of pinching a centerline split."""
+    col = {n: j for j, n in enumerate(names)}
+    need = ("pelvis", "thigh.L", "thigh.R", "shin.L", "shin.R")
+    if not all(k in col for k in need):
+        return np.zeros(len(V), bool)
+    mw = rig.matrix_world
+    p_pelv = col["pelvis"]
+    p_tl, p_tr = col["thigh.L"], col["thigh.R"]
+    p_sl, p_sr = col["shin.L"], col["shin.R"]
+    hl = np.array(mw @ rig.data.bones["thigh.L"].head_local)
+    hr = np.array(mw @ rig.data.bones["thigh.R"].head_local)
+    kl = np.array(mw @ rig.data.bones["shin.L"].head_local)
+    kr = np.array(mw @ rig.data.bones["shin.R"].head_local)
+    al = np.array(mw @ rig.data.bones["shin.L"].tail_local)
+    ar = np.array(mw @ rig.data.bones["shin.R"].tail_local)
+    hip_z = 0.5 * (hl[2] + hr[2])
+    knee_z = 0.5 * (kl[2] + kr[2])
+    ankle_z = 0.5 * (al[2] + ar[2])
+    leg_h = hip_z - ankle_z
+    if leg_h < 0.15 * height:
+        return np.zeros(len(V), bool)
+    cx = 0.5 * (hl[0] + hr[0])
+    cy = 0.5 * (hl[1] + hr[1])
+    hip_hw = max(0.5 * abs(hl[0] - hr[0]), 0.03 * height)
+
+    gown = np.zeros(len(V), bool)
+    z_slices = np.linspace(ankle_z + 0.15 * leg_h, hip_z - 0.15 * leg_h, 7)
+    tri_pc = piece[T[:, 0]]
+    v_z = V[:, 2]
+    for pc in np.unique(piece):
+        pm = (piece == pc) & ~stiff
+        if pm.sum() < 40:
+            continue
+        pz = v_z[pm]
+        if pz.min() > ankle_z + 0.35 * leg_h or pz.max() < hip_z - 0.05 * leg_h:
+            continue
+        pt = T[tri_pc == pc]
+        if not len(pt):
+            continue
+        tz = v_z[pt]
+        tmin, tmax = tz.min(1), tz.max(1)
+        hits = 0
+        for zk in z_slices:
+            cut = pt[(tmin <= zk) & (tmax >= zk)]
+            if len(cut) < 6:
+                continue
+            uv, inv_u = np.unique(cut, return_inverse=True)
+            # Single connected loop at this Z slice enclosing both legs across front (-Y) and back (+Y)
+            lab = components(len(uv), inv_u.reshape(-1, 3))
+            ids, cnts = np.unique(lab, return_counts=True)
+            main = uv[lab == ids[int(np.argmax(cnts))]]
+            pts_k = V[main]
+            spans_lr = (pts_k[:, 0].max() > cx + 0.7 * hip_hw) and (pts_k[:, 0].min() < cx - 0.7 * hip_hw)
+            near_mid = np.abs(pts_k[:, 0] - cx) < 0.65 * hip_hw
+            front_back = near_mid.any() and (pts_k[near_mid, 1].min() < cy - 0.02 * height) and (pts_k[near_mid, 1].max() > cy + 0.02 * height)
+            if spans_lr and front_back and (cnts.max() / max(len(uv), 1)) > 0.75:
+                hits += 1
+        if hits >= 4:
+            # Exclude foot/shoe vertices weighted to feet/toes; blend the whole tubular skirt to its hem.
+            foot_cols = [col[k] for k in ("foot.L", "foot.R", "toe.L", "toe.R") if k in col]
+            not_foot = (W[:, foot_cols].sum(1) < 0.25) if foot_cols else np.ones(len(V), bool)
+            gown |= pm & not_foot & (v_z <= hip_z + 0.03 * height) & (v_z >= ankle_z - 0.03 * leg_h)
+
+    if not gown.any():
+        return gown
+
+    gi = np.flatnonzero(gown)
+    Pg = V[gi]
+    # Wide lateral L/R blend across the skirt width so lifting one leg drapes smoothly without hem shear.
+    u_lr = _smooth((Pg[:, 0] - (cx - 1.55 * hip_hw)) / max(3.1 * hip_hw, 1e-6))
+    # Smooth vertical cascade: strong pelvis support + gentle thigh/shin follow so squats & kicks drape cleanly.
+    t_pelv = _smooth((Pg[:, 2] - (knee_z + 0.12 * leg_h)) / max(hip_z - knee_z + 0.05 * height, 1e-6))
+    t_pelv = 0.42 + 0.58 * t_pelv
+    t_shin = _smooth((knee_z + 0.08 * leg_h - Pg[:, 2]) / max(0.55 * leg_h, 1e-6)) * 0.22
+    t_thigh = np.maximum(1.0 - t_pelv - t_shin, 0.0)
+    # Preserve any non-leg weights (e.g. spine_01 near the waist band) while replacing pelvis/leg mix
+    leg_cols = [p_pelv, p_tl, p_tr, p_sl, p_sr]
+    mass = W[gi][:, leg_cols].sum(1)
+    # Smooth fade-in below hip_z + 0.03 * H so the waistband transitions cleanly into the bodice
+    fade_top = _smooth((hip_z + 0.03 * height - Pg[:, 2]) / max(0.08 * height, 1e-6))
+    new_leg = np.zeros((len(gi), len(leg_cols)), dtype=np.float64)
+    new_leg[:, 0] = t_pelv
+    new_leg[:, 1] = t_thigh * u_lr
+    new_leg[:, 2] = t_thigh * (1.0 - u_lr)
+    new_leg[:, 3] = t_shin * u_lr
+    new_leg[:, 4] = t_shin * (1.0 - u_lr)
+    for k_c, col_j in enumerate(leg_cols):
+        W[gi, col_j] = (1.0 - fade_top) * W[gi, col_j] + fade_top * (mass * new_leg[:, k_c])
+    Tg = T[gown[T].any(1)]
+    if len(Tg):
+        _relax(W, Tg, gown, 6, 0.5)
+    return gown
 
 
 def _crotch(W, V, T, names, height, piece=None):
@@ -2767,10 +2868,9 @@ def _swing(W, P, T, rig, names, mask):
         # Only the spine chain and this arm's clavicle: neck, head (a hunched creature's jaw by the
         # shoulder), parts, props and the other arm keep their weights, as the legs do.
         torso = np.array([k in SWING_TORSO or n == f"clavicle.{s}" for k, n in zip(kinds, names)])
-        # A-pose shoulders (30..66 deg hang): raising overhead still bends ~120 deg across one joint,
-        # which pinches a 2-bone LBS blend (cos 60 = 0.50). Split existing clavicle/upperarm overlap
-        # in place through the halfway helper without expanding the blend zone: same mean turn angle f,
-        # 50% more volume at the crease, zero armpit boundary shift.
+        # A-pose shoulders (38..66 deg hang): split clavicle/upperarm overlap strictly inside the
+        # shoulder dome using a zero-slope bell (4 f (1-f))^2 so overhead raises keep fold volume
+        # without pulling the medial chest into a V or kinking the mid-bicep.
         apose_fade = float(np.clip((hang - 38.0) / 18.0, 0.0, 1.0))
         apose_fade = apose_fade * apose_fade * (3 - 2 * apose_fade) * (1.0 - fade)
         if apose_fade > 0.0:
@@ -2779,17 +2879,25 @@ def _swing(W, P, T, rig, names, mask):
             mix = mask & (ua > 0.04) & (tv > 0.04)
             if mix.any():
                 mi = np.flatnonzero(mix)
+                Pm = P[mi]
+                xm = ((Pm - J) @ d) / (Lb * Lb)
+                out_dir = np.array([1.0 if s == "L" else -1.0, 0.0, 0.0])
+                lat = (Pm - J) @ out_dir
+                e_med = _smooth((lat + 0.15 * Lb) / max(0.22 * Lb, 1e-6))
+                e_arm = 1.0 - _smooth((xm - 0.12) / 0.32)
+                e_joint = e_med * e_arm
                 rows_a = W[mi]
                 mass_a = ua[mi] + tv[mi]
                 fa = ua[mi] / np.maximum(mass_a, 1e-12)
                 tw_a = rows_a[:, torso]
                 ts_a = tw_a.sum(1, keepdims=True)
                 sh_a = np.where(ts_a > 1e-9, tw_a / np.maximum(ts_a, 1e-12), 0.0)
+                w_s = 0.5 * apose_fade * ((4.0 * fa * (1.0 - fa)) ** 2) * e_joint
                 new_a = rows_a.copy()
-                new_a[:, torso] = sh_a * (mass_a * (1.0 - fa) ** 2)[:, None]
-                new_a[:, h] += mass_a * 2.0 * fa * (1.0 - fa)
-                new_a[:, u] = mass_a * fa * fa
-                W[mi] = apose_fade * new_a + (1.0 - apose_fade) * rows_a
+                new_a[:, torso] = sh_a * (mass_a * (1.0 - fa - 0.5 * w_s))[:, None]
+                new_a[:, h] += mass_a * w_s
+                new_a[:, u] = mass_a * (fa - 0.5 * w_s)
+                W[mi] = new_a
                 total |= mix
         if fade <= 0.0:
             continue
@@ -3042,13 +3150,22 @@ def _prune_creature_cross_bleed(W, rig, names):
     is_hub = np.array([(parent[i] < 0) or (len(children[i]) >= 2) for i in range(n)], dtype=bool)
     is_long = np.array([branch_counts[br] >= 7 for br in branches], dtype=bool)
     same_br = np.array([[branches[i] == branches[j] for j in range(n)] for i in range(n)], dtype=bool)
-    # Conflict matrix: 1.0 when two non-hub bones belong to DIFFERENT branches (e.g. spider leg1 vs
-    # leg2 or abdomen vs leg4 claw), or are far apart along a chain (>= 2 hops on rigid articulated
-    # limbs, >= 3 hops on long smooth tentacles). Hub-to-branch sockets have 0 conflict, so legitimate
-    # body-to-leg blends stay 100% intact while cross-branch bleed fades smoothly with C0 continuity.
+    # Conflict matrix: 1.0 for distant cross-branch bones (dist >= 3). For immediate hub siblings
+    # (dist == 2, e.g. quadruped neck vs shoulder or tail vs hip vs sprawling spider legs), weight
+    # conflict by geometric midpoint separation so converging body sockets keep smooth blends while
+    # radiating spider legs still prune cross-bleed. Zero bone-name dependence.
     conflict_mat = np.zeros((n, n), dtype=np.float64)
     non_hub_pair = (~is_hub[:, None]) & (~is_hub[None, :])
-    conflict_mat[non_hub_pair & (~same_br) & (dist >= 2)] = 1.0
+    conflict_mat[non_hub_pair & (~same_br) & (dist >= 3)] = 1.0
+    mids = np.array([0.5 * (np.array(rig.data.bones[nm].head_local) + np.array(rig.data.bones[nm].tail_local))
+                     for nm in names], dtype=np.float64)
+    blens = np.array([max(float(rig.data.bones[nm].length), 1e-6) for nm in names], dtype=np.float64)
+    sib_mask = non_hub_pair & (~same_br) & (dist == 2)
+    if sib_mask.any():
+        mdist = np.linalg.norm(mids[:, None, :] - mids[None, :, :], axis=2)
+        min_l = np.minimum(blens[:, None], blens[None, :])
+        sep = np.clip((mdist / np.maximum(min_l, 1e-6) - 0.9) / 0.8, 0.0, 1.0)
+        conflict_mat[sib_mask] = sep[sib_mask]
     conflict_mat[same_br & (~is_long[:, None]) & (dist >= 2)] = 0.75
     conflict_mat[same_br & is_long[:, None] & (dist >= 3)] = 0.75
     W_sum = np.maximum(W.sum(axis=1, keepdims=True), 1e-12)

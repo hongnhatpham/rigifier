@@ -300,7 +300,7 @@ def export(context, rig, engine, filepath, animations=True, profile="AUTO"):
                     embed_textures=True,
                 )
             else:
-                _gltf_in_metres(context, filepath, lambda: bpy.ops.export_scene.gltf(
+                gltf_kw = dict(
                     filepath=filepath,
                     export_format="GLB",
                     use_selection=True,
@@ -313,7 +313,12 @@ def export(context, rig, engine, filepath, animations=True, profile="AUTO"):
                     export_animation_mode="NLA_TRACKS",
                     export_force_sampling=True,
                     export_rest_position_armature=True,
-                ))
+                )
+                if abs(float(context.scene.unit_settings.scale_length) - 1.0) > 1e-9:
+                    props = bpy.ops.export_scene.gltf.get_rna_type().properties
+                    if "export_draco_mesh_compression_enable" in props:
+                        gltf_kw["export_draco_mesh_compression_enable"] = False
+                _gltf_in_metres(context, filepath, lambda: bpy.ops.export_scene.gltf(**gltf_kw))
     finally:
         for m, vp, rd in built:
             m.show_viewport, m.show_render = vp, rd
@@ -335,23 +340,28 @@ def export(context, rig, engine, filepath, animations=True, profile="AUTO"):
 
 def _scale_glb_in_place(filepath, k):
     """Bake uniform unit scale `k` directly into a written GLB's mesh vertex positions, morph target
-    positions, node translations, skin inverseBindMatrices translations, and animation translation
-    keyframe buffers — leaving every node's scale at [1, 1, 1] so Godot/engines run physics and root
-    motion directly in metres without breaking live Blender constraints during export."""
+    positions (including sparse accessors), node translations, skin inverseBindMatrices translations,
+    and animation translation keyframe buffers using vectorized NumPy views — leaving every node's
+    scale at [1, 1, 1] so game engines run physics and root motion directly in metres."""
     import json
     import struct
     import numpy as np
+    from numpy.lib.stride_tricks import as_strided
 
     with open(filepath, "rb") as f:
         data = f.read()
     if len(data) < 20 or data[:4] != b"glTF":
         return
-    magic, version, total_len = struct.unpack_from("<4sII", data, 0)
+    magic, version, _ = struct.unpack_from("<4sII", data, 0)
     pos = 12
-    jlen, jtype = struct.unpack_from("<I4s", data, pos)
+    jlen, _ = struct.unpack_from("<I4s", data, pos)
     pos += 8
     gltf = json.loads(data[pos : pos + jlen].decode("utf-8"))
     pos += jlen
+    exts_req = set(gltf.get("extensionsRequired", [])) | set(gltf.get("extensionsUsed", []))
+    unsupported = exts_req & {"KHR_draco_mesh_compression", "KHR_mesh_quantization", "EXT_meshopt_compression"}
+    if unsupported:
+        raise RuntimeError(f"Cannot bake unit scale into compressed/quantized GLB ({', '.join(sorted(unsupported))})")
     bin_buf = bytearray()
     has_bin = False
     if pos + 8 <= len(data):
@@ -362,35 +372,42 @@ def _scale_glb_in_place(filepath, k):
 
     accessors = gltf.get("accessors", [])
     bviews = gltf.get("bufferViews", [])
+    raw_u8 = np.frombuffer(bin_buf, dtype=np.uint8) if has_bin else None
+
+    def _scale_buffer_slice(bv_idx, byte_off, count, kind):
+        if bv_idx is None or raw_u8 is None or count <= 0:
+            return
+        bv = bviews[bv_idx]
+        base = bv.get("byteOffset", 0) + byte_off
+        if kind == "VEC3":
+            stride = bv.get("byteStride", 12)
+            elem = raw_u8[base : base + (count - 1) * stride + 12]
+            arr = as_strided(elem.view(np.float32), shape=(count, 3), strides=(stride, 4))
+            arr *= k
+        elif kind == "MAT4_TRANS":
+            stride = bv.get("byteStride", 64)
+            elem = raw_u8[base + 48 : base + (count - 1) * stride + 60]
+            arr = as_strided(elem.view(np.float32), shape=(count, 3), strides=(stride, 4))
+            arr *= k
 
     def _scale_accessor(acc_idx, kind):
         if acc_idx is None or not has_bin:
             return
         acc = accessors[acc_idx]
         if acc.get("componentType") != 5126:  # FLOAT32
-            return
-        bv_idx = acc.get("bufferView")
-        if bv_idx is None:
-            return
-        bv = bviews[bv_idx]
-        base = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+            raise RuntimeError(f"Cannot bake unit scale into non-float32 GLB accessor {acc_idx} (type {acc.get('componentType')})")
         count = int(acc["count"])
+        if "bufferView" in acc:
+            _scale_buffer_slice(acc["bufferView"], acc.get("byteOffset", 0), count, kind)
+        sparse = acc.get("sparse")
+        if sparse:
+            sv = sparse.get("values", {})
+            _scale_buffer_slice(sv.get("bufferView"), sv.get("byteOffset", 0), int(sparse.get("count", 0)), kind)
         if kind == "VEC3":
-            stride = bv.get("byteStride", 12)
-            for i in range(count):
-                off = base + i * stride
-                x, y, z = struct.unpack_from("<3f", bin_buf, off)
-                struct.pack_into("<3f", bin_buf, off, x * k, y * k, z * k)
             if "min" in acc:
                 acc["min"] = [float(v) * k for v in acc["min"]]
             if "max" in acc:
                 acc["max"] = [float(v) * k for v in acc["max"]]
-        elif kind == "MAT4_TRANS":
-            stride = bv.get("byteStride", 64)
-            for i in range(count):
-                off = base + i * stride + 48  # column 3: elements [12, 13, 14]
-                x, y, z = struct.unpack_from("<3f", bin_buf, off)
-                struct.pack_into("<3f", bin_buf, off, x * k, y * k, z * k)
 
     scaled_vec3 = set()
     for mesh in gltf.get("meshes", []):
@@ -429,6 +446,7 @@ def _scale_glb_in_place(filepath, k):
                     _scale_accessor(out_acc, "VEC3")
                     scaled_vec3.add(out_acc)
 
+    del raw_u8
     jbytes = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
     jpad = (-len(jbytes)) % 4
     jbytes += b" " * jpad

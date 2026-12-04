@@ -316,7 +316,7 @@ def suite_a_real_humanoids():
                 sr_a = _a_elens() / rest_el_a
                 worst_pm = max(worst_pm, float((sr_a > 2.5).mean() * 1000.0))
                 worst_st = max(worst_st, float(sr_a.max()))
-                if ptag != "reach" and name not in ("male_stylized", "goblin"):
+                if ptag != "reach":
                     mp_p = os.path.join(tmp, f"{name}_{ptag}.png")
                     _render_char(rig, meshes, mp_p, view="three", res=420)
                     mp_imgs.append(bl._label(bl._load(mp_p), f"{short_nm} {ptag.replace('_', ' ')}"))
@@ -620,7 +620,7 @@ def suite_b_face_and_hand_macros():
         and spread_thumb_deg >= 15.0
         and spread_splay_pct >= 20.0
         and bleed_verts == 0
-        and repin_crease_track_pct >= 65.0
+        and repin_crease_track_pct >= 80.0
     )
     res = {
         "ok": ok,
@@ -1788,9 +1788,21 @@ def main():
     # 5. Run Suite G (Real headless Godot 4 engine GLB import verification)
     g_rep = run_suite_g_godot_engine() if "g" in want_suites else None
 
-    # 6. Aggregate final product_bench.json
+    # 6. Aggregate final product_bench.json with git_head and evals/rig code_hash stamp
+    import datetime
+    sys.path.insert(0, os.path.join(REPO, "evals", "rig"))
+    import run as erun
     p_head = os.path.join(OUT, "report_headless.json")
     rep = json.load(open(p_head, encoding="utf-8")) if os.path.exists(p_head) else {}
+    git_head = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=REPO, text=True).strip()
+    git_dirty = bool(subprocess.check_output(["git", "status", "--porcelain", "--", "rigifier", "tools"], cwd=REPO, text=True).strip())
+    rep = {
+        "git_head": git_head,
+        "git_dirty": git_dirty,
+        "code_hash": erun.code_hash(),
+        "generated_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        **rep,
+    }
     rep["depsgraph_cycles"] = len(cycles)
     rep["depsgraph_cycle_lines"] = cycles[:10]
     p_e = os.path.join(OUT, "report_picker_arachnid.json")
