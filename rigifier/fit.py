@@ -155,6 +155,14 @@ def _rotation(k, angle):
     return R
 
 
+def _axis_angle(axis, angle):
+    """Rodrigues rotation matrix about arbitrary unit axis by `angle` radians."""
+    k = np.asarray(axis, dtype=np.float64)
+    k = k / max(float(np.linalg.norm(k)), 1e-12)
+    K = np.array([[0.0, -k[2], k[1]], [k[2], 0.0, -k[0]], [-k[1], k[0], 0.0]])
+    return np.eye(3) + np.sin(angle) * K + (1.0 - np.cos(angle)) * (K @ K)
+
+
 def _turn(sk, i, k, degrees, want):
     """A local rotation of bone i about its axis k by `degrees`, signed so its tail sets off toward
     the world direction `want`."""
@@ -246,6 +254,42 @@ def checks(sk):
             pose[head] = _rotation(k, np.radians(deg * (2 / 3 if neck is not None else 1)))
         if pose:
             poses.append(pose)
+    # Low-clavicle overhead raise (clavicle 15 deg, upperarm raised 70 deg above horizon) and
+    # combined reach pose (arm forward + elbow bent + forearm/wrist twist): match real animation
+    # extremes that high-clavicle practice raises or isolated bends miss.
+    raise_low = {}
+    for s in ("L", "R"):
+        c, u = r.get(f"clavicle.{s}"), r.get(f"upperarm.{s}")
+        if u is None:
+            continue
+        if c is not None:
+            raise_low[c] = _turn(sk, c, 0, 15, UP)
+        d = sk.tail[u] - sk.head[u]
+        d = d / max(np.linalg.norm(d), 1e-12)
+        below = float(np.degrees(np.arcsin(np.clip(-d[2], -1.0, 1.0))))
+        want = _perp(_outward(sk, u) + UP, sk.tail[u] - sk.head[u])
+        raise_low[u] = _turn(sk, u, 2, below + 70.0, want)
+    if raise_low:
+        poses.append(raise_low)
+    reach = {}
+    for s, sign in (("L", 1), ("R", -1)):
+        u, fa, ft, ha = r.get(f"upperarm.{s}"), r.get(f"forearm.{s}"), r.get(f"forearm_twist.{s}"), r.get(f"hand.{s}")
+        if u is not None:
+            d = sk.tail[u] - sk.head[u]
+            d = d / max(np.linalg.norm(d), 1e-12)
+            below = float(np.degrees(np.arcsin(np.clip(-d[2], -1.0, 1.0))))
+            lift = _turn(sk, u, 2, below, _perp(_outward(sk, u) + UP, d))
+            ax_z = sk.rest[u][:3, :3].T @ UP
+            swing = _axis_angle(ax_z, np.radians(-sign * 75.0))
+            reach[u] = swing @ lift
+        if fa is not None:
+            reach[fa] = _rotation(0, np.radians(-95))
+        if ft is not None:
+            reach[ft] = _rotation(1, np.radians(sign * 40))
+        if ha is not None:
+            reach[ha] = _rotation(1, np.radians(sign * 80)) @ _rotation(0, np.radians(30))
+    if reach:
+        poses.append(reach)
     return poses
 
 
@@ -619,18 +663,40 @@ EASE_ROUNDS = 60
 COLLAPSE = 0.3  # a face shrunk under this share of its rest area has collapsed
 
 
-def untear(V, T, W, rig, names, mask, extra_poses=()):
+def _cap_influences(W, k):
+    """Keep each row's top `k` weights and renormalize to 1 (in place on a copy)."""
+    if k is None or W.shape[1] <= k:
+        return W
+    out = W.copy()
+    over = (out > 0).sum(1) > k
+    if over.any():
+        sub = out[over]
+        idx = np.argpartition(-sub, k, axis=1)[:, :k]
+        keep = np.zeros_like(sub, bool)
+        np.put_along_axis(keep, idx, True, axis=1)
+        sub = np.where(keep, sub, 0.0)
+        s = sub.sum(1, keepdims=True)
+        out[over] = np.divide(sub, s, out=np.zeros_like(sub), where=s > 0)
+    return out
+
+
+def untear(V, T, W, rig, names, mask, extra_poses=(), max_influences=None, ignore_collapse=None, tear=TEAR):
     """Ease weight jumps that would tear, in place, on the points in `mask`: wherever an edge
     stretches past TEAR times its rest length in a check pose, both ends move toward each other's
     weights, round after round, until no edge does. Equal weights cannot stretch an edge, so the
     jump spreads over as many edges as the pose needs, at any mesh density: on a coarse game mesh
     a hair tuft or a collar takes the head's weights at one point and the shoulder's at the next,
-    and one long edge tore when the head turned. Returns how many points were eased."""
+    and one long edge tore when the head turned. When `max_influences` is set, each eased row stays
+    within that limit inside the loop so a later top-k cut cannot reopen the tear. When
+    `ignore_collapse` (bool mask over `T`) is set, inner-wall garment lining triangles do not block
+    easing of outer-surface tears. Returns how many points were eased."""
     sk = Skeleton(rig)
     cols = [sk.index[n] for n in names]
     poses = checks(sk) + list(extra_poses(sk) if callable(extra_poses) else extra_poses)
     S = np.array([sk.skinning(p)[cols][:, :3, :] for p in poses])  # poses x bones x 3 x 4
-    Tm = T[mask[T].all(1)]
+    t_keep = mask[T].all(1)
+    Tm = T[t_keep]
+    Tm_col = Tm[~ignore_collapse[t_keep]] if ignore_collapse is not None else Tm
     e = _edges(Tm)
     L0 = np.linalg.norm(V[e[:, 0]] - V[e[:, 1]], axis=1)
     e, L0 = e[L0 > 0], L0[L0 > 0]
@@ -646,31 +712,35 @@ def untear(V, T, W, rig, names, mask, extra_poses=()):
         X = _carried(S, V[pts], W[pts])
         loc = loc.reshape(-1, 2)
         far = np.linalg.norm(X[:, loc[:, 0]] - X[:, loc[:, 1]], axis=2).max(0)
-        bad = ea[far > TEAR * L0[act]]
+        bad = ea[far > tear * L0[act]]
         if not len(bad):
             break
         src, dst = np.r_[bad[:, 0], bad[:, 1]], np.r_[bad[:, 1], bad[:, 0]]
         u, k = np.unique(src, return_inverse=True)
         acc = np.zeros((len(u), W.shape[1]))
         np.add.at(acc, k, W[dst])
-        new = (1 - EASE) * W[u] + EASE * acc / np.bincount(k)[:, None]
+        new = _cap_influences((1 - EASE) * W[u] + EASE * acc / np.bincount(k)[:, None], max_influences)
         # Never collapse a face that held: blending two bones that turn far apart shrinks the skin
         # between them (a robot's plates folded flat when their jumps were eased).
         at = np.zeros(len(V), bool)
         at[u] = True
-        tri = Tm[at[Tm].any(1)]
-        vt, lt = np.unique(tri, return_inverse=True)
-        lt = lt.reshape(-1, 3)
-        Wt = W[vt].copy()
-        Wt[np.searchsorted(vt, u)] = new
-        a0 = _areas(V[vt][None], lt)[0]
-        held = _areas(_carried(S, V[vt], W[vt]), lt) >= COLLAPSE * a0
-        lost = (held & (_areas(_carried(S, V[vt], Wt), lt) < COLLAPSE * a0)).any(0)
-        refuse = np.zeros(len(V), bool)
-        refuse[vt[lt[lost]].ravel()] = True
-        u, new = u[~refuse[u]], new[~refuse[u]]
-        if not len(u):
-            break
+        tri = Tm_col[at[Tm_col].any(1)]
+        if len(tri):
+            vt, lt = np.unique(tri, return_inverse=True)
+            lt = lt.reshape(-1, 3)
+            Wt = W[vt].copy()
+            pos = np.searchsorted(vt, u)
+            in_vt = (pos < len(vt)) & (vt[np.minimum(pos, len(vt) - 1)] == u)
+            if in_vt.any():
+                Wt[pos[in_vt]] = new[in_vt]
+            a0 = _areas(V[vt][None], lt)[0]
+            held = _areas(_carried(S, V[vt], W[vt]), lt) >= COLLAPSE * a0
+            lost = (held & (_areas(_carried(S, V[vt], Wt), lt) < COLLAPSE * a0)).any(0)
+            refuse = np.zeros(len(V), bool)
+            refuse[vt[lt[lost]].ravel()] = True
+            u, new = u[~refuse[u]], new[~refuse[u]]
+            if not len(u):
+                break
         W[u] = new
         eased[u] = True
         moved[:] = False

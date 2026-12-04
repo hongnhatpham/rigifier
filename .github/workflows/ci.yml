@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  python-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install pure-Python test dependencies
+        run: python -m pip install --upgrade pip numpy
+
+      - name: Compile all Python sources
+        run: |
+          python - <<'EOF'
+          import pathlib, py_compile
+          for root in ("rigifier", "tools", "tests", "evals/rig"):
+              for p in sorted(pathlib.Path(root).rglob("*.py")):
+                  py_compile.compile(str(p), doraise=True)
+          print("py_compile OK")
+          EOF
+
+      - name: Run pure-Python unit tests
+        run: |
+          python -m unittest discover -s tests -v
+          python evals/rig/test_families.py
+
+      - name: Verify extension manifest and GPL-3.0 license
+        run: |
+          python - <<'EOF'
+          import pathlib, tomllib
+          m = tomllib.loads(pathlib.Path("rigifier/blender_manifest.toml").read_text(encoding="utf-8"))
+          assert m["id"] == "rigifier"
+          assert m["blender_version_min"] >= "5.2.0"
+          assert any("GPL-3.0" in lic for lic in m["license"])
+          lic_text = pathlib.Path("LICENSE").read_text(encoding="utf-8")
+          assert "GNU GENERAL PUBLIC LICENSE" in lic_text and "END OF TERMS AND CONDITIONS" in lic_text and len(lic_text.splitlines()) >= 500, \
+              f"LICENSE must hold the full verbatim GPL-3.0 text (got {len(lic_text.splitlines())} lines)"
+          print("manifest & LICENSE OK:", m["version"], f"({len(lic_text.splitlines())} lines)")
+          EOF

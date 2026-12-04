@@ -830,15 +830,41 @@ def detect(V, T, fingers=True):
                     b.regions[f"body.{s}"] = t[4][1]
         else:
             # A block arm modelled as its own piece pushed into the trunk (a Kenney mini's, an
-            # armoured trooper's): posed down, its piece shows the whole arm, shoulder end to wrist.
+            # armoured trooper's, a robed mage's): posed down, its piece shows the whole arm.
             pa = {s: _piece_arm(b, 1 if s == "L" else -1, cx, tips[s]) for s in side_joints}
-            # Only where the silhouette's chain is a stub on both sides, under half the piece's arm
-            # (walked in from the hand, it stopped where the arm met the trunk): a chain that
-            # follows the arm stays (an armoured knight's, whose pauldron is a piece of its own).
-            if all(v is not None and np.linalg.norm(side_joints[s]["shoulder"] - side_joints[s]["hand_end"])
-                   < 0.5 * np.linalg.norm(v[1] - v[0]) for s, v in pa.items()):
+            sil_asym = max(
+                float(np.linalg.norm(side_joints["L"][k] - _mirror(side_joints["R"][k], cx)))
+                for k in ("shoulder", "hand_end")
+            )
+            min_sil_arm = min(
+                float(np.linalg.norm(side_joints[s]["shoulder"] - side_joints[s]["hand_end"]))
+                for s in side_joints
+            )
+            if not all(v is not None for v in pa.values()) and (sil_asym > 0.15 * H or min_sil_arm < 0.18 * H):
+                pa_scan = {s: v if v is not None else _piece_arm(b, 1 if s == "L" else -1, cx, tips[s], scan_all=True)
+                           for s, v in pa.items()}
+                if all(v is not None for v in pa_scan.values()):
+                    ls = [float(np.linalg.norm(v[1] - v[0])) for v in pa_scan.values()]
+                    zs = [float(v[0][2]) for v in pa_scan.values()]
+                    if min(ls) > 0.85 * max(ls) and abs(zs[0] - zs[1]) < 0.05 * H:
+                        pa = pa_scan
+            # Accept symmetric piece arms when the silhouette's chain is a stub on both sides
+            # (walked in from the hand, it stopped where the arm met the trunk) OR when the left and
+            # right silhouette arms strongly disagree (e.g. a hat/cape/staff misled one side) while
+            # the mirrored arm pieces are longer and symmetric.
+            stub = all(v is not None and np.linalg.norm(side_joints[s]["shoulder"] - side_joints[s]["hand_end"])
+                       < 0.5 * np.linalg.norm(v[1] - v[0]) for s, v in pa.items())
+            broken_asym = (all(v is not None for v in pa.values()) and sil_asym > 0.15 * H
+                           and all(np.linalg.norm(side_joints[s]["shoulder"] - side_joints[s]["hand_end"])
+                                   < 0.70 * np.linalg.norm(v[1] - v[0]) for s, v in pa.items()))
+            if stub or broken_asym:
                 side_joints = {s: _arm(b, s, 1 if s == "L" else -1, cx, c, tips[s], armpits[s], neck_base_z, fingers,
                                        traced=pa[s]) for s in side_joints}
+                for s, v in pa.items():
+                    if len(v[4][0]):
+                        b.regions[f"arm.{s}"] = v[4][0]
+                    if len(v[4][1]):
+                        b.regions[f"body.{s}"] = v[4][1]
     # Arms of rigid pieces bend where the pieces meet only when both arms are built so: armour over
     # one upper arm moved that shoulder out, and averaged with the other side, both elbows moved.
     chained = [s for s in side_joints if side_joints[s].pop("_chain", False)]
@@ -2389,24 +2415,35 @@ def _walled(P, p, r):
     return True
 
 
-def _piece_arm(b, sign, cx, tip2):
+def _piece_arm(b, sign, cx, tip2, scan_all=False):
     """An arm posed down that is a piece of its own (not the biggest piece, the trunk), long and
     narrow, its inner end nearer the middle than its outer end: (shoulder, fingertip, [], radius,
     (empty, empty)) in `_trace_arm`'s form, or None. The shoulder is the middle of the piece's inner
-    end; the fingertip the furthest surface along its line beyond its outer end (a hand of its own)."""
+    end; the fingertip the furthest surface along its line beyond its outer end (a hand of its own).
+    When `scan_all` is True (e.g. the silhouette's chain was a stub on a cape/hat), scan all
+    non-trunk pieces on side `sign` whose outer end stays off the floor (not a leg)."""
     H = b.H
     P, pp = b.P, b.point_pieces()
-    near = (np.abs(P[:, 0] - tip2[0]) < 0.03 * H) & (np.abs(P[:, 2] - tip2[1]) < 0.03 * H)
-    if not near.any():
-        return None
     ids, cnt = np.unique(pp, return_counts=True)
     trunk = ids[np.argmax(cnt)]
-    cand = [pc for pc in np.unique(pp[near]) if pc != trunk]
+    if scan_all:
+        cand = [pc for pc in ids if pc != trunk]
+    else:
+        near = (np.abs(P[:, 0] - tip2[0]) < 0.03 * H) & (np.abs(P[:, 2] - tip2[1]) < 0.03 * H)
+        if not near.any():
+            return None
+        cand = [pc for pc in np.unique(pp[near]) if pc != trunk]
     best = None
     for pc in cand:
         Q = P[pp == pc]
         if len(Q) < 20:
             continue
+        if scan_all:
+            # Must lie cleanly on side `sign` and stay above the floor (exclude legs/feet and centered pieces).
+            if sign * (float(Q[:, 0].mean()) - cx) < 0.05 * H:
+                continue
+            if float(Q[:, 2].min()) < 0.08 * H or float(Q[:, 2].max()) > 0.90 * H:
+                continue
         c0, a, _ = _fit_line(Q[:: max(1, len(Q) // 2000)])
         t = (Q - c0) @ a
         L = float(np.ptp(t))
@@ -2415,6 +2452,10 @@ def _piece_arm(b, sign, cx, tip2):
             continue
         ends = [Q[t <= t.min() + 0.08 * L].mean(0), Q[t >= t.max() - 0.08 * L].mean(0)]
         inner, outer = sorted(ends, key=lambda e: abs(e[0] - cx))
+        if sign * (outer[0] - cx) < 0:
+            continue
+        if scan_all and not (0.45 * H <= inner[2] <= 0.85 * H):
+            continue
         if abs(outer[0] - cx) - abs(inner[0] - cx) < 0.05 * H or inner[2] < outer[2]:
             continue
         # Its inner end in or against the trunk, a piece across the body's middle: a sword or a
@@ -2424,10 +2465,10 @@ def _piece_arm(b, sign, cx, tip2):
         if not any(P[pp == q, 0].min() < cx < P[pp == q, 0].max() for q in touch) and not _walled(P[others], inner, 2.0 * b.vs):
             continue
         if best is None or L > best[0]:
-            best = (L, inner, outer, rad)
+            best = (L, inner, outer, rad, pc)
     if best is None:
         return None
-    L, S, O, rad = best
+    L, S, O, rad, best_pc = best
     a = _unit(O - S)
     t = (P - S) @ a
     off = np.linalg.norm((P - S) - np.outer(t, a), axis=1)
@@ -2444,7 +2485,15 @@ def _piece_arm(b, sign, cx, tip2):
         return None
     T = S + L * a
     S = S + rad * a  # the joint's middle, a radius in from the piece's end
-    return S, T, np.array([S, T]), rad, (np.zeros((0, 3)), np.zeros((0, 3)))
+    # Supply exact mesh vertices of this arm piece vs centerline-trunk pieces using `b._ptri`
+    # (never KDTree-snapping across pieces, and never including the opposite arm!).
+    arm_vi = np.unique(b.T[b._ptri[pp == best_pc]])
+    mid_pcs = [q for q in ids if q != best_pc and P[pp == q, 0].min() < cx - 0.02 * H and P[pp == q, 0].max() > cx + 0.02 * H]
+    body_vi = np.unique(b.T[b._ptri[np.isin(pp, mid_pcs)]]) if mid_pcs else np.zeros(0, np.int64)
+    body_vi = np.setdiff1d(body_vi, arm_vi)
+    arm_pts = b.V[arm_vi[:: max(1, len(arm_vi) // 800)]] if len(arm_vi) else np.zeros((0, 3))
+    body_pts = b.V[body_vi[:: max(1, len(body_vi) // 1200)]] if len(body_vi) else np.zeros((0, 3))
+    return S, T, np.array([S, T]), rad, (arm_pts, body_pts)
 
 
 def _fit_line(P):
@@ -2757,7 +2806,9 @@ def _hand(b, sign, W, T, edge_x, near_path=None):
         if all(np.linalg.norm(f["line"].mean(0) - g["line"].mean(0)) > 0.05 * Lh for g in uniq):
             uniq.append(f)
     fingers = uniq
-    if len(fingers) < 2:
+    # A real articulated hand has at least 3 distinct finger tracks (e.g. 4-finger cartoon/goblin
+    # or 5-finger human); 1–2 loops on a blocky/mitten hand are silhouette/bevel noise.
+    if len(fingers) < 3:
         return None
 
     # Thumb: joins the palm nearest the wrist, on the front edge.

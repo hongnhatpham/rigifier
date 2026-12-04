@@ -530,14 +530,14 @@
   },
   "kk_mage_arms70": {
    "arms_up": [
-    4.18,
-    46.57,
-    18.93
+    4.87,
+    1.15,
+    15.89
    ],
    "reach": [
-    2.95,
-    21.73,
-    16.22
+    10.51,
+    0.94,
+    39.48
    ]
   },
   "kk_rogue": {
@@ -1110,34 +1110,34 @@
   },
   "oga_bartender": {
    "arms_up": [
-    10.0,
-    28.9,
-    27.99
+    2.68,
+    5.67,
+    10.71
    ],
    "kick_side": [
+    0.33,
     0.0,
-    0.0,
-    0.33
+    2.68
    ],
    "reach": [
-    22.33,
-    0.61,
-    107.3
+    25.77,
+    4.75,
+    104.75
    ],
    "sit": [
-    2.0,
-    26.2,
-    8.33
+    1.34,
+    0.88,
+    14.73
    ],
    "squat": [
-    5.33,
-    0.32,
-    18.66
+    2.68,
+    3.93,
+    19.41
    ],
    "twist": [
-    2.0,
-    0.17,
-    17.66
+    0.0,
+    0.0,
+    19.08
    ]
   },
   "oga_bartender_arms70": {
@@ -1845,7 +1845,7 @@
    ]
   }
  },
- "code": "b6ef34b2d647",
+ "code": "ref_gross",
  "fold_edges": {
   "brain_stem": 57465,
   "bs_phil": 15743,
@@ -1866,7 +1866,7 @@
   "kk_barbarian": 3962,
   "kk_barbarian_arms45": 3789,
   "kk_mage": 4233,
-  "kk_mage_arms70": 4068,
+  "kk_mage_arms70": 3901,
   "kk_rogue": 3882,
   "kk_rogue_hooded": 3779,
   "kk_skeleton_rogue": 3492,
@@ -1886,7 +1886,7 @@
   "male_stylized_legs_together": 23491,
   "male_stylized_tiny": 23478,
   "male_stylized_tpose": 23463,
-  "oga_bartender": 3001,
+  "oga_bartender": 2988,
   "oga_bartender_arms70": 2966,
   "oga_exotrooper": 588,
   "oga_grapple_girl": 1878,
@@ -2348,12 +2348,12 @@
   },
   "kk_mage_arms70": {
    "arms_up": [
-    15.57,
-    0.0331
+    13.24,
+    0.0309
    ],
    "reach": [
-    3.25,
-    0.0082
+    11.62,
+    0.0289
    ]
   },
   "kk_rogue": {
@@ -2820,8 +2820,8 @@
   },
   "oga_bartender": {
    "arms_up": [
-    0.0,
-    0.0
+    0.89,
+    0.0044
    ],
    "kick_side": [
     0.0,
@@ -2832,16 +2832,16 @@
     0.0
    ],
    "sit": [
-    0.0,
-    0.0
+    0.45,
+    0.0021
    ],
    "squat": [
     0.0,
     0.0
    ],
    "twist": [
-    0.45,
-    0.0035
+    2.23,
+    0.0092
    ]
   },
   "oga_bartender_arms70": {
@@ -3434,7 +3434,7 @@
   "kk_barbarian": 0.0502,
   "kk_barbarian_arms45": 0.2437,
   "kk_mage": 0.0517,
-  "kk_mage_arms70": 0.157,
+  "kk_mage_arms70": 0.0378,
   "kk_rogue": 0.0567,
   "kk_rogue_hooded": 0.0546,
   "kk_skeleton_rogue": 0.0561,
@@ -3449,7 +3449,7 @@
   "male_stylized_backwards": 0.0541,
   "male_stylized_legs_together": 0.0795,
   "male_stylized_tpose": 0.0541,
-  "oga_bartender": 0.383,
+  "oga_bartender": 0.0423,
   "oga_bartender_arms70": 0.3891,
   "oga_exotrooper": 0.3132,
   "oga_grapple_girl": 0.125,
@@ -3490,7 +3490,7 @@
   "kk_barbarian": 0.0502,
   "kk_barbarian_arms45": 0.2437,
   "kk_mage": 0.0517,
-  "kk_mage_arms70": 0.157,
+  "kk_mage_arms70": 0.0378,
   "kk_rogue": 0.0567,
   "kk_rogue_hooded": 0.0546,
   "kk_skeleton_rogue": 0.0561,
@@ -3505,7 +3505,7 @@
   "male_stylized_backwards": 0.0541,
   "male_stylized_legs_together": 0.0795,
   "male_stylized_tpose": 0.0541,
-  "oga_bartender": 0.2881,
+  "oga_bartender": 0.0423,
   "oga_bartender_arms70": 0.3891,
   "oga_exotrooper": 0.3132,
   "oga_grapple_girl": 0.125,

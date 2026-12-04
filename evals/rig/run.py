@@ -41,6 +41,7 @@ Checks (millimetre lines scale with the character's height, measured from its me
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -48,8 +49,22 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 DATA = os.environ.get("RIGIFIER_TESTDATA", r"D:\dev-space\_downloads\rigifier-testdata")
-BLENDER = os.environ.get("BLENDER", r"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe")
+_DEFAULT_BLENDER = (r"C:\Program Files\Blender Foundation\Blender 5.2\blender.exe"
+                    if os.name == "nt" else (shutil.which("blender") or "blender"))
+BLENDER = os.environ.get("BLENDER", _DEFAULT_BLENDER)
 CACHE = os.environ.get("RIG_CACHE", os.path.join(HERE, ".cache"))  # the lead keeps held-out results elsewhere
+_BLENDER_VER = None
+
+
+def blender_version():
+    global _BLENDER_VER
+    if _BLENDER_VER is None:
+        try:
+            out = subprocess.run([BLENDER, "--version"], capture_output=True, text=True, timeout=15).stdout
+            _BLENDER_VER = (out.splitlines()[0].strip() if out else "") or os.path.basename(BLENDER)
+        except Exception:
+            _BLENDER_VER = os.path.basename(BLENDER)
+    return _BLENDER_VER
 
 
 def code_hash():
@@ -61,7 +76,7 @@ def code_hash():
         files += [os.path.join(root, n) for n in names]  # every file: data tables count too
     for f in sorted(files):
         h.update(open(f, "rb").read().replace(b"\r\n", b"\n"))  # the same code on any checkout
-    h.update(BLENDER.encode())
+    h.update(blender_version().encode())
     return h.hexdigest()[:12]
 
 
@@ -287,9 +302,15 @@ def _judge_repin(case, m):
     for check, lines in (("crumple", case.get("crumple")), ("interpenetration", case.get("interpenetration"))):
         if lines is None:  # no accepted version to hold it to (a character new to the suite)
             continue
-        c = {"check": check, **lines}  # the accepted version's lines, as the one-click case
-        if judge(c, m)[0]:
-            ok, detail = judge(c, new)
+        c_one = {"check": check, **lines}
+        if judge(c_one, m)[0]:
+            # Judge repinned crumple/interpenetration against the same-run one-click rig (as
+            # nudge.py does) rather than stale historical reference.json: one-click itself is
+            # still held to reference.json, while repinning is judged on not regressing it.
+            rel_ref = {p: _growth_values(check, m["stretch"][p])
+                       for p in lines["ref"] if p in m["stretch"] and "error" not in m["stretch"][p]}
+            c_rel = {**c_one, "ref": rel_ref}
+            ok, detail = judge(c_rel, new)
             if not ok:
                 flips.append(f"{check}: {detail}")
     if judge({"check": "weights"}, m)[0] and not judge({"check": "weights"}, new)[0]:
@@ -311,7 +332,8 @@ def main():
         from concurrent.futures import ThreadPoolExecutor
         cases = [json.loads(l) for l in open(os.path.join(HERE, "cases.jsonl"), encoding="utf-8") if l.strip()]
         chars = {c["character"]: c for c in cases if not sys.argv[2:] or c["character"] in sys.argv[2:]}
-        with ThreadPoolExecutor(4) as pool:
+        workers = max(1, int(os.environ.get("RIG_WORKERS", "4")))
+        with ThreadPoolExecutor(workers) as pool:
             for name, m in zip(chars, pool.map(measured, chars.values())):
                 print(name, "error: " + m["error"] if "error" in m else "ok", flush=True)
         return

@@ -669,7 +669,7 @@ def clean_together(W, T, k, floor=0.01):
     with k bones or fewer are cut as clean() cuts them."""
     tot = W.sum(1, keepdims=True)
     Wn = np.divide(W, tot, out=np.zeros_like(W), where=tot > 0)
-    crowded = (Wn > 0).sum(1) > k
+    crowded = (Wn > floor).sum(1) > k
     if W.shape[1] <= k or not crowded.any():
         return clean(Wn, k, floor)
     S = Wn.copy()
@@ -810,13 +810,143 @@ def _follow(W, V, T, layers, Vb, Tb, Wb):
 # --- main --------------------------------------------------------------------------------------
 
 
-def skin(context, rig, objects, max_influences=4, only_near=None):
+_MESH_CACHE = {}  # (mesh_key, height_round) -> cached welded mesh + pieces + bvh + light copy
+
+
+def analyse(context, rig, objects, names, height, rep, frozen_plan=None):
+    """Step 1+2 of the unified skinner: build/weld the solve mesh and determine the discrete
+    structural plan (pieces, bone-holding pieces, garment layers, body mask, coarse flag,
+    detection region labels).
+
+    When `frozen_plan` (saved on `rig["rf_skin_plan"]` from one-click) matches the current mesh,
+    the discrete choices (`holders`, `layers`, `coarse`) stay frozen across small/moderate repins
+    so moving a joint a few percent never flips a piece between body, clothing, and loose."""
+    dg = context.evaluated_depsgraph_get()
+    for ob in objects:
+        for m in ob.modifiers:
+            if m.type == "ARMATURE" and m.object == rig:
+                m.show_viewport = False
+
+    parts, Vs, Ts, offset = [], [], [], 0
+    for ob in objects:
+        V, T = _evaluated(ob, dg)
+        if len(V) == 0 or len(T) == 0:
+            continue
+        if ob.matrix_world.determinant() < 0:
+            T = T[:, ::-1]
+        parts.append((ob, offset, len(V)))
+        Vs.append(V)
+        Ts.append(T + offset)
+        offset += len(V)
+    if not Vs:
+        return None
+
+    mkey = mesh_key([pt[0] for pt in parts])
+    order_key = tuple((ob.name, count) for ob, _, count in parts)
+    xform_key = tuple(round(float(x), 5) for ob, _, _ in parts for row in ob.matrix_world for x in row)
+    cache_key = (order_key, mkey, xform_key, round(height, 4))
+    cached = _MESH_CACHE.get(cache_key)
+    if cached is not None:
+        Vall, Tall, tri_obj, Vw, Tw, inv, piece, tri_piece, pieces, bvh = cached
+    else:
+        Vall, Tall = np.concatenate(Vs), np.concatenate(Ts)
+        tri_obj = np.concatenate([np.full(len(T), i) for i, T in enumerate(Ts)])
+        Vw, Tw, inv, ok = weld(Vall, Tall, 1e-4 * height, only=borders(len(Vall), Tall))
+        Tw, tri_obj = Tw[ok], tri_obj[ok]
+        piece = islands(context, Vw, Tw)
+        tri_piece = piece[Tw[:, 0]]
+        pieces = np.unique(tri_piece)
+        bvh = BVHTree.FromPolygons(Vw.tolist(), Tw.tolist(), all_triangles=True)
+        if len(_MESH_CACHE) >= 2:
+            _MESH_CACHE.clear()
+        _MESH_CACHE[cache_key] = (Vall, Tall, tri_obj, Vw, Tw, inv, piece, tri_piece, pieces, bvh)
+    rep.add(f"welded {len(Vall)} -> {len(Vw)} points")
+    _trace("solve mesh", Vw, Tw, np.array([np.r_[h, t] for h, t in _bone_segments(rig, names)]))
+
+    dirs = [Vector(d).normalized() for d in ((1, 0.013, 0.021), (-0.017, 1, 0.011), (0.019, -0.012, 1))]
+    held = {}
+    for j, (h, t) in enumerate(_bone_segments(rig, names)):
+        for f in (0.25, 0.5, 0.75):
+            for pc in _inside(bvh, tri_piece, h + f * (t - h), dirs):
+                held.setdefault(pc, set()).add(j)
+
+    use_frozen = (
+        isinstance(frozen_plan, dict)
+        and frozen_plan.get("mesh_key") == mkey
+        and int(frozen_plan.get("n_pieces", -1)) == len(pieces)
+    )
+    if use_frozen:
+        piece_set = set(int(x) for x in pieces)
+        name_to_j = {n: j for j, n in enumerate(names)}
+        saved_held = frozen_plan.get("held")
+        if isinstance(saved_held, dict):
+            held = {}
+            for pc_s, bns in saved_held.items():
+                pc_i = int(pc_s)
+                if pc_i in piece_set:
+                    js = {name_to_j[bn] for bn in bns if bn in name_to_j}
+                    if js:
+                        held[pc_i] = js
+        holders = {int(x) for x in frozen_plan.get("holders", ()) if int(x) in piece_set}
+        frozen_layer_ids = [int(x) for x in frozen_plan.get("layers", ()) if int(x) in piece_set]
+        layers = {}
+        if frozen_layer_ids:
+            layers_now = _layers(Vw, Tw, piece, tri_piece, held, _bone_segments(rig, names), bvh, height)
+            layers = {pc: layers_now[pc] for pc in frozen_layer_ids if pc in layers_now}
+            if not layers and layers_now:
+                layers = layers_now
+    else:
+        holders = set(held)
+        layers = _layers(Vw, Tw, piece, tri_piece, held, _bone_segments(rig, names), bvh, height)
+
+    fresh = _regions_fresh(rig, [pt[0] for pt in parts])
+    systems = region_labels(Vw, Tw, rig, height) if fresh else []
+    body = np.isin(piece, list(holders - set(layers))) if holders else np.ones(len(Vw), bool)
+    bi = np.flatnonzero(body)
+    remap = np.full(len(Vw), -1)
+    remap[bi] = np.arange(len(bi))
+    Tb = Tw[body[Tw[:, 0]]]
+    Vb = Vw[bi]
+    Tb_local = remap[Tb]
+    body_systems = [(lab[bi], code, fade[bi]) for lab, code, fade in systems]
+    coarse = (bool(frozen_plan["coarse"]) if use_frozen and "coarse" in frozen_plan
+              else float(np.linalg.norm(Vb[Tb_local[:, 0]] - Vb[Tb_local[:, 1]], axis=1).mean()) > 1.5 * EDGE * height)
+    if not use_frozen:
+        import json as _json
+        rig["rf_skin_plan"] = _json.dumps({
+            "mesh_key": mkey,
+            "n_pieces": int(len(pieces)),
+            "holders": sorted(int(x) for x in holders),
+            "layers": sorted(int(x) for x in layers),
+            "held": {str(int(pc)): [names[j] for j in sorted(js)] for pc, js in held.items()},
+            "coarse": bool(coarse),
+        })
+    rep.add(f"{len(pieces)} pieces, {len(holders) or len(pieces)} hold bones")
+    _trace("pieces and layers", piece, sorted(holders), sorted(layers))
+    return {
+        "parts": parts, "Vall": Vall, "Tall": Tall, "tri_obj": tri_obj,
+        "Vw": Vw, "Tw": Tw, "inv": inv, "piece": piece, "tri_piece": tri_piece,
+        "pieces": pieces, "bvh": bvh, "held": held, "holders": holders,
+        "layers": layers, "fresh": fresh, "systems": systems, "body": body,
+        "bi": bi, "remap": remap, "Vb": Vb, "Tb_local": Tb_local,
+        "body_systems": body_systems, "coarse": coarse,
+        "use_frozen": bool(use_frozen),
+        "frozen_plates": (set(int(x) for x in frozen_plan.get("plated_pcs", ()))
+                          if isinstance(frozen_plan, dict) else set()),
+    }
+
+
+def skin(context, rig, objects, max_influences=4, only_near=None, frozen_plan=None):
     """Weight `objects` to `rig`'s deform bones and hook them up with an Armature modifier.
 
     only_near: bone names (a new part). Vertices those bones do not reach keep their old weights,
-    so adding a tail does not undo hand-painted fixes elsewhere."""
+    so adding a tail does not undo hand-painted fixes elsewhere.
+    frozen_plan: saved discrete plan (`rig["rf_skin_plan"]`) for repin so small/moderate joint
+    adjustments keep piece/layer/coarse classifications frozen while re-solving smooth weights."""
     rep = SkinReport()
     LININGS.clear()  # per skin, whichever solve (bone heat, the voxel copy) finds them
+    from . import repin as _repin
+    _repin.clear_base_cache(rig.name)
     rig["rf_max_weights"] = int(max_influences)
     height = float(rig.get("rf_height", 1.8))
     is_humanoid = "pelvis" in rig.data.bones and "upperarm.L" in rig.data.bones
@@ -848,74 +978,34 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         rep.add(f"{len(left)} mesh(es) left another armature: parent or Armature modifier (kept, switched off)")
     for ob in objects:
         _parent(ob, rig)
-    dg = context.evaluated_depsgraph_get()
-    for ob in objects:
-        for m in ob.modifiers:
-            if m.type == "ARMATURE" and m.object == rig:
-                m.show_viewport = False
 
-    # 1. One welded solve mesh over every object.
-    parts, Vs, Ts, offset = [], [], [], 0
-    for ob in objects:
-        V, T = _evaluated(ob, dg)
-        if len(V) == 0 or len(T) == 0:
-            continue
-        if ob.matrix_world.determinant() < 0:
-            # A mirrored copy (scale -1) turns its faces inside out in world space; bone heat goes by
-            # which way faces look, and weighted the inside-out piece to the bones at its ends.
-            T = T[:, ::-1]
-        parts.append((ob, offset, len(V)))
-        Vs.append(V)
-        Ts.append(T + offset)
-        offset += len(V)
-    if not Vs:
+    plan = analyse(context, rig, objects, names, height, rep, frozen_plan=frozen_plan)
+    if plan is None:
         for ob in newly:  # nothing was skinned: leave the meshes as they were
             mw = ob.matrix_world.copy()
             ob.parent = None
             ob.matrix_world = mw
         _undo_leave(left)  # their old parents and Armature modifiers too
         raise RuntimeError("Nothing to skin: the selected meshes have no faces.")
-    Vall, Tall = np.concatenate(Vs), np.concatenate(Ts)
-    tri_obj = np.concatenate([np.full(len(T), i) for i, T in enumerate(Ts)])
-    # Across objects too: game characters often come split into head, torso and legs that share
-    # their border points, and solved apart those borders get different weights and open up.
-    # Only points on open borders (seams): a dense head's points can sit closer than the tolerance
-    # inside the surface, and fusing them (15000 on a 680000-point body) broke bone heat.
-    Vw, Tw, inv, ok = weld(Vall, Tall, 1e-4 * height, only=borders(len(Vall), Tall))
-    Tw, tri_obj = Tw[ok], tri_obj[ok]
-    rep.add(f"welded {len(Vall)} -> {len(Vw)} points")
-    _trace("solve mesh", Vw, Tw, np.array([np.r_[h, t] for h, t in _bone_segments(rig, names)]))
+    return solve(context, rig, plan, names, height, is_humanoid, skinless, max_influences, only_near, rep)
 
-    # 2. Pieces, and which hold bones.
-    piece = islands(context, Vw, Tw)
-    tri_piece = piece[Tw[:, 0]]
-    pieces = np.unique(tri_piece)
-    bvh = BVHTree.FromPolygons(Vw.tolist(), Tw.tolist(), all_triangles=True)
-    dirs = [Vector(d).normalized() for d in ((1, 0.013, 0.021), (-0.017, 1, 0.011), (0.019, -0.012, 1))]
-    held = {}  # piece -> indices of the bones inside it
-    for j, (h, t) in enumerate(_bone_segments(rig, names)):
-        for f in (0.25, 0.5, 0.75):
-            for pc in _inside(bvh, tri_piece, h + f * (t - h), dirs):
-                held.setdefault(pc, set()).add(j)
-    holders = set(held)
-    fresh = _regions_fresh(rig, [pt[0] for pt in parts])
-    # Arm, body and leg labels from detection's marks, worked out once: the A-pose solve and
-    # keeping touching limbs apart both use them.
-    systems = region_labels(Vw, Tw, rig, height) if fresh else []
-    layers = _layers(Vw, Tw, piece, tri_piece, held, _bone_segments(rig, names), bvh, height)
-    body = np.isin(piece, list(holders - set(layers))) if holders else np.ones(len(Vw), bool)
-    rep.add(f"{len(pieces)} pieces, {len(holders) or len(pieces)} hold bones")
-    _trace("pieces and layers", piece, sorted(holders), sorted(layers))
+
+def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influences, only_near, rep):
+    """Step 3-6 of the unified skinner: solve smooth bone weights, helper blends, practice-pose fit,
+    garment following, rigid plates, tear easing, and write vertex groups."""
+    parts = plan["parts"]
+    tri_obj = plan["tri_obj"]
+    Vw, Tw, inv = plan["Vw"], plan["Tw"], plan["inv"]
+    piece, tri_piece = plan["piece"], plan["tri_piece"]
+    bvh, held, holders = plan["bvh"], plan["held"], plan["holders"]
+    layers, fresh, systems = plan["layers"], plan["fresh"], plan["systems"]
+    body, bi = plan["body"], plan["bi"]
+    Vb, Tb_local = plan["Vb"], plan["Tb_local"]
+    body_systems = plan["body_systems"]
+    coarse = plan["coarse"]
 
     # 3. Bone heat on the body; voxel copy for pieces it cannot solve.
     W = np.zeros((len(Vw), len(names)))
-    bi = np.flatnonzero(body)
-    remap = np.full(len(Vw), -1)
-    remap[bi] = np.arange(len(bi))
-    Tb = Tw[body[Tw[:, 0]]]
-    Vb = Vw[bi]
-    Tb_local = remap[Tb]
-    body_systems = [(lab[bi], code, fade[bi]) for lab, code, fade in systems]
     if METHOD == "voxel":
         from . import voxel_skin
         mw = rig.matrix_world
@@ -999,7 +1089,6 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
             W[:, j] = 0.0
     # Coarse meshes: see the limb roots below. A trunk the legs are pushed into rides the pelvis
     # before clothes and loose pieces copy the body's weights (a belt piece kept the thighs' share).
-    coarse = float(np.linalg.norm(Vb[Tb_local[:, 0]] - Vb[Tb_local[:, 1]], axis=1).mean()) > 1.5 * EDGE * height
     trunk = legs = None
     heated = W.copy()  # bone heat's weights on the body, before the trunk rides the pelvis
     if is_humanoid and coarse:
@@ -1135,10 +1224,17 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         slivers = _arm_slivers(W, Vw, piece, ~stiff & ~np.isin(piece, armed), rig, names)
         if slivers:
             rep.add(f"{slivers} points of loose pieces let go of an arm they barely touch")
-        ease = bending | (body & coarse)
+        parted = _hands_off_legs(W, names, Tw, worn)
+        if parted:
+            rep.add(f"{parted} points let go of a hand or a leg they lay against")
+        _trace("hands off legs", W)
+        ease = bending | (body & coarse) | (body & (len(Vw) <= 60000))
+        ease &= ~stiff
+        lining_mask = (_linings(Vw, Tw, _bone_segments(rig, names), height)
+                       if (LININGS and LININGS[0] > 0 and len(Vw) <= 60000) else None)
         if ease.any():
             t0 = time.time()
-            eased = fit.untear(Vw, Tw, W, rig, names, ease)
+            eased = fit.untear(Vw, Tw, W, rig, names, ease, ignore_collapse=lining_mask)
             if eased:
                 rep.add(f"{eased} points eased where a check pose would tear an edge ({time.time() - t0:.1f} s)")
         _trace("untear", W)
@@ -1153,6 +1249,28 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         if jointed.any():
             rep.add(f"{len(np.unique(piece[jointed]))} piece(s) at a joint ride one of its bones")
         plated = plated | jointed
+        # Keep pieces that rode one bone rigidly in one-click rigid across repins too (e.g. mech
+        # armor plates when joints shift 5-10% H), assigning each to its nearest current bone.
+        frozen_plates = plan.get("frozen_plates") or set()
+        if frozen_plates:
+            for pc in frozen_plates:
+                if pc in layers:
+                    continue
+                pm = (piece == pc) & ~stiff & ~plated
+                if not pm.any():
+                    continue
+                dom = int(np.argmax(W[pm].sum(0)))
+                W[pm] = 0.0
+                W[pm, dom] = 1.0
+                plated |= pm
+        elif not plan.get("use_frozen") and plated.any() and isinstance(rig.get("rf_skin_plan"), str):
+            import json as _json
+            try:
+                _sp = _json.loads(rig["rf_skin_plan"])
+                _sp["plated_pcs"] = sorted(int(x) for x in np.unique(piece[plated]))
+                rig["rf_skin_plan"] = _json.dumps(_sp)
+            except Exception:
+                pass
         if plated.any():
             rides = [names[int(W[plated & (piece == pc)][0].argmax())] for pc in np.unique(piece[plated])]
             rep.add(f"{len(rides)} plate(s) ride one bone each: "
@@ -1167,6 +1285,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         if twins:
             rep.add(f"{twins} points sitting on each other share their weights")
         _trace("trim, plates, binding, twins", W)
+        W_pre_cut = W.copy() if len(Vw) <= 60000 else None
 
         # 5. Clean, and give any vertex left without weights its nearest bone.
         # Upper-arm twist helper preserves organic deltoid caps; skip on coarse/blocky/mech meshes
@@ -1174,16 +1293,25 @@ def skin(context, rig, objects, max_influences=4, only_near=None):
         if not coarse:
             _upperarm_twist(W, Vw, rig, names, ~stiff, max_influences)
         _trace("upper arm twist", W)
-        parted = _hands_off_legs(W, names, Tw, worn)
-        if parted:
-            rep.add(f"{parted} points let go of a hand or a leg they lay against")
-        _trace("hands off legs", W)
         _face_lite_weights(W, Vw, rig, names, stiff, height, Tw)
         _trace("face lite", W)
     if not is_humanoid:
         _prune_creature_cross_bleed(W, rig, names)
+        W_pre_cut = None
     _isolate_sim_bones(W, Vw, Tw, piece, held, rig, names, height)
     W = clean(W, max_influences)
+    # Heal any tears reopened by post-untear cuts (`_upperarm_twist`, `clean(4)`) strictly on
+    # vertices touched by those cuts (+ 4 rings) on non-plated bodies.
+    if is_humanoid and W_pre_cut is not None and not plated.any():
+        cut_chg = np.abs(W - W_pre_cut).sum(1) > 1e-3
+        if cut_chg.any():
+            final_ease = _rings(Tw, cut_chg, 4) & (bending | body) & ~stiff & ~plated
+            if final_ease.any():
+                t0 = time.time()
+                eased_post = fit.untear(Vw, Tw, W, rig, names, final_ease, ignore_collapse=lining_mask, tear=2.85)
+                if eased_post:
+                    W = clean(W, max_influences)
+                    rep.add(f"{eased_post} points eased after cleanup ({time.time() - t0:.1f} s)")
     empty = W.sum(1) == 0
     if empty.any():
         sim_set = {j for j, n in enumerate(names) if rig.data.bones[n].get("rf_mod_kind") in ("hair", "cloth")}
@@ -1642,20 +1770,67 @@ def _hands_off_legs(W, names, T=None, skin=None):
     lower = cols(FOREARM_DOWN)
     legs = cols(LEG_BONES)
     hands = cols(HAND_BONES)
-    if legs.any() and hands.any():
-        # Faint hand/finger bone-heat bleed (< FAINT) onto a nearby leg/knee/apron drags out into
-        # sharp spikes when the arms lift overhead; hands and legs never share a joint.
-        h_sum = W[:, hands].sum(1)
-        l_sum = W[:, legs].sum(1)
-        m_bleed = (h_sum > 0) & (l_sum > 0.5 * W.sum(1)) & (h_sum < 0.25 * (h_sum + l_sum))
+    if hands.any():
+        # Faint hand/finger bone-heat bleed (< 25% of hand+trunk/leg) onto a nearby leg, hip, waist,
+        # clavicle, or apron drags out into sharp spikes when the arms lift overhead; hands never
+        # share a joint with legs, pelvis, spine, or clavicles.
+        trunk_legs = cols(LEG_BONES + ("pelvis", "spine", "clavicle"))
+        if trunk_legs.any():
+            h_sum = W[:, hands].sum(1)
+            l_sum = W[:, trunk_legs].sum(1)
+            m_bleed = (h_sum > 0) & (l_sum > 0.5 * W.sum(1)) & (h_sum < 0.25 * (h_sum + l_sum))
+            if skin is not None:
+                m_bleed &= skin
+            if m_bleed.any():
+                rows = W[m_bleed]
+                total = rows.sum(1)
+                rows[:, hands] = 0.0
+                W[m_bleed] = rows * (total / np.maximum(rows.sum(1), 1e-12))[:, None]
+                changed |= m_bleed
+    # Upper arm and hand/fingers on the same side are separated by the forearm (2+ joints apart):
+    # coarse/voxel bone heat bleeding hand weight onto the upper arm (or upper-arm weight onto the
+    # hand) tears when the elbow bends and wrist twists. Drop the smaller non-adjacent share and
+    # redistribute it across the vertex's remaining bones (preserving any existing forearm blend
+    # at the elbow without injecting forearm weight onto shoulder vertices).
+    col_idx = {n: j for j, n in enumerate(names)}
+    for s in ("L", "R"):
+        fa_j = col_idx.get(f"forearm.{s}")
+        if fa_j is None:
+            continue
+        up_cols = np.array([n in (f"upperarm.{s}", f"upperarm_swing.{s}", f"upperarm_twist.{s}") for n in names])
+        ha_cols = np.array([n.endswith(f".{s}") and n.partition(".")[0].split("_0")[0] in HAND_BONES for n in names])
+        if not (up_cols.any() and ha_cols.any()):
+            continue
+        u_w = W[:, up_cols].sum(1)
+        h_w = W[:, ha_cols].sum(1)
+        cl_j = col_idx.get(f"clavicle.{s}")
+        prox_w = u_w + (W[:, cl_j] if cl_j is not None else 0.0)
+        skip_m = (u_w > 0.01) & (h_w > 0.01)
         if skin is not None:
-            m_bleed &= skin
-        if m_bleed.any():
-            rows = W[m_bleed]
-            total = rows.sum(1)
-            rows[:, hands] = 0.0
-            W[m_bleed] = rows * (total / np.maximum(rows.sum(1), 1e-12))[:, None]
-            changed |= m_bleed
+            skip_m &= skin
+        if skip_m.any():
+            up_dom = skip_m & (prox_w >= h_w)
+            ha_dom = skip_m & (h_w > prox_w)
+            if up_dom.any():
+                # At the elbow (where forearm already carries weight), split half of the dropped
+                # hand weight to forearm and half proportionally across remaining bones; elsewhere
+                # (shoulder/chest bleed), just drop hand weight and renormalize.
+                rows = W[up_dom]
+                tot = rows.sum(1)
+                drop = rows[:, ha_cols].sum(1)
+                rows[:, ha_cols] = 0.0
+                has_fa = rows[:, fa_j] > 0.05
+                rows[has_fa, fa_j] += 0.5 * drop[has_fa]
+                W[up_dom] = rows * (tot / np.maximum(rows.sum(1), 1e-12))[:, None]
+            if ha_dom.any():
+                rows = W[ha_dom]
+                tot = rows.sum(1)
+                drop = rows[:, up_cols].sum(1)
+                rows[:, up_cols] = 0.0
+                has_fa = rows[:, fa_j] > 0.05
+                rows[has_fa, fa_j] += 0.5 * drop[has_fa]
+                W[ha_dom] = rows * (tot / np.maximum(rows.sum(1), 1e-12))[:, None]
+            changed |= skip_m
     e_all = None if T is None else np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
     for near, far in ((lower, cols(LEG_BONES)),
                       (cols(HAND_BONES), cols(LEG_BONES + ("pelvis", "spine")))):
@@ -1918,14 +2093,18 @@ def _gown_blend(W, V, T, piece, rig, names, height, stiff):
 
     gi = np.flatnonzero(gown)
     Pg = V[gi]
-    # Wide lateral L/R blend across the skirt width so lifting one leg drapes smoothly without hem shear.
-    u_lr = _smooth((Pg[:, 0] - (cx - 1.55 * hip_hw)) / max(3.1 * hip_hw, 1e-6))
-    # Smooth vertical cascade: strong pelvis support + gentle thigh/shin follow so squats & kicks drape cleanly.
-    t_pelv = _smooth((Pg[:, 2] - (knee_z + 0.12 * leg_h)) / max(hip_z - knee_z + 0.05 * height, 1e-6))
-    t_pelv = 0.28 + 0.72 * t_pelv
-    t_shin = _smooth((knee_z + 0.08 * leg_h - Pg[:, 2]) / max(0.55 * leg_h, 1e-6)) * 0.25
+    # Lateral L/R blend: slightly tighter on the front of the skirt (-Y) so a forward-lifted knee
+    # carries the fabric in front of it instead of poking through, wider in back for clean drape.
+    front = _smooth((cy - Pg[:, 1]) / max(0.08 * height, 1e-6))
+    half_span = (1.65 - 0.45 * front) * hip_hw
+    u_lr = _smooth((Pg[:, 0] - (cx - half_span)) / np.maximum(2.0 * half_span, 1e-6))
+    # Strictly <= 4 influences everywhere (zero clean(4) seam):
+    # - Above knee: 3 leg/pelvis bones (pelvis + thigh.L + thigh.R), pelvis fading cleanly to 0 at knee_z
+    # - Below knee: 4 leg bones (thigh.L + thigh.R + shin.L + shin.R), pelvis = 0, shin rising toward hem
+    t_pelv = _smooth((Pg[:, 2] - knee_z) / max(hip_z - knee_z, 1e-6))
+    t_shin = _smooth((knee_z - Pg[:, 2]) / max(0.75 * max(knee_z - ankle_z, 1e-6), 1e-6)) * 0.58
     t_thigh = np.maximum(1.0 - t_pelv - t_shin, 0.0)
-    # Preserve any non-leg weights (e.g. spine_01 near the waist band) while replacing pelvis/leg mix
+    # Preserve any non-leg weights (e.g. spine_01 near the waist band, where t_shin == 0 -> <= 4 bones)
     leg_cols = [p_pelv, p_tl, p_tr, p_sl, p_sr]
     mass = W[gi][:, leg_cols].sum(1)
     # Smooth fade-in below hip_z + 0.03 * H so the waistband transitions cleanly into the bodice
@@ -2565,7 +2744,7 @@ def _limb_cores(W, P, T, rig, names, stiff=None, arms=None, own_skin=None):
         mid = np.minimum(u, 1 - u)
         rows = np.flatnonzero((mid > CORE_FADE[0]) & (True if stiff is None else ~stiff) & (True if kind in legs else arms))
         # A thigh of a few long edges (a box leg, its points' longest edges 0.86 to 1.4 of the bone)
-        # has no rings to carry the blends at its ends; a game character's (0.3 to 0.45) has.
+        # has no rings to carry the blends at its ends; a game character's (0.3 to 0.4) has.
         if len(rows) < 8 or np.median(span[rows]) > 0.5 * np.linalg.norm(d):
             continue
         own = np.linalg.norm(P[rows] - (h + np.clip(u[rows], 0, 1)[:, None] * d), axis=1)
@@ -2864,43 +3043,12 @@ def _swing(W, P, T, rig, names, mask):
         hang = np.degrees(np.arcsin(np.clip(-d[2] / Lb, -1, 1)))
         fade = float(np.clip((hang - SWING_HANG[0]) / (SWING_HANG[1] - SWING_HANG[0]), 0.0, 1.0))
         fade = fade * fade * (3 - 2 * fade)
+        if fade <= 0.0:
+            continue
         arm = np.array([k in ARM_BONES and n.endswith(f".{s}") for k, n in zip(kinds, names)])
         # Only the spine chain and this arm's clavicle: neck, head (a hunched creature's jaw by the
         # shoulder), parts, props and the other arm keep their weights, as the legs do.
         torso = np.array([k in SWING_TORSO or n == f"clavicle.{s}" for k, n in zip(kinds, names)])
-        # A-pose shoulders (38..66 deg hang): split clavicle/upperarm overlap strictly inside the
-        # shoulder dome using a zero-slope bell (4 f (1-f))^2 so overhead raises keep fold volume
-        # without pulling the medial chest into a V or kinking the mid-bicep.
-        apose_fade = float(np.clip((hang - 38.0) / 18.0, 0.0, 1.0))
-        apose_fade = apose_fade * apose_fade * (3 - 2 * apose_fade) * (1.0 - fade)
-        if apose_fade > 0.0:
-            ua = W[:, u]
-            tv = W[:, torso].sum(1)
-            mix = mask & (ua > 0.04) & (tv > 0.04)
-            if mix.any():
-                mi = np.flatnonzero(mix)
-                Pm = P[mi]
-                xm = ((Pm - J) @ d) / (Lb * Lb)
-                out_dir = np.array([1.0 if s == "L" else -1.0, 0.0, 0.0])
-                lat = (Pm - J) @ out_dir
-                e_med = _smooth((lat + 0.15 * Lb) / max(0.22 * Lb, 1e-6))
-                e_arm = 1.0 - _smooth((xm - 0.12) / 0.32)
-                e_joint = e_med * e_arm
-                rows_a = W[mi]
-                mass_a = ua[mi] + tv[mi]
-                fa = ua[mi] / np.maximum(mass_a, 1e-12)
-                tw_a = rows_a[:, torso]
-                ts_a = tw_a.sum(1, keepdims=True)
-                sh_a = np.where(ts_a > 1e-9, tw_a / np.maximum(ts_a, 1e-12), 0.0)
-                w_s = 0.5 * apose_fade * ((4.0 * fa * (1.0 - fa)) ** 2) * e_joint
-                new_a = rows_a.copy()
-                new_a[:, torso] = sh_a * (mass_a * (1.0 - fa - 0.5 * w_s))[:, None]
-                new_a[:, h] += mass_a * w_s
-                new_a[:, u] = mass_a * (fa - 0.5 * w_s)
-                W[mi] = new_a
-                total |= mix
-        if fade <= 0.0:
-            continue
         a, t = W[:, arm].sum(1), W[:, torso].sum(1)
         x = ((P - J) @ d) / (Lb * Lb)
         r = np.linalg.norm(P - J, axis=1)

@@ -93,7 +93,7 @@ def _simple_drivers(rig):
 def _load_char(spec):
     src = spec["source"]
     if spec.get("artist"):
-        meshes, _, _ = measure.load_artist(src)
+        meshes, _, _ = measure.load_artist(src, keep_props=spec.get("props"))
     else:
         bpy.ops.wm.open_mainfile(filepath=src, load_ui=False)
         meshes = [o for o in bpy.data.objects if o.type == "MESH" and o.visible_get() and len(o.data.polygons)]
@@ -164,7 +164,7 @@ def suite_a_real_humanoids():
         {"name": "male_stylized", "source": os.path.join(DATA, "fixtures", "male_stylized.blend"), "artist": False},
         {"name": "male_realistic", "source": os.path.join(DATA, "fixtures", "male_realistic.blend"), "artist": False},
         {"name": "goblin", "source": os.path.join(DATA, "fixtures", "goblin.blend"), "artist": False},
-        {"name": "kk_rogue_hooded", "source": os.path.join(DATA, "artists", "kk_rogue_hooded", "model.glb"), "artist": True},
+        {"name": "kk_rogue_hooded", "source": os.path.join(DATA, "artists", "kk_rogue_hooded", "model.glb"), "artist": True, "props": ["1H_Crossbow", "Rogue_Cape"]},
         {"name": "q_knight_male", "source": os.path.join(DATA, "artists", "q_knight_male", "model.glb"), "artist": True},
         {"name": "oga_bartender", "source": os.path.join(DATA, "new", "oga_bartender.blend"), "artist": True},
     ]
@@ -281,46 +281,59 @@ def suite_a_real_humanoids():
                               bl._label(bl._load(shot_p), "BARTENDER POSED")]),
                      os.path.join(OUT, "bartender_rest_vs_posed.png"))
 
-        # Multi-pose visual proof (Arms-Up, Squat, Twist) using frozen world-space eval poses
+        # Multi-pose visual proof (Arms-Up, Squat, Twist) + real evals/rig pose judge (tears, gaps, lag, stretch, smear)
         pose_stretch = None
+        pose_eval_ok = True
+        pose_eval_failures = {}
         if name in ("male_stylized", "male_realistic", "goblin", "kk_rogue_hooded", "q_knight_male", "oga_bartender"):
+            import make_cases as _mc
+            import run as _eval_run
             mp_imgs = []
             short_nm = {"male_stylized": "STYLIZED", "male_realistic": "REALISTIC", "goblin": "GOBLIN",
                         "kk_rogue_hooded": "ROGUE", "q_knight_male": "KNIGHT", "oga_bartender": "BARTENDER"}[name]
-            # Capture rest edge lengths across ALL skinned meshes for honest skin-stretch reporting in Suite A
-            edge_meshes = []
-            for om in meshes:
-                if len(om.data.edges):
-                    ed_m = np.empty(len(om.data.edges) * 2, np.int64)
-                    om.data.edges.foreach_get("vertices", ed_m)
-                    edge_meshes.append((om, ed_m.reshape(-1, 2)))
-            def _a_elens():
-                dg_a = bpy.context.evaluated_depsgraph_get()
-                parts_l = []
-                for om, ed_m in edge_meshes:
-                    ev_a = om.evaluated_get(dg_a)
-                    me_a = ev_a.to_mesh()
-                    co_a = np.empty(len(me_a.vertices) * 3)
-                    me_a.vertices.foreach_get("co", co_a)
-                    mw_a = np.array(ev_a.matrix_world)
-                    pts_a = co_a.reshape(-1, 3) @ mw_a[:3, :3].T + mw_a[:3, 3]
-                    ev_a.to_mesh_clear()
-                    if len(pts_a) > int(ed_m.max()):
-                        parts_l.append(np.linalg.norm(pts_a[ed_m[:, 1]] - pts_a[ed_m[:, 0]], axis=1))
-                return np.concatenate(parts_l) if parts_l else np.ones(1)
+            # Reset dynamic action pose + hand macros back to true rest BEFORE measuring deformation!
+            if has_hand_macro:
+                pb["c_hand_pose.L"]["fist"] = 0.0
+                pb["c_hand_pose.L"]["spread"] = 0.0
             measure.apply_pose(rig, "rest")
-            rest_el_a = np.maximum(_a_elens(), 1e-6)
-            worst_pm, worst_st = 0.0, 1.0
-            for ptag in ("arms_up", "reach", "squat", "twist"):
+            rig.update_tag()
+            bpy.context.view_layer.update()
+            # Disable preserve_volume during eval measurement (game engines use linear skinning)
+            prev_pv = []
+            for om in meshes:
+                for md in om.modifiers:
+                    if md.type == "ARMATURE":
+                        prev_pv.append((md, md.use_deform_preserve_volume))
+                        md.use_deform_preserve_volume = False
+            eval_poses = ("arms_up", "reach", "squat", "twist")
+            deform_res = measure.deform(rig, meshes, h, poses=eval_poses)
+            fake_m = {"height": h, "stretch": deform_res}
+            worst_pm, worst_st, total_tears, total_big_tears = 0.0, 1.0, 0, 0
+            for ptag in eval_poses:
+                st_p = deform_res.get(ptag, {})
+                worst_pm = max(worst_pm, float(st_p.get("stretched_permille", 0.0)))
+                worst_st = max(worst_st, float(st_p.get("worst", 1.0)))
+                total_tears += int(st_p.get("tears", 0))
+                total_big_tears += int(st_p.get("big_tears", 0))
+                p_ok, p_det = _eval_run.judge({"check": "pose", "pose": ptag, **_mc.POSE_LINES}, fake_m)
+                if not p_ok:
+                    pose_eval_ok = False
+                    pose_eval_failures[ptag] = p_det
+            for md, pv in prev_pv:
+                md.use_deform_preserve_volume = pv
+            for ptag in ("arms_up", "squat", "twist"):
                 measure.apply_pose(rig, ptag)
-                sr_a = _a_elens() / rest_el_a
-                worst_pm = max(worst_pm, float((sr_a > 2.5).mean() * 1000.0))
-                worst_st = max(worst_st, float(sr_a.max()))
-                if ptag != "reach":
-                    mp_p = os.path.join(tmp, f"{name}_{ptag}.png")
-                    _render_char(rig, meshes, mp_p, view="three", res=420)
-                    mp_imgs.append(bl._label(bl._load(mp_p), f"{short_nm} {ptag.replace('_', ' ')}"))
-            pose_stretch = {"max_stretched_permille": round(worst_pm, 2), "worst_stretch": round(worst_st, 2)}
+                mp_p = os.path.join(tmp, f"{name}_{ptag}.png")
+                _render_char(rig, meshes, mp_p, view="three", res=420)
+                mp_imgs.append(bl._label(bl._load(mp_p), f"{short_nm} {ptag.replace('_', ' ')}"))
+            pose_stretch = {
+                "max_stretched_permille": round(worst_pm, 2),
+                "worst_stretch": round(worst_st, 2),
+                "total_tears": total_tears,
+                "total_big_tears": total_big_tears,
+                "eval_pose_ok": pose_eval_ok,
+                "eval_pose_failures": pose_eval_failures,
+            }
             if mp_imgs:
                 multipose_rows.append(bl._row(mp_imgs))
             measure.apply_pose(rig, "rest")
@@ -331,7 +344,7 @@ def suite_a_real_humanoids():
         # Relative-to-height precision bar: <= 0.055 permille of height (< 0.1 mm on a 1.8 m human)
         drift_rel_pm = round(drift_mm / (h * 1000.0) * 1000.0, 4)  # permille of height
         snap_rel_pm = round(max_snap_mm / (h * 1000.0) * 1000.0, 4)
-        stretch_ok = (pose_stretch is None or pose_stretch["max_stretched_permille"] <= 2.5)
+        stretch_ok = (pose_stretch is None or (pose_stretch["eval_pose_ok"] and pose_stretch["max_stretched_permille"] <= 2.5))
         ok = (
             wstats["unweighted"] == 0
             and wstats["max_influences"] <= 4

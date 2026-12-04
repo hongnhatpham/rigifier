@@ -819,7 +819,7 @@ def _setup_pose(rig, scene, shapes, radii, height):
             fist_converge = {"index": -0.04, "middle": 0.0, "ring": 0.04, "pinky": 0.07}
             fist_cascade = {"index": 0.99, "middle": 1.00, "ring": 1.01, "pinky": 1.02}
             thumb_curl_cfg = {1: (0.58, 38.0), 2: (0.76, 52.0), 3: (0.68, 46.0)}
-            finger_curl_deg = {1: 92.0, 2: 118.0, 3: 84.0}
+            finger_curl_deg = {1: 91.0, 2: 119.0, 3: 85.0}
             # Zero at fist=0.0, delays thumb wrap until fist > 0.15, reaches 1.0 at fist=1.0,
             # and gently extends to -0.2 at fist=-0.5 (exact 0.0 mm rest drift).
             thumb_ramp = "(clamp((fist - 0.15) * 1.17647, 0.0, 1.0) + max(min(fist, 0.0), -0.5) * 0.4)"

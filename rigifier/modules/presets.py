@@ -818,13 +818,19 @@ def _fit_floor_leg(
             pts.append(pk)
         pts.append(ankle_tip)
 
-        # Keep strictly coplanar for 0.000 mm IK rest drift, then verify interior containment.
+        # Keep strictly coplanar for 0.000 mm IK rest drift, then pull any out-of-tube joint
+        # back inside along the limb's bend plane so thin wolf/fox legs never protrude.
         pts = _enforce_coplanar_limb(pts, orig, S)
         if bvh is not None:
-            for i in range(1, len(pts) - 1):
-                if not _is_inside(bvh, pts[i]):
-                    pts[i] = _pull_inside(bvh, kd, pts[i], 0.4 * radius, S)
-            pts = _enforce_coplanar_limb(pts, orig, S)
+            for _ in range(2):
+                changed_in = False
+                for i in range(1, len(pts) - 1):
+                    if not _is_inside(bvh, pts[i]):
+                        pts[i] = _pull_inside(bvh, kd, pts[i], 0.35 * radius, S)
+                        changed_in = True
+                if not changed_in:
+                    break
+                pts = _enforce_coplanar_limb(pts, orig, S)
         pts = _enforce_min_lengths(pts, 0.01 * S)
         m["joints"] = [[float(c) for c in p] for p in pts]
 
@@ -900,17 +906,22 @@ def _fit_floor_leg(
         pts.append(tip)
 
         # Project strictly onto the vertical radial plane through (p0, tip), then pull any
-        # out-of-tube joint back inside the thin leg mesh while keeping it in-plane.
+        # out-of-tube joint (including segment midpoints) back inside along the radial plane
+        # so thin spider leg segments stay seated inside the mesh while keeping 0.000 mm IK drift.
         pts = _enforce_coplanar_limb(pts, orig, S)
         if bvh is not None:
-            for i in range(1, len(pts) - 1):
-                if not _is_inside(bvh, pts[i]):
-                    pulled = _pull_inside(bvh, kd, pts[i], 0.5 * radius, S)
-                    # Keep pulled point inside the vertical radial plane of (p0, tip)
-                    d_p = pulled[:2] - pts[0][:2]
-                    al_p = float(d_p @ u_xy)
-                    pts[i] = np.array([pts[0][0] + u_xy[0] * al_p, pts[0][1] + u_xy[1] * al_p, pulled[2]], dtype=np.float64)
-        pts = _enforce_coplanar_limb(pts, orig, S)
+            for _ in range(2):
+                changed_in = False
+                for i in range(1, len(pts) - 1):
+                    if not _is_inside(bvh, pts[i]):
+                        pulled = _pull_inside(bvh, kd, pts[i], 0.45 * radius, S)
+                        d_p = pulled[:2] - pts[0][:2]
+                        al_p = float(d_p @ u_xy)
+                        pts[i] = np.array([pts[0][0] + u_xy[0] * al_p, pts[0][1] + u_xy[1] * al_p, pulled[2]], dtype=np.float64)
+                        changed_in = True
+                if not changed_in:
+                    break
+                pts = _enforce_coplanar_limb(pts, orig, S)
         pts = _enforce_min_lengths(pts, 0.01 * S)
         m["joints"] = [[float(c) for c in p] for p in pts]
     return base.normalize(m)

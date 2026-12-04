@@ -768,6 +768,31 @@ class RIGIFIER_OT_picker_show_all(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class RIGIFIER_OT_picker_face_macro(bpy.types.Operator):
+    """Toggle a Face Lite macro (Blink, Wink L, Wink R) directly from the floating Face picker"""
+
+    bl_idname = "rigifier.picker_face_macro"
+    bl_label = "Face Macro"
+    bl_options = {"REGISTER", "UNDO"}
+
+    prop: StringProperty(default="blink")
+
+    def execute(self, context):
+        rig = context.active_object
+        if rig is None or rig.type != "ARMATURE":
+            return {"CANCELLED"}
+        pb = rig.pose.bones.get("c_head")
+        if pb is None or self.prop not in pb:
+            return {"CANCELLED"}
+        cur = float(pb[self.prop])
+        pb[self.prop] = 0.0 if cur >= 0.5 else 1.0
+        rig.update_tag()
+        if context.view_layer is not None:
+            context.view_layer.update()
+        redraw(context)
+        return {"FINISHED"}
+
+
 class RIGIFIER_OT_picker_still(bpy.types.Operator):
     """Rigifier picker"""
 
@@ -884,6 +909,7 @@ CLASSES = (
     RIGIFIER_OT_picker_fold,
     RIGIFIER_OT_picker_view,
     RIGIFIER_OT_picker_show_all,
+    RIGIFIER_OT_picker_face_macro,
     RIGIFIER_OT_picker_still,
 )
 

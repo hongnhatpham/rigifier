@@ -1008,7 +1008,9 @@ def deform(rig, meshes, height, poses=POSES, riders=None):
     given = riders
     nw = int(wid.max()) + 1
     mw = rig.matrix_world
-    deform = [b for b in rig.data.bones if b.use_deform and b.get("rf_role") != "root"]
+    from rigifier.skeleton import helper as _is_helper
+    deform = [b for b in rig.data.bones if b.use_deform and b.get("rf_role") != "root"
+              and not _is_helper(b.get("rf_role", ""))]
     segs = [(np.array(mw @ b.head_local), np.array(mw @ b.tail_local)) for b in deform]
 
     def seg_dist(pts, h, t):
@@ -1054,7 +1056,26 @@ def deform(rig, meshes, height, poses=POSES, riders=None):
         return q[:, 1], np.hypot(q[:, 0], q[:, 2])  # along the bone, out from its axis
 
     if given is not None:
-        riders = {n: idx for n, idx in given.items() if n in rig.data.bones and len(idx) and idx.max() < len(P0)}
+        # Keep the one-click watched skin (so a shortened limb does not pull in separate shorts or
+        # pelvis pieces), while dropping vertices that now sit past a moved joint onto the neighbour.
+        filtered = {}
+        for j, b in enumerate(deform):
+            idx_g = given.get(b.name)
+            if idx_g is None or not len(idx_g) or idx_g.max() >= len(P0):
+                continue
+            d_g, u_g = seg_dist(P0[idx_g], *segs[j])
+            keep = (u_g > 0.30) & (u_g < 0.80) & (d_g < 0.12 * height)
+            if keep.sum() >= 4:
+                filtered[b.name] = idx_g[keep]
+            elif b.name in riders:
+                # Stay on the same connected piece(s) as the one-click riders so a lowered hip
+                # never pulls in a separate rigid shorts or pelvis mesh.
+                same_pc = np.isin(lab[riders[b.name]], lab[idx_g])
+                if same_pc.sum() >= 4:
+                    filtered[b.name] = riders[b.name][same_pc]
+                else:
+                    filtered[b.name] = riders[b.name]
+        riders = filtered
     LAST_RIDERS.clear()
     LAST_RIDERS.update(riders)
     rest_local = {n: local(n, P0[idx], False) for n, idx in riders.items()}
@@ -1541,7 +1562,8 @@ def repin(res, out, how, poses, animator):
             for md in o.modifiers:
                 if md.type == "ARMATURE":
                     md.use_deform_preserve_volume = False
-        r["stretch"] = deform(rig, meshes, H, poses, riders=dict(watched))
+        # Watch the one-click limb skin, filtered to vertices still in the middle of the repinned bone.
+        r["stretch"] = deform(rig, meshes, H, poses, riders=watched)
         r["weights"] = deform_weights(rig, meshes)
         if animator:
             r["drift"] = bl.rest_drift(rig)

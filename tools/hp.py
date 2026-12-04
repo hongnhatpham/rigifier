@@ -425,30 +425,6 @@ python evals/rig/sheets.py {' '.join(names)}""")
 
 
 if __name__ == "__main__":
-    cmd, rest = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else ("help", [])
-    if cmd == "setup":
-        setup()
-    elif cmd == "sync":
-        sync()
-    elif cmd == "bench":
-        bench(rest)
-    elif cmd == "measure":
-        measure(rest)
-    elif cmd == "sheets":
-        sheets(rest)
-    elif cmd == "fetch":
-        fetch(rest)
-    elif cmd == "exp":
-        exp(rest)
-    elif cmd == "rerig":
-        exp(rest, RERIG)
-    elif cmd == "blend":
-        blend(rest)
-    elif cmd == "regions":
-        regions(rest)
-    elif cmd == "prune":
-        prune()
-    elif cmd == "ps":
-        print(ps(rest[0], capture=True))
-    else:
-        print(__doc__)
+    print("[hp.py] hp-zbook is retired; forwarding to tools/fleet.py (kage).", file=sys.stderr, flush=True)
+    import fleet
+    fleet.main()

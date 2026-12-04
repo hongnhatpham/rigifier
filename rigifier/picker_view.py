@@ -261,6 +261,16 @@ class View:
         # Footer: actions, then the legend.
         bw = (w - 2 * picker.PAD * s - 6 * s) / 4
         by = y0 + picker.PAD * s + 14 * s
+        # Face tab quick-toggle pills for Blink / Wink L / Wink R directly above the footer.
+        if self.tab == "FACE" and "c_head" in rig.pose.bones:
+            ch = rig.pose.bones["c_head"]
+            face_macros = [(p, lbl) for p, lbl in (("blink_R", "Wink R"), ("blink", "Blink"), ("blink_L", "Wink L")) if p in ch]
+            if face_macros:
+                mw_b = (w - 2 * picker.PAD * s - 4 * s * (len(face_macros) - 1)) / len(face_macros)
+                my_b = by + 21 * s
+                for i, (prop_name, lbl) in enumerate(face_macros):
+                    self.parts.append(Part("rigifier.picker_face_macro", {"prop": prop_name},
+                                           (x0 + picker.PAD * s + i * (mw_b + 4 * s), my_b, mw_b, 16 * s), label=lbl))
         for i, (op, name) in enumerate((("rigifier.select_limb", "Limb"), ("rigifier.key_selected", "Key"),
                                         ("rigifier.reset_selected", "Reset"), ("rigifier.mirror_pose", "Mirror"))):
             self.parts.append(Part(op, {}, (x0 + picker.PAD * s + i * (bw + 2 * s), by, bw, 17 * s), label=name))
@@ -404,9 +414,11 @@ class View:
                     continue
                 tw, th = blf.dimensions(FONT, tag)
                 if side == "L":
-                    lx_t, ly_t = dx + 13.0 * s, dy - th * 0.45
+                    off_x = 18.5 * s if base == "eye" else 14.5 * s
+                    lx_t, ly_t = dx + off_x, dy - th * 0.45
                 elif side == "R":
-                    lx_t, ly_t = dx - 13.0 * s - tw, dy - th * 0.45
+                    off_x = 18.5 * s if base == "eye" else 14.5 * s
+                    lx_t, ly_t = dx - off_x - tw, dy - th * 0.45
                 elif base == "head":
                     lx_t, ly_t = dx - tw / 2, dy + 10.0 * s
                 else:
@@ -434,10 +446,18 @@ class View:
                 _fill(_shape(d.kind, cx, cy, r + 1.0 * s), STROKE)
             alpha = 1.0 if (is_live or sel or i == hover) else 0.32
             _fill(_shape(d.kind, cx, cy, r), (*picker.COLORS[d.side], alpha))
-        # Footer buttons and legend.
+        # Footer buttons, Face tab quick-macro pills, and legend.
+        ch_pb = self.rig.pose.bones.get("c_head") if self.tab == "FACE" else None
         for i, p in enumerate(self.parts):
-            if p.dot is None and p.op in ("rigifier.select_limb", "rigifier.key_selected",
-                                          "rigifier.reset_selected", "rigifier.mirror_pose"):
+            if p.dot is None and p.op == "rigifier.picker_face_macro":
+                bx, by, bw, bh = p.box
+                active_m = ch_pb is not None and float(ch_pb.get(p.props.get("prop", ""), 0.0)) >= 0.5
+                col_m = ((0.30, 0.55, 0.78, 1.0) if active_m
+                         else ((0.38, 0.38, 0.38, 1.0) if hover == i else (0.23, 0.23, 0.26, 0.95)))
+                _fill(_round_rect(bx, by, bw, bh, 4 * s), col_m)
+                _text(bx + bw / 2, by + bh / 2, p.label, 8.8 * s, TEXT, center=True)
+            elif p.dot is None and p.op in ("rigifier.select_limb", "rigifier.key_selected",
+                                            "rigifier.reset_selected", "rigifier.mirror_pose"):
                 bx, by, bw, bh = p.box
                 _fill(_round_rect(bx, by, bw, bh, 4 * s), (0.38, 0.38, 0.38, 1.0) if hover == i else (0.25, 0.25, 0.25, 1.0))
                 _text(bx + bw / 2, by + bh / 2, p.label, 9.5 * s, TEXT, center=True)
