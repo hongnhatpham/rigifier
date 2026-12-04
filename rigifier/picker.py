@@ -267,7 +267,7 @@ def _mask(flat, w, h):
     return mask
 
 
-def _relax(dots, w, h, mirror_x=None, mirror_sign=1.0):
+def _relax(dots, w, h, mirror_x=None, mirror_sign=1.0, gap=GAP):
     """Push overlapping dots apart. Heavy dots (FK chain, torso) barely move; IK, poles and parts
     move out of their way. Dots stacked exactly (an IK hand on the FK hand) part sideways, outward."""
     n = len(dots)
@@ -277,12 +277,12 @@ def _relax(dots, w, h, mirror_x=None, mirror_sign=1.0):
     R = np.array([d.r for d in dots])
     M = np.array([d.weight for d in dots])
     S = np.array([{"L": mirror_sign, "R": -mirror_sign}.get(d.side, 0.0) for d in dots])
-    for _ in range(80):
+    for _ in range(120):
         moved = False
         for i in range(n):
             d = P[i + 1:] - P[i]
             dist = np.hypot(d[:, 0], d[:, 1])
-            need = R[i] + R[i + 1:] + GAP
+            need = R[i] + R[i + 1:] + gap
             for k in np.flatnonzero(dist < need):
                 j = i + 1 + k
                 if dist[k] < 1e-6:
@@ -376,7 +376,8 @@ def body_map(rig, surf, view_mode="AUTO", show_all=False, has_face_tab=False):
         heavy = kind in ("FK", "HIPS") and not small
         dots.append(Dot([n], x, y, kind, side_of(n), r, 0.15 if heavy else 1.0))
     mid = px(np.array([[0.0, 0.0]]))[0, 0]
-    _relax(dots, w, h + root_band, mirror_x=mid, mirror_sign=-1.0 if use_top else 1.0)
+    _relax(dots, w, h + root_band, mirror_x=mid, mirror_sign=-1.0 if use_top else 1.0,
+           gap=4.5 if use_top else GAP)
     if "c_root" in rig.data.bones:
         dots.append(Dot(["c_root"], w / 2, root_band * 0.45, "ROOT", "C", 3.0, 0.0))
     return Map(w, h + root_band, dots, mask, is_top=use_top, dense=dense)

@@ -404,9 +404,9 @@ class View:
                     continue
                 tw, th = blf.dimensions(FONT, tag)
                 if side == "L":
-                    lx_t, ly_t = dx + 9.0 * s, dy - th * 0.45
+                    lx_t, ly_t = dx + 13.0 * s, dy - th * 0.45
                 elif side == "R":
-                    lx_t, ly_t = dx - 9.0 * s - tw, dy - th * 0.45
+                    lx_t, ly_t = dx - 13.0 * s - tw, dy - th * 0.45
                 elif base == "head":
                     lx_t, ly_t = dx - tw / 2, dy + 10.0 * s
                 else:

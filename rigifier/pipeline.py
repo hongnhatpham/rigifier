@@ -362,6 +362,10 @@ def _read_deform_weights(meshes, names):
     return out
 
 
+def _save_jpos(rig):
+    rig["rf_jpos"] = {b.name: list(b.head_local) + list(b.tail_local) for b in rig.data.bones if b.use_deform}
+
+
 def apply_joints(context, rig, max_influences=4):
     """Rebuild controls and skin from the edited deform bones."""
     if context.mode != "OBJECT":
@@ -370,10 +374,9 @@ def apply_joints(context, rig, max_influences=4):
     rig.data.use_mirror_x = False
     was_no_arms = int(rig.get("rf_no_arms", 0))
     meshes = skinned_meshes(rig)
-    is_humanoid = "pelvis" in rig.data.bones and "upperarm.L" in rig.data.bones
     old_jpos = rig.get("rf_jpos")
     deform_names = [b.name for b in rig.data.bones if b.use_deform and b.get(skeleton.ROLE) != "root"]
-    old_W = _read_deform_weights(meshes, deform_names) if (is_humanoid and old_jpos and meshes) else None
+    old_W = _read_deform_weights(meshes, deform_names) if (old_jpos and meshes) else None
     bpy.ops.object.mode_set(mode="EDIT")
     # A real move of an arm bone, not a nudge: a clavicle moved, or a parent dragging the upper
     # arm's head a little, must not skin stub arms over a walker's hips.
@@ -505,6 +508,7 @@ def new_custom_rig(context, objects=None, name="Custom", preset="custom", max_in
     lines = []
     if meshes:
         lines = skin.skin(context, rig, meshes, max_influences=max_influences)
+        _save_jpos(rig)
         _rebuild_sim_colliders(context, rig, meshes)
     short_names = {"quadruped": "Quadruped", "arachnid": "Arachnid", "winged": "Winged",
                    "octopus": "Octopus", "custom": "Custom"}
@@ -541,6 +545,7 @@ def rebuild_parts(context, rig, max_influences=4, only_near=None):
     V = _mesh_points(context, meshes)[0] if meshes else None
     controls.build(context, rig, V)
     lines = skin.skin(context, rig, meshes, max_influences=max_influences, only_near=only_near) if meshes else []
+    _save_jpos(rig)
     _rebuild_sim_colliders(context, rig, meshes)
     return lines
 

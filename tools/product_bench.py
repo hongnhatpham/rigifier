@@ -602,20 +602,20 @@ def suite_b_face_and_hand_macros():
     repin_crease_track_pct = round(100.0 * (z_cr1 - z_cr0) / max(j_kn1 - j_kn0, 1e-6), 1)
 
     ok = (
-        blink_deg >= 18.0
-        and blink_mesh_gap_close_pct >= 25.0
-        and wink_l_deg >= 18.0
+        blink_deg >= 35.0
+        and blink_mesh_gap_close_pct >= 75.0
+        and wink_l_deg >= 35.0
         and wink_r_deg < 0.5
         and jaw_deg >= 22.0
         and jaw_cheek_max_stretch <= 2.0
-        and 250.0 <= fist_index_deg <= 290.0
-        and fist_clamped_deg <= 290.0
-        and fist_thumb_deg >= 60.0
-        and fist_closure_pct >= 62.0
+        and 270.0 <= fist_index_deg <= 315.0
+        and fist_clamped_deg <= 315.0
+        and fist_thumb_deg >= 70.0
+        and fist_closure_pct >= 68.0
         and fist_no_palm_clip
         and additive_deg >= 20.0
         and neg_fist_mid_deg <= 12.0
-        and manual_limit_deg <= 118.0
+        and manual_limit_deg <= 125.0
         and spread_deg >= 30.0
         and spread_thumb_deg >= 15.0
         and spread_splay_pct >= 20.0
@@ -944,6 +944,19 @@ def suite_c_real_asset_modules_ops_export_reload():
     ear_tip = tuple(cand[np.argmax(cand[:, 0])])
     ear_vid = int(np.argmin(np.linalg.norm(gpts_rest - np.array(ear_tip), axis=1)))
     pipeline.add_part(bpy.context, grig, ear_tip, name="ear", kind="tentacle", spawn=False, mirror=True)
+    # Verify Apply Joints after Add Part uses lockstep repin (rf_jpos stays synced across part ops)
+    bpy.context.view_layer.objects.active = grig
+    bpy.ops.object.mode_set(mode="EDIT")
+    eb_g = grig.data.edit_bones
+    eb_g["thigh.L"].tail.z += 0.02 * gh
+    eb_g["shin.L"].head.z += 0.02 * gh
+    bpy.ops.object.mode_set(mode="OBJECT")
+    g_rep_lines = pipeline.apply_joints(bpy.context, grig)
+    add_part_then_repin_ok = (
+        any("lockstep pullback" in ln for ln in g_rep_lines)
+        and bl.weight_stats(gmeshes)["unweighted"] == 0
+        and _max_drift_mm(bl.rest_drift(grig)) < 0.1
+    )
     gplan = parts.load(grig)
     goblin_has_fingers = ("c_hand_pose.L" in grig.pose.bones and "index_01.L" in grig.data.bones)
     trace_real_ears_ok = (len(gplan) == 2 and goblin_has_fingers and _max_drift_mm(bl.rest_drift(grig)) < 0.1
@@ -1052,6 +1065,7 @@ def suite_c_real_asset_modules_ops_export_reload():
         and (30.0 <= cape_swing_mm <= 450.0)
         and cape_no_body_penetration
         and trace_real_ears_ok
+        and add_part_then_repin_ok
         and goblin_ear_tip_move_mm >= 15.0
         and trace_real_cloth_ok
         and real_artist_cape_swing_mm >= 15.0
@@ -1073,6 +1087,7 @@ def suite_c_real_asset_modules_ops_export_reload():
         "cape_penetrating_verts_4frames": penetrating_cape_verts,
         "cape_no_body_penetration": cape_no_body_penetration,
         "trace_real_goblin_ears_ok": trace_real_ears_ok,
+        "add_part_then_repin_ok": add_part_then_repin_ok,
         "goblin_ear_tip_move_mm": goblin_ear_tip_move_mm,
         "goblin_detected_fingers": goblin_has_fingers,
         "trace_real_rogue_cloth_ok": trace_real_cloth_ok,
@@ -1196,19 +1211,20 @@ def suite_d_real_artist_creatures():
                 pb[nctl].keyframe_insert('["curl"]', frame=1)
                 pb[nctl]["curl"] = 0.0
                 pb[nctl].keyframe_insert('["curl"]', frame=20)
-        else:  # arachnid: rearing / walking pose with front legs lifted high
-            _move_world("c_leg1_ik.L", (0.0, -0.14 * h, 0.28 * h))
-            pb["c_leg1_ik.L"].keyframe_insert("location", frame=1)
-            pb["c_leg1_ik.L"].location = (0.0, 0.0, 0.0)
-            pb["c_leg1_ik.L"].keyframe_insert("location", frame=20)
-            _move_world("c_leg1_ik.R", (0.0, -0.12 * h, 0.24 * h))
-            pb["c_leg1_ik.R"].keyframe_insert("location", frame=1)
-            pb["c_leg1_ik.R"].location = (0.0, 0.0, 0.0)
-            pb["c_leg1_ik.R"].keyframe_insert("location", frame=20)
-            _move_world("c_leg2_ik.R", (0.0, -0.08 * h, 0.14 * h))
-            pb["c_leg2_ik.R"].keyframe_insert("location", frame=1)
-            pb["c_leg2_ik.R"].location = (0.0, 0.0, 0.0)
-            pb["c_leg2_ik.R"].keyframe_insert("location", frame=20)
+        else:  # arachnid: rearing / walking pose across all 4 leg pairs + abdomen curl
+            for leg_bn, dxyz in (
+                ("c_leg1_ik.L", (0.0, -0.10 * h, 0.20 * h)),
+                ("c_leg1_ik.R", (0.0, -0.09 * h, 0.18 * h)),
+                ("c_leg2_ik.L", (0.04 * h, -0.05 * h, 0.09 * h)),
+                ("c_leg2_ik.R", (-0.04 * h, -0.06 * h, 0.11 * h)),
+                ("c_leg3_ik.L", (0.0, 0.05 * h, 0.07 * h)),
+                ("c_leg4_ik.R", (0.0, 0.06 * h, 0.05 * h)),
+            ):
+                if leg_bn in pb:
+                    _move_world(leg_bn, dxyz)
+                    pb[leg_bn].keyframe_insert("location", frame=1)
+                    pb[leg_bn].location = (0.0, 0.0, 0.0)
+                    pb[leg_bn].keyframe_insert("location", frame=20)
             actl = parts.primary_control(rig, "abdomen")
             pb[actl]["curl"] = 0.40
             pb[actl].keyframe_insert('["curl"]', frame=1)
@@ -1264,14 +1280,46 @@ def suite_d_real_artist_creatures():
                 finally:
                     bpy.context.scene.unit_settings.scale_length = old_sl
 
+        # Verify lockstep repin works on real creatures (preserving weights on Apply Joints)
+        creature_repin_ok = True
+        if name == "quaternius_wolf":
+            if rig.animation_data:
+                rig.animation_data.action = None
+            for p_b in rig.pose.bones:
+                p_b.matrix_basis.identity()
+            bpy.context.view_layer.objects.active = rig
+            bpy.ops.object.mode_set(mode="EDIT")
+            eb_w = rig.data.edit_bones
+            cand_b = next(
+                (b for b in eb_w if b.use_deform and b.parent is not None and b.parent.use_deform
+                 and b.parent.name not in ("root", "body") and "leg" in b.name.lower()),
+                None,
+            )
+            if cand_b is not None:
+                cand_b.head.z += 0.02 * h
+                cand_b.parent.tail.z += 0.02 * h
+            bpy.ops.object.mode_set(mode="OBJECT")
+            rep_lines = pipeline.apply_joints(bpy.context, rig)
+            w_after = bl.weight_stats(meshes)
+            d_after = bl.rest_drift(rig)
+            d_after_mm = round(max(d_after["fk"][0], d_after["ik"][0]) * 1000.0, 3)
+            creature_repin_ok = (
+                cand_b is not None
+                and any("lockstep pullback" in ln for ln in rep_lines)
+                and w_after["unweighted"] == 0
+                and w_after["max_influences"] <= 4
+                and (d_after_mm / (h * 1000.0) * 1000.0) <= 0.055
+            )
+
         ok = (
             guard_ok
+            and creature_repin_ok
             and wstats["unweighted"] == 0
             and wstats["max_influences"] <= 4
             and drift_rel_pm <= 0.055
             and simple_ok
-            and creature_stretch["tears_over_3x"] <= 5
-            and creature_stretch["stretched_permille"] <= 15.0
+            and creature_stretch["tears_over_3x"] == 0
+            and creature_stretch["stretched_permille"] <= 2.0
             and all(v["ok"] and v["no_humanoid_tip"] for v in exports.values())
         )
         results[name] = {
@@ -1286,6 +1334,7 @@ def suite_d_real_artist_creatures():
             "simple_drivers": simple_ok,
             "drivers": ndrv,
             "creature_rerig_guard": guard_ok,
+            "creature_repin_ok": creature_repin_ok,
             "exports": exports,
         }
         print("[bench] D", name, json.dumps(results[name]), flush=True)
@@ -1639,7 +1688,7 @@ def run_suite_g_godot_engine():
     """Suite G: Real headless Godot 4 engine import verification on exported GLB files."""
     godot_exe = shutil.which("godot") or shutil.which("godot4")
     if not godot_exe:
-        return {"skipped": "godot executable not found on PATH", "ok": True}
+        return {"error": "godot executable not found on PATH", "ok": False}
     script = os.path.join(REPO, "tools", "godot_verify.gd")
     targets = [
         ("male_stylized_humanoid", os.path.join(REPO, "out", "male_stylized", "export", "character_godot.glb"),

@@ -781,7 +781,7 @@ def _setup_pose(rig, scene, shapes, radii, height):
             copy(f"eye.{s}", f"c_eye.{s}")
             look(f"c_eye.{s}", "ring", bones[f"eye.{s}"].length * 1.1)
             put(f"c_eye.{s}", "Torso")
-        for lid, coef in (("eyelid_upper", -0.55), ("eyelid_lower", 0.20)):
+        for lid, coef in (("eyelid_upper", -0.82), ("eyelid_lower", 0.28)):
             role, mch, ctl = f"{lid}.{s}", f"mch_{lid}.{s}", f"c_{lid}.{s}"
             if role in pb and mch in pb and ctl in pb:
                 copy(role, ctl)
@@ -818,8 +818,8 @@ def _setup_pose(rig, scene, shapes, radii, height):
             spread_coefs = {"index": 0.34, "middle": 0.08, "ring": -0.18, "pinky": -0.44}
             fist_converge = {"index": -0.04, "middle": 0.0, "ring": 0.04, "pinky": 0.07}
             fist_cascade = {"index": 0.99, "middle": 1.00, "ring": 1.01, "pinky": 1.02}
-            thumb_curl_cfg = {1: (0.52, 34.0), 2: (0.70, 48.0), 3: (0.62, 42.0)}
-            finger_curl_deg = {1: 88.0, 2: 112.0, 3: 76.0}
+            thumb_curl_cfg = {1: (0.58, 38.0), 2: (0.76, 52.0), 3: (0.68, 46.0)}
+            finger_curl_deg = {1: 92.0, 2: 118.0, 3: 84.0}
             # Zero at fist=0.0, delays thumb wrap until fist > 0.15, reaches 1.0 at fist=1.0,
             # and gently extends to -0.2 at fist=-0.5 (exact 0.0 mm rest drift).
             thumb_ramp = "(clamp((fist - 0.15) * 1.17647, 0.0, 1.0) + max(min(fist, 0.0), -0.5) * 0.4)"
@@ -901,7 +901,7 @@ def _setup_pose(rig, scene, shapes, radii, height):
                         y_lo, y_hi = {1: (-70, 70), 2: (-20, 20), 3: (-15, 15)}[i]
                         z_lo, z_hi = {1: (-55, 55), 2: (-25, 25), 3: (-15, 15)}[i]
                     else:
-                        x_lo, x_hi = {1: (-98, 25), 2: (-115, 10), 3: (-88, 10)}[i]
+                        x_lo, x_hi = {1: (-100, 25), 2: (-122, 10), 3: (-92, 10)}[i]
                         y_lo, y_hi = (-10, 10)
                         z_lo, z_hi = (-28, 28) if i == 1 else (-8, 8)
                     for target_b in (n, df):

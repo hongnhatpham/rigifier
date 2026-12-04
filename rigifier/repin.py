@@ -177,13 +177,17 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
     max_move = 0.0
     for i, nm in enumerate(names):
         b = rig.data.bones.get(nm)
-        op = old_jpos.get(nm)
-        if b is None or op is None:
+        if b is None:
             return False, []
-        oh = mw_rig[:3, :3] @ np.array(op[:3], dtype=np.float64) + mw_rig[:3, 3]
-        ot = mw_rig[:3, :3] @ np.array(op[3:], dtype=np.float64) + mw_rig[:3, 3]
         nh = mw_rig[:3, :3] @ np.array(b.head_local, dtype=np.float64) + mw_rig[:3, 3]
         nt = mw_rig[:3, :3] @ np.array(b.tail_local, dtype=np.float64) + mw_rig[:3, 3]
+        op = old_jpos.get(nm)
+        if op is None:
+            # Newly added/user bone without prior snapshot: treat as stationary instead of aborting repin.
+            oh, ot = nh.copy(), nt.copy()
+        else:
+            oh = mw_rig[:3, :3] @ np.array(op[:3], dtype=np.float64) + mw_rig[:3, 3]
+            ot = mw_rig[:3, :3] @ np.array(op[3:], dtype=np.float64) + mw_rig[:3, 3]
         old_h[i], old_t[i], new_h[i], new_t[i] = oh, ot, nh, nt
         mv = max(float(np.linalg.norm(nh - oh)), float(np.linalg.norm(nt - ot))) / H
         max_move = max(max_move, mv)
@@ -365,20 +369,36 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
                 extra.append({t: fit._turn(sk, t, 2, 65, fit._outward(sk, t))})
         return extra
 
-    # Stage 3: Crotch bridge on moved hips, twist ramp refresh on moved arms, pose-guarded untear
-    if moved_hips:
-        skin._crotch(W, Vw, Tw, names, H, piece)
-    if moved_forearms:
-        skin._twist_ramp(W, Vw, rig, names)
-    if moved_upperarms and not coarse:
-        skin._upperarm_twist(W, Vw, rig, names, non_stiff, max_influences)
-    if moved_band.any() and len(Vw) <= 60000:
-        fit.untear(Vw, Tw, W, rig, names, non_stiff)
-        if moved_hips and "thigh.L" in idx and "thigh.R" in idx:
-            hip_z = 0.5 * (new_h[idx["thigh.L"], 2] + new_h[idx["thigh.R"], 2])
-            lower_m = non_stiff & (Vw[:, 2] < hip_z + 0.01 * H)
-            if lower_m.any():
-                fit.untear(Vw, Tw, W, rig, names, lower_m, extra_poses=_repin_extra_poses)
+    # Stage 3: Humanoid crotch/twist refresh and pose-guarded tear easing (including localized submesh
+    # repair on dense >60k bodies so high-res sculpts get tear repair around moved joints too).
+    is_humanoid = "pelvis" in idx and "upperarm.L" in idx
+    if is_humanoid:
+        if moved_hips:
+            skin._crotch(W, Vw, Tw, names, H, piece)
+        if moved_forearms:
+            skin._twist_ramp(W, Vw, rig, names)
+        if moved_upperarms and not coarse:
+            skin._upperarm_twist(W, Vw, rig, names, non_stiff, max_influences)
+        if moved_band.any():
+            if len(Vw) <= 60000:
+                fit.untear(Vw, Tw, W, rig, names, non_stiff)
+                if moved_hips and "thigh.L" in idx and "thigh.R" in idx:
+                    hip_z = 0.5 * (new_h[idx["thigh.L"], 2] + new_h[idx["thigh.R"], 2])
+                    lower_m = non_stiff & (Vw[:, 2] < hip_z + 0.01 * H)
+                    if lower_m.any():
+                        fit.untear(Vw, Tw, W, rig, names, lower_m, extra_poses=_repin_extra_poses)
+            else:
+                # Localized submesh untear around moved joints for dense >60k sculpts
+                zone = skin._rings(Tw, moved_band & non_stiff, 4)
+                tz = Tw[zone[Tw].all(1)]
+                if len(tz):
+                    sub_v = np.unique(tz)
+                    if len(sub_v) <= 60000:
+                        loc = np.full(len(Vw), -1, dtype=np.int64)
+                        loc[sub_v] = np.arange(len(sub_v))
+                        Ws = W[sub_v].copy()
+                        fit.untear(Vw[sub_v], loc[tz], Ws, rig, names, non_stiff[sub_v])
+                        W[sub_v] = Ws
     W = skin.clean(W, max_influences)
 
     for ob, off, count in parts_list:

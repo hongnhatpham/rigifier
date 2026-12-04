@@ -1922,8 +1922,8 @@ def _gown_blend(W, V, T, piece, rig, names, height, stiff):
     u_lr = _smooth((Pg[:, 0] - (cx - 1.55 * hip_hw)) / max(3.1 * hip_hw, 1e-6))
     # Smooth vertical cascade: strong pelvis support + gentle thigh/shin follow so squats & kicks drape cleanly.
     t_pelv = _smooth((Pg[:, 2] - (knee_z + 0.12 * leg_h)) / max(hip_z - knee_z + 0.05 * height, 1e-6))
-    t_pelv = 0.42 + 0.58 * t_pelv
-    t_shin = _smooth((knee_z + 0.08 * leg_h - Pg[:, 2]) / max(0.55 * leg_h, 1e-6)) * 0.22
+    t_pelv = 0.28 + 0.72 * t_pelv
+    t_shin = _smooth((knee_z + 0.08 * leg_h - Pg[:, 2]) / max(0.55 * leg_h, 1e-6)) * 0.25
     t_thigh = np.maximum(1.0 - t_pelv - t_shin, 0.0)
     # Preserve any non-leg weights (e.g. spine_01 near the waist band) while replacing pelvis/leg mix
     leg_cols = [p_pelv, p_tl, p_tr, p_sl, p_sr]
