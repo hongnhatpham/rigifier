@@ -12,7 +12,9 @@ ROLE = "rf_role"
 
 # Helper bones the rig drives from other bones (constraints, controls.py): they carry skin but get it
 # from a rule in skin.py, never from bone heat, and have no controls of their own.
-HELPERS = ("forearm_twist", "upperarm_swing", "upperarm_twist")
+HELPERS = ("forearm_twist", "upperarm_swing", "upperarm_twist",
+           "skirt_front_01", "skirt_front_02", "skirt_back_01", "skirt_back_02",
+           "skirt_side_01", "skirt_side_02")
 SWING = 0.5  # share of the upper arm's swing (not its twist) the shoulder helper takes
 SWING_LENGTH = 0.3  # the helper reaches this share of the way down the upper arm
 
@@ -33,6 +35,10 @@ _CENTRE = {
     "neck": ("neck_01", "Neck", "Neck"),
     "head": ("head", "Head", "Head"),
     "jaw": ("jaw", "Jaw", "Jaw"),
+    "skirt_front_01": ("skirt_front_01", "SkirtFrontUpper", "SkirtFrontUpper"),
+    "skirt_front_02": ("skirt_front_02", "SkirtFrontLower", "SkirtFrontLower"),
+    "skirt_back_01": ("skirt_back_01", "SkirtBackUpper", "SkirtBackUpper"),
+    "skirt_back_02": ("skirt_back_02", "SkirtBackLower", "SkirtBackLower"),
 }
 _SIDED = {
     "clavicle": ("clavicle_{s}", "{S}Shoulder", "{S}Shoulder"),
@@ -41,6 +47,8 @@ _SIDED = {
     "forearm_twist": ("lowerarm_twist_01_{s}", "{S}LowerArmTwist", "{S}LowerArmTwist"),
     "upperarm_swing": ("upperarm_swing_{s}", "{S}UpperArmSwing", "{S}UpperArmSwing"),
     "upperarm_twist": ("upperarm_twist_01_{s}", "{S}UpperArmTwist", "{S}UpperArmTwist"),
+    "skirt_side_01": ("skirt_side_01_{s}", "{S}SkirtSideUpper", "{S}SkirtSideUpper"),
+    "skirt_side_02": ("skirt_side_02_{s}", "{S}SkirtSideLower", "{S}SkirtSideLower"),
     "hand": ("hand_{s}", "{S}Hand", "{S}Hand"),
     "thigh": ("thigh_{s}", "{S}UpperLeg", "{S}UpperLeg"),
     "shin": ("calf_{s}", "{S}LowerLeg", "{S}LowerLeg"),
@@ -126,6 +134,22 @@ def bone_table(joints):
             for i in (1, 2, 3):
                 parent = f"hand.{s}" if i == 1 else f"{f}_0{i - 1}.{s}"
                 rows.append((f"{f}_0{i}.{s}", parent, f"{f}_{i}.{s}", f"{f}_{i + 1}.{s}", i > 1, "palm"))
+    if has("skirt_front_0"):
+        rows += [
+            ("skirt_front_01", "pelvis", "skirt_front_0", "skirt_front_1", False, "front"),
+            ("skirt_front_02", "skirt_front_01", "skirt_front_1", "skirt_front_2", True, "front"),
+        ]
+    if has("skirt_back_0"):
+        rows += [
+            ("skirt_back_01", "pelvis", "skirt_back_0", "skirt_back_1", False, "front"),
+            ("skirt_back_02", "skirt_back_01", "skirt_back_1", "skirt_back_2", True, "front"),
+        ]
+    for s in ("L", "R"):
+        if has(f"skirt_side_0.{s}"):
+            rows += [
+                (f"skirt_side_01.{s}", "pelvis", f"skirt_side_0.{s}", f"skirt_side_1.{s}", False, "front"),
+                (f"skirt_side_02.{s}", f"skirt_side_01.{s}", f"skirt_side_1.{s}", f"skirt_side_2.{s}", True, "front"),
+            ]
     return rows
 
 

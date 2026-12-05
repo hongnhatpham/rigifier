@@ -88,17 +88,52 @@ class Skeleton:
                 pole = mw[:3, :3] @ np.array(swing_pole(r[-1], rest[:3, 3], neck))
                 self.swing[i] = (self.role[f"upperarm.{r[-1]}"], pole / max(np.linalg.norm(pole), 1e-12))
 
+        self.skirt = {r: i for r, i in self.role.items() if r.startswith("skirt_")}
+
     def axis(self, i, k):
         a = self.rest[i, :3, k]
         return a / max(np.linalg.norm(a), 1e-12)
 
     def posed(self, local):
         """Posed frames (bones x 4 x 4, world) for local rotations {bone index: 3x3}."""
+        skirt_rot = {}
+        if self.skirt and "thigh.L" in self.role and "thigh.R" in self.role:
+            def _eul_xz(M):
+                if M is None:
+                    return 0.0, 0.0
+                # XYZ Euler: R = Rz @ Ry @ Rx -> R[2,1] = sin(x)*cos(y), R[2,2] = cos(x)*cos(y),
+                # R[1,0] = sin(z)*cos(y), R[0,0] = cos(z)*cos(y)
+                rx = float(np.arctan2(M[2, 1], M[2, 2]))
+                rz = float(np.arctan2(M[1, 0], M[0, 0]))
+                return rx, rz
+
+            lx, lz = _eul_xz(local.get(self.role["thigh.L"]))
+            rx, rz = _eul_xz(local.get(self.role["thigh.R"]))
+            fx1 = max(lx, rx, 0.0) * 0.88
+            fz1 = (max(lz, 0.0) + min(rz, 0.0)) * 0.25
+            bx1 = max(lx, rx, 0.0) * 0.20 + min(lx, rx, 0.0) * 0.85
+            slx1, slz1 = max(max(lx, 0.0) * 0.80, max(rx, 0.0) * 0.30), max(lz, 0.0) * 0.92
+            srx1, srz1 = max(max(rx, 0.0) * 0.80, max(lx, 0.0) * 0.30), min(rz, 0.0) * 0.92
+            spec = {
+                "skirt_front_01": (fx1, fz1),
+                "skirt_front_02": (-0.62 * fx1, 0.0),
+                "skirt_back_01": (bx1, fz1),
+                "skirt_back_02": (-0.45 * bx1, 0.0),
+                "skirt_side_01.L": (slx1, slz1),
+                "skirt_side_02.L": (-0.60 * slx1, -0.20 * slz1),
+                "skirt_side_01.R": (srx1, srz1),
+                "skirt_side_02.R": (-0.60 * srx1, -0.20 * srz1),
+            }
+            for sr, (ex, ez) in spec.items():
+                if sr in self.skirt and (abs(ex) > 1e-9 or abs(ez) > 1e-9):
+                    skirt_rot[self.skirt[sr]] = _rotation(2, ez) @ _rotation(0, ex)
         out = np.zeros((len(self.names), 4, 4))
         for i in self.order:
             R = np.eye(4)
             if i in local:
                 R[:3, :3] = local[i]
+            elif i in skirt_rot:
+                R[:3, :3] = skirt_rot[i]
             elif i in self.untwist and self.untwist[i] in local:
                 R[:3, :3] = _rotation(1, -_twist(local[self.untwist[i]]))
             p = self.parent[i]
@@ -244,7 +279,7 @@ def checks(sk):
         i = r.get(f"thigh.{s}")
         if i is not None:
             poses.append({i: _turn(sk, i, 0, 90, FRONT)})
-            poses.append({i: _turn(sk, i, 2, 45, _outward(sk, i))})
+            poses.append({i: _turn(sk, i, 2, 60, _outward(sk, i))})
     neck, head = r.get("neck"), r.get("head")
     for k, deg in ((1, 60), (1, -60), (0, 40)):
         pose = {}
@@ -290,6 +325,19 @@ def checks(sk):
             reach[ha] = _rotation(1, np.radians(sign * 80)) @ _rotation(0, np.radians(30))
     if reach:
         poses.append(reach)
+    # Squat with ankle dorsiflexion (shin leans forward over planted foot): catches shoe/ankle tears
+    # missed when thigh and shin are bent in isolation without foot counter-rotation.
+    squat = {}
+    for s in ("L", "R"):
+        th, sh, ft = r.get(f"thigh.{s}"), r.get(f"shin.{s}"), r.get(f"foot.{s}")
+        if th is not None:
+            squat[th] = _turn(sk, th, 0, 75, FRONT)
+        if sh is not None:
+            squat[sh] = _turn(sk, sh, 0, 105, BACK)
+        if ft is not None:
+            squat[ft] = _turn(sk, ft, 0, 35, UP)
+    if squat:
+        poses.append(squat)
     return poses
 
 
@@ -680,7 +728,7 @@ def _cap_influences(W, k):
     return out
 
 
-def untear(V, T, W, rig, names, mask, extra_poses=(), max_influences=None, ignore_collapse=None, tear=TEAR, allow_collapse=False):
+def untear(V, T, W, rig, names, mask, extra_poses=(), max_influences=None, ignore_collapse=None, tear=TEAR, allow_collapse=False, min_len=0.0):
     """Ease weight jumps that would tear, in place, on the points in `mask`: wherever an edge
     stretches past TEAR times its rest length in a check pose, both ends move toward each other's
     weights, round after round, until no edge does. Equal weights cannot stretch an edge, so the
@@ -689,7 +737,8 @@ def untear(V, T, W, rig, names, mask, extra_poses=(), max_influences=None, ignor
     and one long edge tore when the head turned. When `max_influences` is set, each eased row stays
     within that limit inside the loop so a later top-k cut cannot reopen the tear. When
     `ignore_collapse` (bool mask over `T`) is set, inner-wall garment lining triangles do not block
-    easing of outer-surface tears. Returns how many points were eased."""
+    easing of outer-surface tears. When `min_len > 0`, only edges whose stretched length exceeds
+    `min_len` are eased (targeting genuine visible tears). Returns how many points were eased."""
     sk = Skeleton(rig)
     cols = [sk.index[n] for n in names]
     poses = checks(sk) + list(extra_poses(sk) if callable(extra_poses) else extra_poses)
@@ -712,7 +761,10 @@ def untear(V, T, W, rig, names, mask, extra_poses=(), max_influences=None, ignor
         X = _carried(S, V[pts], W[pts])
         loc = loc.reshape(-1, 2)
         far = np.linalg.norm(X[:, loc[:, 0]] - X[:, loc[:, 1]], axis=2).max(0)
-        bad = ea[far > tear * L0[act]]
+        bad_m = far > tear * L0[act]
+        if min_len > 0.0:
+            bad_m &= far > min_len
+        bad = ea[bad_m]
         if not len(bad):
             break
         src, dst = np.r_[bad[:, 0], bad[:, 1]], np.r_[bad[:, 1], bad[:, 0]]

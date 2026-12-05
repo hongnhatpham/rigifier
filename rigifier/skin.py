@@ -309,6 +309,39 @@ def _linings(V, T, segs, height):
     return lining
 
 
+def _project_linings(W, V, T_all, lining, height):
+    """Copy outer-wall weights onto interior double-walled lining vertices just behind them."""
+    if not lining.any():
+        return
+    T = T_all[~lining]
+    if not len(T):
+        return
+    own = np.zeros(len(V), bool)
+    own[T.ravel()] = True
+    loose = np.setdiff1d(np.unique(T_all[lining]), np.flatnonzero(own))
+    if not len(loose):
+        return
+    N = normals(V, T_all)
+    bvh = BVHTree.FromPolygons(V.tolist(), T.tolist(), all_triangles=True)
+    eps, reach = 1e-5 * height, WALL * height
+    rows, spots, faces, miss = [], [], [], []
+    for i in loose:
+        d = Vector(-N[i])
+        loc, _, f, _ = bvh.ray_cast(Vector(V[i]) + d * eps, d, reach)
+        if loc is None:
+            miss.append(i)
+        else:
+            rows.append(i)
+            spots.append(loc)
+            faces.append(f)
+    if rows:
+        tri = T[np.array(faces)]
+        bc = _barycentric(np.array(spots), V[tri[:, 0]], V[tri[:, 1]], V[tri[:, 2]])
+        W[rows] = bc[:, :1] * W[tri[:, 0]] + bc[:, 1:2] * W[tri[:, 1]] + bc[:, 2:] * W[tri[:, 2]]
+    if miss:
+        W[miss] = transfer(V, T, W, V[miss])
+
+
 def heat(context, rig, V, T, names, height):
     """Bone heat weights for a temporary mesh (V, T). Rows are vertices, columns bones in `names`.
 
@@ -323,29 +356,7 @@ def heat(context, rig, V, T, names, height):
         return _heat(context, rig, V, T, names, height)
     T_all, T = T, T[~lining]
     W = _heat(context, rig, V, T, names, height)
-    own = np.zeros(len(V), bool)
-    own[T.ravel()] = True
-    loose = np.setdiff1d(np.unique(T_all[lining]), np.flatnonzero(own))  # points on linings only
-    if len(loose):
-        N = normals(V, T_all)
-        bvh = BVHTree.FromPolygons(V.tolist(), T.tolist(), all_triangles=True)
-        eps, reach = 1e-5 * height, WALL * height
-        rows, spots, faces, miss = [], [], [], []
-        for i in loose:
-            d = Vector(-N[i])
-            loc, _, f, _ = bvh.ray_cast(Vector(V[i]) + d * eps, d, reach)
-            if loc is None:
-                miss.append(i)
-            else:
-                rows.append(i)
-                spots.append(loc)
-                faces.append(f)
-        if rows:
-            tri = T[np.array(faces)]
-            bc = _barycentric(np.array(spots), V[tri[:, 0]], V[tri[:, 1]], V[tri[:, 2]])
-            W[rows] = bc[:, :1] * W[tri[:, 0]] + bc[:, 1:2] * W[tri[:, 1]] + bc[:, 2:] * W[tri[:, 2]]
-        if miss:
-            W[miss] = transfer(V, T, W, V[miss])
+    _project_linings(W, V, T_all, lining, height)
     return W
 
 
@@ -774,7 +785,9 @@ def _layers(V, T, piece, tri_piece, held, segs, bvh, height):
         A = V[T[face[ok]]]
         fn = np.cross(A[:, 1] - A[:, 0], A[:, 2] - A[:, 0])
         fn /= np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-12)
-        if np.median(np.einsum("ij,ij->i", N[test[ok]], fn)) < PARALLEL:
+        dots = np.einsum("ij,ij->i", N[test[ok]], fn)
+        out_m = dots > 0.0
+        if out_m.mean() < 0.40 or float(np.median(dots[out_m])) < PARALLEL:
             continue
         # The skin under it toward the bones it wraps: toward the nearest bone of all, an armour
         # shell's side by the armpit looked at the upper arm and took the arm's skin, and tore
@@ -1228,7 +1241,8 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
         if parted:
             rep.add(f"{parted} points let go of a hand or a leg they lay against")
         _trace("hands off legs", W)
-        ease = bending | (body & coarse) | (body & (len(Vw) <= 60000))
+        layer_v = np.isin(piece, list(layers)) if layers else np.zeros(len(Vw), bool)
+        ease = bending | (body & coarse) | ((body | layer_v) & (len(Vw) <= 60000))
         ease &= ~stiff
         lining_mask = (_linings(Vw, Tw, _bone_segments(rig, names), height)
                        if (LININGS and LININGS[0] > 0 and len(Vw) <= 60000) else None)
@@ -1263,11 +1277,16 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
                 W[pm] = 0.0
                 W[pm, dom] = 1.0
                 plated |= pm
-        elif not plan.get("use_frozen") and plated.any() and isinstance(rig.get("rf_skin_plan"), str):
+        elif not plan.get("use_frozen") and isinstance(rig.get("rf_skin_plan"), str):
             import json as _json
             try:
                 _sp = _json.loads(rig["rf_skin_plan"])
-                _sp["plated_pcs"] = sorted(int(x) for x in np.unique(piece[plated]))
+                _sp["plated_pcs"] = sorted(int(x) for x in np.unique(piece[plated])) if plated.any() else []
+                _sp["stiff_pcs"] = sorted(int(x) for x in np.unique(piece[stiff])) if stiff.any() else []
+                _sp["trunk_pcs"] = sorted(int(x) for x in np.unique(piece[trunk])) if (trunk is not None and trunk.any()) else []
+                _sp["leg_pcs"] = sorted(int(x) for x in np.unique(piece[legs])) if (legs is not None and legs.any()) else []
+                _sp["loose_pcs"] = sorted(int(x) for x in np.unique(piece[bending])) if bending.any() else []
+                _sp["gown_pcs"] = sorted(int(x) for x in np.unique(piece[gown])) if gown.any() else []
                 rig["rf_skin_plan"] = _json.dumps(_sp)
             except Exception:
                 pass
@@ -1300,18 +1319,40 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
         W_pre_cut = None
     _isolate_sim_bones(W, Vw, Tw, piece, held, rig, names, height)
     W = clean(W, max_influences)
-    # Heal any tears reopened by post-untear cuts (`_upperarm_twist`, `clean(4)`) strictly on
-    # vertices touched by those cuts (+ 4 rings) on non-plated bodies.
-    if is_humanoid and W_pre_cut is not None and not plated.any():
+    # Heal any tears reopened by post-untear cuts (`_upperarm_twist`, `clean(4)`) strictly
+    # on non-stiff, non-plated vertices touched by those cuts (+ 4 rings).
+    if is_humanoid and W_pre_cut is not None and (not coarse or not plated.any()):
         cut_chg = np.abs(W - W_pre_cut).sum(1) > 1e-3
+        if plan.get("use_frozen") and bending.any():
+            cut_chg = cut_chg | bending
         if cut_chg.any():
-            final_ease = _rings(Tw, cut_chg, 4) & (bending | body) & ~stiff & ~plated
+            final_ease = _rings(Tw, cut_chg, 4) & (bending | body | layer_v) & ~stiff & ~plated
             if final_ease.any():
                 t0 = time.time()
                 eased_post = fit.untear(Vw, Tw, W, rig, names, final_ease, ignore_collapse=lining_mask, tear=2.85)
                 if eased_post:
                     W = clean(W, max_influences)
                     rep.add(f"{eased_post} points eased after cleanup ({time.time() - t0:.1f} s)")
+        # Surgical fallback on non-coarse meshes: heal genuine visible >3.15x tears (>= 0.38% H)
+        # that were blocked by a single adjacent collapsing sliver triangle.
+        if not coarse:
+            vis_ease = (bending | body | layer_v) & ~stiff & ~plated
+            if vis_ease.any():
+                t0 = time.time()
+                eased_vis = fit.untear(Vw, Tw, W, rig, names, vis_ease, max_influences=max_influences,
+                                       tear=3.15, allow_collapse=True, min_len=0.0038 * height)
+                if eased_vis:
+                    W = clean(W, max_influences)
+                    rep.add(f"{eased_vis} points eased on stubborn visible tears ({time.time() - t0:.1f} s)")
+    elif is_humanoid and len(Vw) > 60000 and (body & ~stiff).any():
+        # Dense sculpts (>60k verts): run localized submesh untear AFTER _upperarm_twist & clean(4)
+        # so tears reopened by those cuts in dense armpits/groins are healed within ~1-2 s.
+        t0 = time.time()
+        eased_dense = _untear_dense(Vw, Tw, W, rig, names, (body | bending | layer_v) & ~stiff,
+                                    height=height, max_influences=max_influences)
+        if eased_dense:
+            W = clean(W, max_influences)
+            rep.add(f"{eased_dense} points eased on dense submesh after cleanup ({time.time() - t0:.1f} s)")
     empty = W.sum(1) == 0
     if empty.any():
         sim_set = {j for j, n in enumerate(names) if rig.data.bones[n].get("rf_mod_kind") in ("hair", "cloth")}
@@ -1347,12 +1388,96 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
                 ob.vertex_groups.remove(vg)
         _write(ob, Wo, names, keep, max_influences)
         _hook(ob, rig)
+    # Set anatomy-driven default for manual-yielding auto-clavicle follow on first skinning:
+    # 0.25 for organic continuous-skin shoulders, 0.0 for coarse/armored/mech/no-arm rigs.
+    if is_humanoid and not plan.get("use_frozen") and not only_near:
+        pb = rig.pose.bones
+        col = {n: j for j, n in enumerate(names)}
+        for s in ("L", "R"):
+            ctl = pb.get(f"c_clavicle.{s}")
+            if ctl is None or "follow" not in ctl:
+                continue
+            ua_j = col.get(f"upperarm.{s}")
+            sh_plated = False
+            if ua_j is not None and plated.any():
+                sh_plated = bool((W[plated, ua_j] > 0.5).any())
+            default_follow = 0.0 if (coarse or rig.get("rf_no_arms") or sh_plated) else 0.25
+            ctl["follow"] = float(default_follow)
+        rig.update_tag()
     from . import repin as _repin
     _repin.record_digest(rig, [ob for ob, _, _ in parts], names)
     return rep.done()
 
 
 STEEP = 0.15  # weight change per edge of the lighter copy past which a full-density edge is a step
+
+
+def _untear_dense(V, T, W, rig, names, mask, height=1.8, tear=2.9, max_influences=4):
+    """Localized submesh `fit.untear` for dense (>60k) meshes: scans blend-zone edges with an L1
+    weight jump > 0.04 in check poses, grows a neighborhood submesh around tearing edges, and eases
+    only that submesh in place while respecting `max_influences`."""
+    tm = mask[T].all(1)
+    if not tm.any():
+        return 0
+    Tm = T[tm]
+    e = _edges(Tm)
+    top = W.max(1)
+    e = e[(top[e[:, 0]] < 0.995) | (top[e[:, 1]] < 0.995)]
+    if not len(e):
+        return 0
+    cols = np.flatnonzero(W[np.unique(e)].any(0))
+    diff = np.zeros(len(e), np.float32)
+    for c in np.ascontiguousarray(W[:, cols].T, dtype=np.float32):
+        diff += np.abs(c[e[:, 0]] - c[e[:, 1]])
+    cand = e[diff > 0.04]
+    if not len(cand):
+        return 0
+    L0 = np.linalg.norm(V[cand[:, 0]] - V[cand[:, 1]], axis=1)
+    ok = L0 > 0
+    cand, L0 = cand[ok], L0[ok]
+    if not len(cand):
+        return 0
+    sk = fit.Skeleton(rig)
+    bcols = [sk.index[n] for n in names]
+    poses = fit.checks(sk)
+    S = np.array([sk.skinning(p)[bcols][:, :3, :] for p in poses])
+    pts, loc = np.unique(cand, return_inverse=True)
+    X = fit._carried(S, V[pts], W[pts])
+    loc = loc.reshape(-1, 2)
+    far = np.linalg.norm(X[:, loc[:, 0]] - X[:, loc[:, 1]], axis=2).max(0)
+    bad = cand[far > tear * L0]
+    if not len(bad):
+        return 0
+    seed = np.zeros(len(V), bool)
+    seed[bad.ravel()] = True
+    # Grow as wide a neighborhood as fits cleanly under 45k verts (dense sculpts need ~16-20 rings)
+    tz = sub_v = None
+    for nr in (18, 12, 6, 3):
+        zone = _rings(Tm, seed, nr) & mask
+        tz_c = Tm[zone[Tm].all(1)]
+        if len(tz_c):
+            sv_c = np.unique(tz_c)
+            if len(sv_c) <= 45000:
+                tz, sub_v = tz_c, sv_c
+                break
+    if tz is None or sub_v is None:
+        return 0
+    local = np.full(len(V), -1, np.int64)
+    local[sub_v] = np.arange(len(sub_v))
+    Ws = W[sub_v].copy()
+    sub_mask = np.ones(len(sub_v), bool)
+    eased = fit.untear(V[sub_v], local[tz], Ws, rig, names, sub_mask,
+                       max_influences=max_influences, tear=tear)
+    eased2 = 0
+    for _ in range(2):
+        e_i = fit.untear(V[sub_v], local[tz], Ws, rig, names, sub_mask,
+                         max_influences=max_influences, tear=3.0, allow_collapse=True, min_len=0.0022 * height)
+        eased2 += e_i
+        if not e_i:
+            break
+    if eased or eased2:
+        W[sub_v] = Ws
+    return eased + eased2
 
 
 def _steps(W, V, T, light_edge, passes):
@@ -2092,25 +2217,68 @@ def _gown_blend(W, V, T, piece, rig, names, height, stiff):
 
     if not gown.any():
         return gown
+    skirt_roles = ("skirt_front_01", "skirt_front_02", "skirt_back_01", "skirt_back_02",
+                   "skirt_side_01.L", "skirt_side_02.L", "skirt_side_01.R", "skirt_side_02.R")
+    has_skirt_bones = all(r in col for r in skirt_roles)
+    # Require either verified closed-loop skirt helper bones or a real tubular skirt (>= 60 verts)
+    # so coarse 25-35 vert capes/shorts (kk_skeleton_rogue, kenney_male_a) are never mis-blended.
+    if not has_skirt_bones and int(gown.sum()) < 60:
+        return np.zeros(len(V), bool)
 
     gi = np.flatnonzero(gown)
     Pg = V[gi]
-    # Lateral L/R blend: slightly tighter on the front of the skirt (-Y) so a forward-lifted knee
-    # carries the fabric in front of it instead of poking through, wider in back for clean drape.
+    # Smooth fade-in below hip_z + 0.03 * H so the waistband transitions cleanly into the bodice.
+    fade_top = _smooth((hip_z + 0.03 * height - Pg[:, 2]) / max(0.08 * height, 1e-6))
+    if has_skirt_bones:
+        # Dedicated 4-panel x 2-segment addon-free skirt helper ring:
+        # Each vertex blends smoothly across at most 2 adjacent azimuth panels (C1 sin^2/cos^2) and
+        # 2 vertical segments (pelvis + _01 above knee, _01 + _02 below knee) -> strictly <= 4 bones.
+        sf1, sf2 = col["skirt_front_01"], col["skirt_front_02"]
+        sb1, sb2 = col["skirt_back_01"], col["skirt_back_02"]
+        sl1, sl2 = col["skirt_side_01.L"], col["skirt_side_02.L"]
+        sr1, sr2 = col["skirt_side_01.R"], col["skirt_side_02.R"]
+        leg_cols = [p_pelv, p_tl, p_tr, p_sl, p_sr, sf1, sf2, sb1, sb2, sl1, sl2, sr1, sr2]
+        mass = W[gi][:, leg_cols].sum(1)
+        # Azimuth angle: 0 = front (-Y), +pi/2 = left (+X), -pi/2 = right (-X), +/-pi = back (+Y)
+        theta = np.arctan2(Pg[:, 0] - cx, -(Pg[:, 1] - cy))
+        # Panel weights: at most 2 adjacent panels nonzero at any angle
+        w_f = np.where(np.abs(theta) < 0.5 * np.pi, np.cos(theta) ** 2, 0.0)
+        w_b = np.where(np.abs(theta) > 0.5 * np.pi, np.cos(theta) ** 2, 0.0)
+        w_l = np.where(theta > 0.0, np.sin(theta) ** 2, 0.0)
+        w_r = np.where(theta < 0.0, np.sin(theta) ** 2, 0.0)
+        pan_sum = np.maximum(w_f + w_b + w_l + w_r, 1e-12)
+        w_f, w_b, w_l, w_r = w_f / pan_sum, w_b / pan_sum, w_l / pan_sum, w_r / pan_sum
+        # Vertical blend: power-1.4 pelvis ramp spreads the hip bend smoothly across all upper-thigh
+        # rings (preventing waist fold creases in sit/twist) while reaching 0 at knee_z for full
+        # knee coverage; lower segment _02 drapes smoothly downward below knee_z.
+        t_pelv = _smooth((Pg[:, 2] - knee_z) / max(hip_z + 0.03 * height - knee_z, 1e-6))
+        t_low = _smooth((knee_z - Pg[:, 2]) / max(0.75 * max(knee_z - ankle_z, 1e-6), 1e-6)) * 0.72
+        t_up = np.maximum(1.0 - t_pelv - t_low, 0.0)
+        new_w = {
+            p_pelv: t_pelv,
+            p_tl: np.zeros(len(gi)), p_tr: np.zeros(len(gi)),
+            p_sl: np.zeros(len(gi)), p_sr: np.zeros(len(gi)),
+            sf1: t_up * w_f, sf2: t_low * w_f,
+            sb1: t_up * w_b, sb2: t_low * w_b,
+            sl1: t_up * w_l, sl2: t_low * w_l,
+            sr1: t_up * w_r, sr2: t_low * w_r,
+        }
+        for col_j in leg_cols:
+            W[gi, col_j] = (1.0 - fade_top) * W[gi, col_j] + fade_top * (mass * new_w[col_j])
+        Tg = T[gown[T].any(1)]
+        if len(Tg):
+            _relax(W, Tg, gown, 6, 0.5)
+        return gown
+
+    # Fallback when no skirt helpers exist: smooth lateral + vertical drape on pelvis/thigh/shin.
     front = _smooth((cy - Pg[:, 1]) / max(0.08 * height, 1e-6))
     half_span = (1.65 - 0.45 * front) * hip_hw
     u_lr = _smooth((Pg[:, 0] - (cx - half_span)) / np.maximum(2.0 * half_span, 1e-6))
-    # Strictly <= 4 influences everywhere (zero clean(4) seam):
-    # - Above knee: 3 leg/pelvis bones (pelvis + thigh.L + thigh.R), pelvis fading cleanly to 0 at knee_z
-    # - Below knee: 4 leg bones (thigh.L + thigh.R + shin.L + shin.R), pelvis = 0, shin rising toward hem
     t_pelv = _smooth((Pg[:, 2] - knee_z) / max(hip_z - knee_z, 1e-6))
     t_shin = _smooth((knee_z - Pg[:, 2]) / max(0.75 * max(knee_z - ankle_z, 1e-6), 1e-6)) * 0.58
     t_thigh = np.maximum(1.0 - t_pelv - t_shin, 0.0)
-    # Preserve any non-leg weights (e.g. spine_01 near the waist band, where t_shin == 0 -> <= 4 bones)
     leg_cols = [p_pelv, p_tl, p_tr, p_sl, p_sr]
     mass = W[gi][:, leg_cols].sum(1)
-    # Smooth fade-in below hip_z + 0.03 * H so the waistband transitions cleanly into the bodice
-    fade_top = _smooth((hip_z + 0.03 * height - Pg[:, 2]) / max(0.08 * height, 1e-6))
     new_leg = np.zeros((len(gi), len(leg_cols)), dtype=np.float64)
     new_leg[:, 0] = t_pelv
     new_leg[:, 1] = t_thigh * u_lr

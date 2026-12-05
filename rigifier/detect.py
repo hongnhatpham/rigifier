@@ -795,7 +795,8 @@ def detect(V, T, fingers=True):
             score = _arm_continuity(b, redo, retrace=True)
             if score > best + 0.15:
                 side_joints, tips, best = redo, tips2, score
-    if not hanging and not no_arms and not all(_level(w) for w, _ in walks.values()):
+    broken_low_pre = any(side_joints[s]["shoulder"][2] < b.zmin + 0.45 * H for s in side_joints)
+    if not hanging and not no_arms and (broken_low_pre or not all(_level(w) for w, _ in walks.values())):
         # Arms posed down (an A pose to 70 degrees): the silhouette's armpit is not the arm's once the
         # arm lies along the trunk, and on a chibi the hands hang under where they were looked for.
         # Trace each arm in from its hand along its own cross-sections. Where on both sides the chain
@@ -805,7 +806,7 @@ def detect(V, T, fingers=True):
         # it from the traced shoulder and fingertip. (A chain that follows its arm, its shoulder
         # near the traced one or further in, stays as it was: on the visible A poses the trace's
         # shoulder is no better there, 0.03 to 0.05 of the height off against today's 0.01 to 0.04.)
-        tr = {s: _trace_arm(b, 1 if s == "L" else -1, cx, tips[s]) for s in side_joints}
+        tr = {s: _trace_arm(b, 1 if s == "L" else -1, cx, tips[s]) for s in side_joints} if not all(_level(w) for w, _ in walks.values()) else {s: None for s in side_joints}
 
         def strays(s):
             S, T, path, _, _ = tr[s]
@@ -820,6 +821,7 @@ def detect(V, T, fingers=True):
             min(np.linalg.norm(t[0] - t[1]) for t in tr.values()) > 0.75 * max(np.linalg.norm(t[0] - t[1]) for t in tr.values())
         ) and all(np.linalg.norm(t[0] - t[1]) > TRACE_WHOLE * np.linalg.norm(
             side_joints[s]["shoulder"] - side_joints[s]["hand_end"]) for s, t in tr.items())
+        used_trace = False
         if whole and all(strays(s) for s in tr):
             side_joints = {s: _arm(b, s, 1 if s == "L" else -1, cx, c, tips[s], armpits[s], neck_base_z, fingers,
                                    traced=tr[s]) for s in side_joints}
@@ -828,33 +830,47 @@ def detect(V, T, fingers=True):
                 b.regions[f"arm.{s}"] = t[4][0]
                 if len(t[4][1]):
                     b.regions[f"body.{s}"] = t[4][1]
-        else:
+            used_trace = True
+        min_cur_arm = min(
+            float(np.linalg.norm(side_joints[s]["shoulder"] - side_joints[s]["hand_end"]))
+            for s in side_joints
+        )
+        if not used_trace or min_cur_arm < 0.20 * H:
             # A block arm modelled as its own piece pushed into the trunk (a Kenney mini's, an
-            # armoured trooper's, a robed mage's): posed down, its piece shows the whole arm.
+            # armoured trooper's, a robed mage's, or a posed-down multi-piece skeleton/barbarian):
+            # posed down, its piece(s) show the whole arm.
             pa = {s: _piece_arm(b, 1 if s == "L" else -1, cx, tips[s]) for s in side_joints}
             sil_asym = max(
                 float(np.linalg.norm(side_joints["L"][k] - _mirror(side_joints["R"][k], cx)))
                 for k in ("shoulder", "hand_end")
             )
-            min_sil_arm = min(
-                float(np.linalg.norm(side_joints[s]["shoulder"] - side_joints[s]["hand_end"]))
-                for s in side_joints
-            )
+            min_sil_arm = min_cur_arm
             broken_low = any(side_joints[s]["shoulder"][2] < b.zmin + 0.45 * H for s in side_joints)
-            if not all(v is not None for v in pa.values()) and (sil_asym > 0.15 * H or min_sil_arm < 0.18 * H or broken_low):
-                pa_scan = {s: v if v is not None else _piece_arm(b, 1 if s == "L" else -1, cx, tips[s], scan_all=True, allow_hand_ext=broken_low)
+            if not all(v is not None for v in pa.values()) and (sil_asym > 0.15 * H or min_sil_arm < 0.20 * H or broken_low):
+                pa_scan = {s: v if v is not None else _piece_arm(b, 1 if s == "L" else -1, cx, tips[s], scan_all=True, allow_hand_ext=(broken_low or min_sil_arm < 0.20 * H))
                            for s, v in pa.items()}
                 if all(v is not None for v in pa_scan.values()):
                     ls = [float(np.linalg.norm(v[1] - v[0])) for v in pa_scan.values()]
                     zs = [float(v[0][2]) for v in pa_scan.values()]
-                    if min(ls) > 0.85 * max(ls) and abs(zs[0] - zs[1]) < 0.05 * H:
+                    if abs(zs[0] - zs[1]) < 0.05 * H and min(ls) > 0.62 * max(ls):
+                        # When both shoulders match height closely but one side's extension ran onto
+                        # an asymmetric held prop/cape, clamp the longer arm tip to the cleaner side's length.
+                        if min(ls) <= 0.85 * max(ls):
+                            L_ref = min(ls)
+                            clamped = {}
+                            for s, v in pa_scan.items():
+                                S_v, T_v, _, rad_v, reg_v = v
+                                if float(np.linalg.norm(T_v - S_v)) > 1.05 * L_ref:
+                                    T_v = S_v + L_ref * _unit(T_v - S_v)
+                                clamped[s] = (S_v, T_v, np.array([S_v, T_v]), rad_v, reg_v)
+                            pa_scan = clamped
                         pa = pa_scan
             # Accept symmetric piece arms when the silhouette's chain is a stub on both sides
             # (walked in from the hand, it stopped where the arm met the trunk) OR when the left and
             # right silhouette arms strongly disagree (e.g. a hat/cape/staff misled one side) OR when
             # a silhouette shoulder fell below 45% of height (a low stub on hanging arms).
             stub = all(v is not None and np.linalg.norm(side_joints[s]["shoulder"] - side_joints[s]["hand_end"])
-                       < 0.5 * np.linalg.norm(v[1] - v[0]) for s, v in pa.items())
+                       < 0.65 * np.linalg.norm(v[1] - v[0]) for s, v in pa.items())
             broken_asym = (all(v is not None for v in pa.values()) and sil_asym > 0.15 * H
                            and all(np.linalg.norm(side_joints[s]["shoulder"] - side_joints[s]["hand_end"])
                                    < 0.70 * np.linalg.norm(v[1] - v[0]) for s, v in pa.items()))
@@ -866,6 +882,28 @@ def detect(V, T, fingers=True):
                         b.regions[f"arm.{s}"] = v[4][0]
                     if len(v[4][1]):
                         b.regions[f"body.{s}"] = v[4][1]
+    elif hanging and not no_arms:
+        # Multi-piece hanging arms (e.g. skeleton warrior arms posed 70 deg down): horizontal slice
+        # tracing can lose the track at a gap between upperarm/forearm/hand pieces, leaving a short
+        # stub (< 20% H). Rescue when symmetric collinear arm pieces span >= 1.4x that stub.
+        min_h_arm = min(
+            float(np.linalg.norm(side_joints[s]["shoulder"] - side_joints[s]["hand_end"]))
+            for s in side_joints
+        )
+        if min_h_arm < 0.20 * H:
+            pa_h = {s: _piece_arm(b, 1 if s == "L" else -1, cx, tips[s], scan_all=True, allow_hand_ext=True)
+                    for s in side_joints}
+            if all(v is not None for v in pa_h.values()):
+                ls = [float(np.linalg.norm(v[1] - v[0])) for v in pa_h.values()]
+                zs = [float(v[0][2]) for v in pa_h.values()]
+                if abs(zs[0] - zs[1]) < 0.05 * H and min(ls) > 0.85 * max(ls) and min(ls) > 1.4 * min_h_arm:
+                    side_joints = {s: _arm(b, s, 1 if s == "L" else -1, cx, c, tips[s], armpits[s], neck_base_z, fingers,
+                                           traced=pa_h[s]) for s in side_joints}
+                    for s, v in pa_h.items():
+                        if len(v[4][0]):
+                            b.regions[f"arm.{s}"] = v[4][0]
+                        if len(v[4][1]):
+                            b.regions[f"body.{s}"] = v[4][1]
     # Arms of rigid pieces bend where the pieces meet only when both arms are built so: armour over
     # one upper arm moved that shoulder out, and averaged with the other side, both elbows moved.
     chained = [s for s in side_joints if side_joints[s].pop("_chain", False)]
@@ -941,6 +979,7 @@ def detect(V, T, fingers=True):
     if eyes:
         J.update(eyes)
     J.update(_face_lite(b, cx, J))
+    J.update(_skirt_helpers(b, cx, J))
 
     # Facing: toes should stick out further in front of the shin than the heel does behind it (from
     # the shin, not the ankle: a shoe is about as long in front of its ankle slice's middle as
@@ -970,12 +1009,95 @@ def detect(V, T, fingers=True):
         "fingers": sorted({k.split("_")[0] for k in J if k.split("_")[0] in FINGERS}),
         "eyes": "eye.L" in J,
         "face_lite": "jaw" in J,
+        "skirt": "skirt_front_0" in J,
         "arms": not no_arms,
         "regions": {k: (np.concatenate(v) if isinstance(v, list) else v) for k, v in b.regions.items()
                     if len(v)},
         "centre_x": cx,
     }
     return J, info
+
+
+def _skirt_helpers(b, cx, J):
+    """Detect a knee- or floor-length tubular gown wrapping both legs as one unbroken surface across
+    the centerline (front and back), and emit 4 two-segment skirt helper bone chains (front, back,
+    left side, right side) sitting just inside the gown's surface from hip to knee to hem."""
+    need = ("hip.L", "hip.R", "knee.L", "knee.R", "ankle.L", "ankle.R")
+    if not all(k in J for k in need):
+        return {}
+    H = b.H
+    hl, hr = J["hip.L"], J["hip.R"]
+    kl, kr = J["knee.L"], J["knee.R"]
+    al, ar = J["ankle.L"], J["ankle.R"]
+    hip_z = 0.5 * (hl[2] + hr[2])
+    knee_z = 0.5 * (kl[2] + kr[2])
+    ankle_z = 0.5 * (al[2] + ar[2])
+    leg_h = hip_z - ankle_z
+    if leg_h < 0.15 * H:
+        return {}
+    cy = 0.5 * (hl[1] + hr[1])
+    hip_hw = max(0.5 * abs(hl[0] - hr[0]), 0.03 * H)
+    z_slices = np.linspace(ankle_z + 0.15 * leg_h, hip_z - 0.15 * leg_h, 7)
+    hits_by_pc: dict[int, int] = {}
+    for zk in z_slices:
+        for _, _, vid_pts in b.loops_at(float(zk), points="id"):
+            vid, pts_k = vid_pts
+            if len(pts_k) < 12:
+                continue
+            spans_lr = (pts_k[:, 0].max() > cx + 0.7 * hip_hw) and (pts_k[:, 0].min() < cx - 0.7 * hip_hw)
+            near_mid = np.abs(pts_k[:, 0] - cx) < 0.65 * hip_hw
+            front_back = (near_mid.any()
+                          and (pts_k[near_mid, 1].min() < cy - 0.02 * H)
+                          and (pts_k[near_mid, 1].max() > cy + 0.02 * H))
+            if spans_lr and front_back:
+                pc = b.piece(vid)
+                hits_by_pc[pc] = hits_by_pc.get(pc, 0) + 1
+    gown_pcs = [pc for pc, cnt in hits_by_pc.items() if cnt >= 4]
+    if not gown_pcs:
+        return {}
+    pp = b.point_pieces()
+    gm = np.isin(pp, gown_pcs)
+    Pg = b.P[gm]
+    Pg = Pg[(Pg[:, 2] <= hip_z + 0.03 * H) & (Pg[:, 2] >= ankle_z - 0.05 * leg_h)]
+    if len(Pg) < 40:
+        return {}
+    z0 = hip_z - 0.02 * leg_h
+    z1 = min(knee_z, z0 - 0.06 * H)
+    hem_z = max(float(Pg[:, 2].min()) + 0.02 * leg_h, ankle_z)
+    z2 = min(hem_z, z1 - 0.06 * H)
+    if z0 - z1 < 0.04 * H or z1 - z2 < 0.04 * H:
+        return {}
+    band_h = max(0.035 * H, 0.06 * leg_h)
+
+    def _sample(zk, kind, fallback_xy):
+        q = Pg[np.abs(Pg[:, 2] - zk) <= band_h]
+        if len(q) < 6:
+            return np.array([fallback_xy[0], fallback_xy[1], zk])
+        if kind == "front":
+            s = q[(np.abs(q[:, 0] - cx) <= 0.8 * hip_hw) & (q[:, 1] < cy)]
+            y = cy + 0.75 * (float(np.percentile(s[:, 1], 15)) - cy) if len(s) >= 3 else fallback_xy[1]
+            return np.array([cx, y, zk])
+        if kind == "back":
+            s = q[(np.abs(q[:, 0] - cx) <= 0.8 * hip_hw) & (q[:, 1] > cy)]
+            y = cy + 0.75 * (float(np.percentile(s[:, 1], 85)) - cy) if len(s) >= 3 else fallback_xy[1]
+            return np.array([cx, y, zk])
+        # side.L (+X)
+        s = q[(q[:, 0] > cx + 0.4 * hip_hw) & (np.abs(q[:, 1] - cy) <= 0.10 * H)]
+        if len(s) >= 3:
+            x = cx + 0.78 * (float(np.percentile(s[:, 0], 85)) - cx)
+            y = float(np.median(s[:, 1]))
+            return np.array([x, y, zk])
+        return np.array([fallback_xy[0], fallback_xy[1], zk])
+
+    out = {}
+    zs = (z0, z1, z2)
+    for k, zk in enumerate(zs):
+        out[f"skirt_front_{k}"] = _sample(zk, "front", (cx, cy - 0.06 * H))
+        out[f"skirt_back_{k}"] = _sample(zk, "back", (cx, cy + 0.06 * H))
+        sl = _sample(zk, "side", (cx + 1.25 * hip_hw, cy))
+        out[f"skirt_side_{k}.L"] = sl
+        out[f"skirt_side_{k}.R"] = _mirror(sl, cx)
+    return out
 
 
 # --- lying down --------------------------------------------------------------------------------
@@ -2455,9 +2577,9 @@ def _piece_arm(b, sign, cx, tip2, scan_all=False, allow_hand_ext=False):
         inner, outer = sorted(ends, key=lambda e: abs(e[0] - cx))
         if sign * (outer[0] - cx) < 0:
             continue
-        if scan_all and not (b.zmin + 0.45 * H <= inner[2] <= b.zmin + 0.85 * H):
+        if scan_all and not (b.zmin + 0.32 * H <= inner[2] <= b.zmin + 0.85 * H):
             continue
-        if abs(outer[0] - cx) - abs(inner[0] - cx) < 0.05 * H or inner[2] < outer[2]:
+        if abs(outer[0] - cx) - abs(inner[0] - cx) < (0.025 if allow_hand_ext else 0.05) * H or inner[2] < outer[2]:
             continue
         # Its inner end in or against the trunk, a piece across the body's middle: a sword or a
         # staff held pointing down and out ends in the hand.
@@ -2480,16 +2602,26 @@ def _piece_arm(b, sign, cx, tip2, scan_all=False, allow_hand_ext=False):
     if len(tb):
         gaps = np.flatnonzero(np.diff(tb) > 0.03 * H)
         end = float(tb[gaps[0]] if len(gaps) else tb[-1])
-    if end > (2.6 if allow_hand_ext else 1.1) * L:
+    if end > (3.2 if allow_hand_ext else 1.1) * L:
         # A hand of its own beyond the piece (an armoured trooper's): where along the line the
         # wrist and fingertip lie is a guess, and its skin tore when guessed.
         return None
     T = S + (end if (allow_hand_ext and end > L) else L) * a
     S = S + rad * a  # the joint's middle, a radius in from the piece's end
-    # Supply exact mesh vertices of this arm piece vs centerline-trunk pieces using `b._ptri`
-    # (never KDTree-snapping across pieces, and never including the opposite arm!).
-    arm_vi = np.unique(b.T[b._ptri[pp == best_pc]])
-    mid_pcs = [q for q in ids if q != best_pc and P[pp == q, 0].min() < cx - 0.02 * H and P[pp == q, 0].max() > cx + 0.02 * H]
+    # Supply exact mesh vertices of all collinear pieces along this arm (upper arm, forearm, hand)
+    # vs centerline-trunk pieces using `b._ptri` (never including the trunk or opposite arm!).
+    arm_pcs = {best_pc}
+    if allow_hand_ext and end > L:
+        on_arm = (t >= -0.02 * H) & (t <= end + 0.02 * H) & (off < 2.0 * rad)
+        for q in np.unique(pp[on_arm]):
+            if q == trunk or q in arm_pcs:
+                continue
+            Qq = P[pp == q]
+            # Must stay on this side of the centerline and stay off the floor (never absorb trunk/legs)
+            if (sign * (Qq[:, 0] - cx) > 0.02 * H).all() and float(Qq[:, 2].min()) > b.zmin + 0.08 * H:
+                arm_pcs.add(int(q))
+    arm_vi = np.unique(b.T[b._ptri[np.isin(pp, list(arm_pcs))]])
+    mid_pcs = [q for q in ids if q not in arm_pcs and P[pp == q, 0].min() < cx - 0.02 * H and P[pp == q, 0].max() > cx + 0.02 * H]
     body_vi = np.unique(b.T[b._ptri[np.isin(pp, mid_pcs)]]) if mid_pcs else np.zeros(0, np.int64)
     body_vi = np.setdiff1d(body_vi, arm_vi)
     arm_pts = b.V[arm_vi[:: max(1, len(arm_vi) // 800)]] if len(arm_vi) else np.zeros((0, 3))

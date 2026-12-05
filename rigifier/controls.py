@@ -53,10 +53,11 @@ COLLECTIONS = {
 COLOR = {"L": "THEME04", "R": "THEME01", None: "THEME09"}
 # Share of the elbow's rise above shoulder level that the shoulder joint follows (the clavicle's
 # "follow" property), and the part of that share it follows of the elbow's swing forward or back.
-# Built on every humanoid rig and exposed as the "Follow Arm" slider on c_clavicle.{L,R}; defaults
-# to 0.0 so manual clavicle posing and armored/mech shoulders never double-lift unexpectedly.
-FOLLOW = 0.0
-FOLLOW_FORWARD = 0.5
+# Set automatically per rig after skinning (0.25 for organic continuous-skin shoulders, 0.0 for
+# coarse/armored/mech/no-arm rigs) and smoothly yields to 0.0 when the animator poses c_clavicle
+# manually (>= 15 deg), preventing double-lift. Exposed as "Follow Arm" on c_clavicle.{L,R}.
+FOLLOW = 0.25
+FOLLOW_FORWARD = 0.20
 
 
 # --- widgets -----------------------------------------------------------------------------------
@@ -917,6 +918,7 @@ def _setup_pose(rig, scene, shapes, radii, height):
 
     _spaces(rig, pb, bones, put)
     _auto_shoulder(rig, pb, bones, copy, switch, put)
+    _skirt_helpers(rig, pb)
     _foot_roll(rig, pb, put)
     _defaults(pb, bones)
     mod_ctx = modules.BuildContext(
@@ -1002,9 +1004,17 @@ def _auto_shoulder(rig, pb, bones, copy, switch, put):
         fkref, ikref, foref = f"mch_upperarm_fkref.{s}", f"mch_upperarm_ikref.{s}", f"mch_forearm_ikref.{s}"
         if auto not in pb:
             continue
-        _prop(pb[ctl], "follow", FOLLOW, "Share of the arm's rise and swing the shoulder follows (0: off)", 0.0, 1.0)
+        # Preserve the anatomy-driven or user-chosen follow value across rebuilds / Apply Joints.
+        _prop(pb[ctl], "follow", float(pb[ctl].get("follow", FOLLOW)),
+              "Share of the arm's rise and swing the shoulder follows (0: off)", 0.0, 1.0)
         d = _con(pb[auto], "DAMPED_TRACK")
         d.target, d.subtarget, d.track_axis = rig, target, "TRACK_Y"
+        # Safety ceiling so auto-follow never over-elevates past +/-25 deg.
+        lrot = _con(pb[auto], "LIMIT_ROTATION")
+        lrot.owner_space = "LOCAL"
+        lrot.use_limit_x = lrot.use_limit_z = True
+        lrot.min_x = lrot.min_z = -math.radians(25.0)
+        lrot.max_x = lrot.max_z = math.radians(25.0)
         # Where the elbow is, from the animator's shoulder; below shoulder level counts as level.
         pb[fkref].rotation_mode = "QUATERNION"
         for i in range(4):
@@ -1021,17 +1031,95 @@ def _auto_shoulder(rig, pb, bones, copy, switch, put):
         switch(c, f"c_hand_ik.{s}")
         lim = _con(pb[elbow], "LIMIT_LOCATION")
         lim.use_min_z, lim.min_z, lim.owner_space = True, 0.0, "LOCAL"
-        # The target takes `follow` of the elbow's rise and part of its forward move (both bones lie
-        # along the rig's axes at rest, so their local moves are rig-space moves), not its sideways move.
-        for axis, expr in (("z", "follow"), ("y", f"follow * {FOLLOW_FORWARD}")):
+        # The target takes `follow` of the elbow's rise and part of its forward move, and smoothly
+        # yields to 0.0 when c_clavicle is posed manually (>= 15 deg = 0.2618 rad) so manual
+        # clavicle posing never double-lifts. Uses only Blender simple-expression built-ins.
+        for axis, scale in (("z", "1.0"), ("y", f"{FOLLOW_FORWARD}")):
             c = copy(target, elbow, "COPY_LOCATION")
             c.use_offset = True
             c.use_x, c.use_y, c.use_z = False, axis == "y", axis == "z"
             c.target_space = c.owner_space = "LOCAL"
-            _driver(c.driver_add("influence"), expr, rig, {"follow": f'pose.bones["{ctl}"]["follow"]'})
+            fc = c.driver_add("influence")
+            drv = fc.driver
+            drv.type = "SCRIPTED"
+            vf = drv.variables.new()
+            vf.name, vf.type = "follow", "SINGLE_PROP"
+            vf.targets[0].id_type, vf.targets[0].id = "OBJECT", rig
+            vf.targets[0].data_path = f'pose.bones["{ctl}"]["follow"]'
+            for vn, tt in (("rx", "ROT_X"), ("rz", "ROT_Z")):
+                vt = drv.variables.new()
+                vt.name, vt.type = vn, "TRANSFORMS"
+                t = vt.targets[0]
+                t.id, t.bone_target = rig, ctl
+                t.transform_type, t.transform_space = tt, "LOCAL_SPACE"
+            drv.expression = f"follow * {scale} * clamp(1.0 - (abs(rx) + abs(rz)) / 0.2618, 0.0, 1.0)"
         copy(f"mch_arm_fk_shift.{s}", auto, "COPY_LOCATION").head_tail = 1.0
         for n in (auto, target, elbow, fkref, ikref, foref, f"mch_arm_fk_shift.{s}"):
             put(n, "Mechanism")
+
+
+def _skirt_helpers(rig, pb):
+    """Addon-free simple-expression drivers for tubular-gown skirt helper bones.
+
+    All 8 skirt helpers point downward (-Z) with roll target 'front' (-Y), sharing the exact local
+    axes of thigh.L/thigh.R (+ROT_X = forward swing, +ROT_Z/.L and -ROT_Z/.R = outward swing).
+    Upper segments follow the leading thigh outward/forward so knees never poke through; lower
+    segments counter-rotate back toward vertical so the hem drapes smoothly downward in sit/squat
+    instead of flipping inside-out. Zero rotation at rest -> exact 0.000 mm rest drift."""
+    if "thigh.L" not in pb or "thigh.R" not in pb:
+        return
+
+    def _tx_drv(bone_name, axis, expr, vars_spec):
+        pbone = pb.get(bone_name)
+        if pbone is None:
+            return
+        pbone.rotation_mode = "XYZ"
+        pbone.driver_remove("rotation_euler", axis)
+        drv = pbone.driver_add("rotation_euler", axis).driver
+        drv.type = "SCRIPTED"
+        for vn, tgt_bone, ttype in vars_spec:
+            v = drv.variables.new()
+            v.name, v.type = vn, "TRANSFORMS"
+            t = v.targets[0]
+            t.id, t.bone_target = rig, tgt_bone
+            t.transform_type, t.transform_space = ttype, "LOCAL_SPACE"
+        drv.expression = expr
+
+    for bn in ("skirt_front_01", "skirt_front_02", "skirt_back_01", "skirt_back_02",
+               "skirt_side_01.L", "skirt_side_02.L", "skirt_side_01.R", "skirt_side_02.R"):
+        if bn in pb:
+            for ax in range(3):
+                pb[bn].driver_remove("rotation_euler", ax)
+            pb[bn].rotation_euler = (0.0, 0.0, 0.0)
+
+    if "skirt_front_01" in pb:
+        _tx_drv("skirt_front_01", 0, "max(max(lx, rx), 0.0) * 0.88",
+                [("lx", "thigh.L", "ROT_X"), ("rx", "thigh.R", "ROT_X")])
+        _tx_drv("skirt_front_01", 2, "(max(lz, 0.0) + min(rz, 0.0)) * 0.25",
+                [("lz", "thigh.L", "ROT_Z"), ("rz", "thigh.R", "ROT_Z")])
+    if "skirt_front_02" in pb and "skirt_front_01" in pb:
+        _tx_drv("skirt_front_02", 0, "-px * 0.62", [("px", "skirt_front_01", "ROT_X")])
+    if "skirt_back_01" in pb:
+        _tx_drv("skirt_back_01", 0, "max(max(lx, rx), 0.0) * 0.20 + min(min(lx, rx), 0.0) * 0.85",
+                [("lx", "thigh.L", "ROT_X"), ("rx", "thigh.R", "ROT_X")])
+        _tx_drv("skirt_back_01", 2, "(max(lz, 0.0) + min(rz, 0.0)) * 0.25",
+                [("lz", "thigh.L", "ROT_Z"), ("rz", "thigh.R", "ROT_Z")])
+    if "skirt_back_02" in pb and "skirt_back_01" in pb:
+        _tx_drv("skirt_back_02", 0, "-px * 0.45", [("px", "skirt_back_01", "ROT_X")])
+    if "skirt_side_01.L" in pb:
+        _tx_drv("skirt_side_01.L", 0, "max(max(lx, 0.0) * 0.80, max(rx, 0.0) * 0.30)",
+                [("lx", "thigh.L", "ROT_X"), ("rx", "thigh.R", "ROT_X")])
+        _tx_drv("skirt_side_01.L", 2, "max(lz, 0.0) * 0.92", [("lz", "thigh.L", "ROT_Z")])
+    if "skirt_side_02.L" in pb and "skirt_side_01.L" in pb:
+        _tx_drv("skirt_side_02.L", 0, "-px * 0.60", [("px", "skirt_side_01.L", "ROT_X")])
+        _tx_drv("skirt_side_02.L", 2, "-pz * 0.20", [("pz", "skirt_side_01.L", "ROT_Z")])
+    if "skirt_side_01.R" in pb:
+        _tx_drv("skirt_side_01.R", 0, "max(max(rx, 0.0) * 0.80, max(lx, 0.0) * 0.30)",
+                [("rx", "thigh.R", "ROT_X"), ("lx", "thigh.L", "ROT_X")])
+        _tx_drv("skirt_side_01.R", 2, "min(rz, 0.0) * 0.92", [("rz", "thigh.R", "ROT_Z")])
+    if "skirt_side_02.R" in pb and "skirt_side_01.R" in pb:
+        _tx_drv("skirt_side_02.R", 0, "-px * 0.60", [("px", "skirt_side_01.R", "ROT_X")])
+        _tx_drv("skirt_side_02.R", 2, "-pz * 0.20", [("pz", "skirt_side_01.R", "ROT_Z")])
 
 
 def _average(fc, rig, path):
