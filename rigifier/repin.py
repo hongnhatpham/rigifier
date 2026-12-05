@@ -317,9 +317,10 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
         except Exception:
             parsed_plan = None
     # Unpainted arms-down organic bodies (arms > 65 deg below horizontal, e.g.
-    # male_realistic_arms_down and male_stylized_arms_down) route through unified ARAP
-    # skin.solve(frozen_plan=...) so the tight armpit shoulder-swing zone refits cleanly;
-    # T/A-pose organic bodies (~0-55 deg) stay on lockstep pullback so unmoved joints keep
+    # male_realistic_arms_down and male_stylized_arms_down) and larger joint edits
+    # (>= 5% of height, where axial pullback damps crease travel) route through unified
+    # ARAP skin.solve(frozen_plan=...) so the skin refits cleanly around the moved joint;
+    # smaller (< 5% H) T/A-pose edits stay on lockstep pullback so unmoved joints keep
     # 100% identical weights with zero crease drift.
     hanging_pre = False
     for s in ("L", "R"):
@@ -329,7 +330,7 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
             Lu = max(float(np.linalg.norm(du)), 1e-12)
             if float(np.degrees(np.arcsin(np.clip(-du[2] / Lu, -1.0, 1.0)))) > 65.0:
                 hanging_pre = True
-    if (not user_painted and hanging_pre and isinstance(parsed_plan, dict)
+    if (not user_painted and (hanging_pre or max_move >= 0.05) and isinstance(parsed_plan, dict)
             and not parsed_plan.get("coarse", True) and int(parsed_plan.get("n_pieces", 99)) <= 8):
         lines = skin.skin(context, rig, objects, max_influences=max_influences, frozen_plan=parsed_plan)
         rig["rf_jpos"] = {b.name: list(b.head_local) + list(b.tail_local) for b in rig.data.bones if b.use_deform}
