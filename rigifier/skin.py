@@ -1263,6 +1263,22 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
         if jointed.any():
             rep.add(f"{len(np.unique(piece[jointed]))} piece(s) at a joint ride one of its bones")
         plated = plated | jointed
+        # A rigid waist accessory (belt chain, pouch, buckle) lying almost entirely above the hip
+        # joint belongs to the pelvis rather than swinging backward with a raised thigh.
+        rigid_waist = stiff | plated
+        if rigid_waist.any() and "pelvis" in names:
+            pelv_j = names.index("pelvis")
+            for s in ("L", "R"):
+                th_n = f"thigh.{s}"
+                if th_n not in names:
+                    continue
+                th_j = names.index(th_n)
+                hip_z = float((rig.matrix_world @ rig.data.bones[th_n].head_local).z)
+                for pc in np.unique(piece[rigid_waist]):
+                    pm = rigid_waist & (piece == pc)
+                    if int(W[pm][0].argmax()) == th_j and float((Vw[pm, 2] >= hip_z).mean()) >= 0.90:
+                        W[pm] = 0.0
+                        W[pm, pelv_j] = 1.0
         # Keep pieces that rode one bone rigidly in one-click rigid across repins too (e.g. mech
         # armor plates when joints shift 5-10% H), assigning each to its nearest current bone.
         frozen_plates = plan.get("frozen_plates") or set()
@@ -2248,11 +2264,12 @@ def _gown_blend(W, V, T, piece, rig, names, height, stiff):
         w_r = np.where(theta < 0.0, np.sin(theta) ** 2, 0.0)
         pan_sum = np.maximum(w_f + w_b + w_l + w_r, 1e-12)
         w_f, w_b, w_l, w_r = w_f / pan_sum, w_b / pan_sum, w_l / pan_sum, w_r / pan_sum
-        # Vertical blend: power-1.4 pelvis ramp spreads the hip bend smoothly across all upper-thigh
-        # rings (preventing waist fold creases in sit/twist) while reaching 0 at knee_z for full
-        # knee coverage; lower segment _02 drapes smoothly downward below knee_z.
-        t_pelv = _smooth((Pg[:, 2] - knee_z) / max(hip_z + 0.03 * height - knee_z, 1e-6))
-        t_low = _smooth((knee_z - Pg[:, 2]) / max(0.75 * max(knee_z - ankle_z, 1e-6), 1e-6)) * 0.72
+        # Vertical blend: taper pelvis off by mid-thigh so the front skirt clears lifted thighs/knees
+        # cleanly in sit and twist while keeping a smooth transition into the waistband; lower segment
+        # _02 bends smoothly downward below knee_z so the hem drapes vertically over the shins.
+        mid_z = hip_z - 0.55 * (hip_z - knee_z)
+        t_pelv = _smooth((Pg[:, 2] - mid_z) / max(hip_z + 0.03 * height - mid_z, 1e-6)) ** 1.4
+        t_low = _smooth((knee_z - Pg[:, 2]) / max(0.55 * max(knee_z - ankle_z, 1e-6), 1e-6)) * 0.96
         t_up = np.maximum(1.0 - t_pelv - t_low, 0.0)
         new_w = {
             p_pelv: t_pelv,
@@ -3019,7 +3036,11 @@ def _face_lite_weights(W, P, rig, names, stiff, height, T=None):
         return
     mw = rig.matrix_world
     tot = W.sum(1)
-    on_head = (~stiff) & (tot > 1e-6) & (W[:, head_j] >= 0.5 * tot)
+    # Exclude rigid eyeballs from face-lite skinning, but allow detachable head pieces marked stiff
+    # (e.g. KayKit hooded heads) to receive jaw & eyelid weights cleanly.
+    eye_cols = [col[f"eye.{s}"] for s in ("L", "R") if f"eye.{s}" in col]
+    on_eye = (W[:, eye_cols].sum(1) > 0.25) if eye_cols else np.zeros(len(P), bool)
+    on_head = (~on_eye) & (tot > 1e-6) & (W[:, head_j] >= 0.5 * tot)
     if not on_head.any():
         return
 
@@ -3076,18 +3097,26 @@ def _face_lite_weights(W, P, rig, names, stiff, height, T=None):
 
     for s in ("L", "R"):
         eye_name = f"eye.{s}"
-        if eye_name not in rig.data.bones:
+        up_name = f"eyelid_upper.{s}"
+        if eye_name in rig.data.bones:
+            eb = rig.data.bones[eye_name]
+            ec = np.array(mw @ eb.head_local, dtype=np.float64)
+            et = np.array(mw @ eb.tail_local, dtype=np.float64)
+            # eye bone length is 0.6 * eyeball_diameter = 1.2 * eyeball_radius (see detect._eyes).
+            eye_r = max(float(np.linalg.norm(et - ec)) / 1.2, 1e-4 * height)
+        elif up_name in rig.data.bones:
+            # Merged sculpted-eye fallback: eyelid_upper length is hypot(0.85, 0.35) * eye_r.
+            eb = rig.data.bones[up_name]
+            ec = np.array(mw @ eb.head_local, dtype=np.float64)
+            et = np.array(mw @ eb.tail_local, dtype=np.float64)
+            eye_r = max(float(np.linalg.norm(et - ec)) / 0.9192, 1e-4 * height)
+        else:
             continue
-        eb = rig.data.bones[eye_name]
-        ec = np.array(mw @ eb.head_local, dtype=np.float64)
-        et = np.array(mw @ eb.tail_local, dtype=np.float64)
-        # eye bone length is 0.6 * eyeball_diameter = 1.2 * eyeball_radius (see detect._eyes).
-        eye_r = max(float(np.linalg.norm(et - ec)) / 1.2, 1e-4 * height)
         rel = P - ec
         dist = np.linalg.norm(rel, axis=1)
-        radial = 1.0 - _smooth((dist - 0.95 * eye_r) / (0.70 * eye_r))
-        front = _smooth((ec[1] - 0.15 * eye_r - P[:, 1]) / (0.35 * eye_r))
-        horiz = 1.0 - _smooth((np.abs(rel[:, 0]) - 0.85 * eye_r) / (0.65 * eye_r))
+        radial = 1.0 - _smooth((dist - 1.00 * eye_r) / (0.75 * eye_r))
+        front = _smooth((ec[1] + 0.15 * eye_r - P[:, 1]) / (0.45 * eye_r))
+        horiz = 1.0 - _smooth((np.abs(rel[:, 0]) - 0.90 * eye_r) / (0.65 * eye_r))
         lid_mask = radial * front * horiz
         up_j = col.get(f"eyelid_upper.{s}")
         lo_j = col.get(f"eyelid_lower.{s}")
@@ -3098,7 +3127,7 @@ def _face_lite_weights(W, P, rig, names, stiff, height, T=None):
             f_up = _smooth((rel[:, 2] + 0.02 * eye_r) / band) * (1.0 - _smooth((rel[:, 2] - 0.85 * eye_r) / (0.65 * eye_r)))
             w_up = lid_mask * f_up
         if lo_j is not None:
-            f_lo = _smooth((-rel[:, 2] - 0.02 * eye_r) / band) * (1.0 - _smooth((-rel[:, 2] - 0.70 * eye_r) / (0.55 * eye_r)))
+            f_lo = _smooth((-rel[:, 2] - 0.02 * eye_r) / band) * (1.0 - _smooth((-rel[:, 2] - 0.85 * eye_r) / (0.65 * eye_r)))
             w_lo = lid_mask * f_lo
         scale = np.maximum(w_up + w_lo, 1.0)
         w_up /= scale

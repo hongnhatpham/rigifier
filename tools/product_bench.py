@@ -244,13 +244,13 @@ def suite_a_real_humanoids():
             for om in meshes:
                 up_vg = om.vertex_groups.get("eyelid_upper.L")
                 lo_vg = om.vertex_groups.get("eyelid_lower.L")
-                if not (up_vg and lo_vg):
-                    continue
-                uv = [v.index for v in om.data.vertices if any(g.group == up_vg.index and g.weight > 0.25 for g in v.groups)]
-                lv = [v.index for v in om.data.vertices if any(g.group == lo_vg.index and g.weight > 0.25 for g in v.groups)]
+                uv = [v.index for v in om.data.vertices if up_vg and any(g.group == up_vg.index and g.weight > 0.25 for g in v.groups)]
+                lv = [v.index for v in om.data.vertices if lo_vg and any(g.group == lo_vg.index and g.weight > 0.25 for g in v.groups)]
                 if uv and lv:
                     eye_m, up_vs, lo_vs = om, uv, lv
                     break
+                if uv and eye_m is None:
+                    eye_m, up_vs, lo_vs = om, uv, lv
             def _pts_of_m(om):
                 dg = bpy.context.evaluated_depsgraph_get()
                 ev = om.evaluated_get(dg)
@@ -270,6 +270,17 @@ def suite_a_real_humanoids():
                 pts_a_blk = _pts_of_m(eye_m)
                 gap_rest = max(float(pts_eye_rest[up_vs, 2].mean() - pts_eye_rest[lo_vs, 2].mean()), 1e-6)
                 gap_blk = float(pts_a_blk[up_vs, 2].mean() - pts_a_blk[lo_vs, 2].mean())
+                blink_mesh_gap_close_pct = round((1.0 - max(gap_blk, 0.0) / gap_rest) * 100.0, 1)
+            elif eye_m is not None and up_vs and "eye.L" in rig.data.bones:
+                # Single-upper-lid low-poly stylized heads (e.g. KayKit hooded rogue): measure upper
+                # lid closure toward the lower hemisphere of the eyeball.
+                pts_a_blk = _pts_of_m(eye_m)
+                eb = rig.data.bones["eye.L"]
+                ec = np.array(rig.matrix_world @ eb.head_local)
+                eye_r = float(np.linalg.norm(np.array(rig.matrix_world @ eb.tail_local) - ec)) / 1.2
+                lo_z = ec[2] - 0.35 * eye_r
+                gap_rest = max(float(pts_eye_rest[up_vs, 2].mean() - lo_z), 1e-6)
+                gap_blk = float(pts_a_blk[up_vs, 2].mean() - lo_z)
                 blink_mesh_gap_close_pct = round((1.0 - max(gap_blk, 0.0) / gap_rest) * 100.0, 1)
             pb["c_head"]["blink"] = 0.0
             rig.update_tag()
@@ -354,6 +365,22 @@ def suite_a_real_humanoids():
             }
             if mp_imgs:
                 multipose_rows.append(bl._row(mp_imgs))
+            # Open-shell gown clearance check: verify front skirt helpers actually move with the
+            # thighs in sit/twist and the front skirt stays clear of the lifted knee (since
+            # measure.Pierce excludes open shells).
+            skirt_clear_ok = None
+            if "skirt_front_01" in pb and "thigh.L" in pb:
+                skirt_clear_ok = True
+                for ptag in ("sit", "twist"):
+                    measure.apply_pose(rig, ptag)
+                    bpy.context.view_layer.update()
+                    sf1_deg = _bone_turn_deg(rig, "skirt_front_01")
+                    knee_p = np.array(rig.matrix_world @ pb["thigh.L"].tail)
+                    sf1_tail = np.array(rig.matrix_world @ pb["skirt_front_01"].tail)
+                    # Skirt front must actively lift (>= 45 deg) and clear in front of the knee (-Y).
+                    if sf1_deg < 45.0 or sf1_tail[1] > knee_p[1] + 0.01 * h:
+                        skirt_clear_ok = False
+                pose_stretch["skirt_clear_ok"] = skirt_clear_ok
             measure.apply_pose(rig, "rest")
             rig.update_tag()
             bpy.context.view_layer.update()
@@ -362,7 +389,9 @@ def suite_a_real_humanoids():
         # Relative-to-height precision bar: <= 0.055 permille of height (< 0.1 mm on a 1.8 m human)
         drift_rel_pm = round(drift_mm / (h * 1000.0) * 1000.0, 4)  # permille of height
         snap_rel_pm = round(max_snap_mm / (h * 1000.0) * 1000.0, 4)
-        stretch_ok = (pose_stretch is None or (pose_stretch["eval_pose_ok"] and pose_stretch["max_stretched_permille"] <= 2.5))
+        stretch_ok = (pose_stretch is None or (pose_stretch["eval_pose_ok"]
+                                               and pose_stretch["max_stretched_permille"] <= 2.5
+                                               and pose_stretch.get("skirt_clear_ok") is not False))
         ok = (
             wstats["unweighted"] == 0
             and wstats["max_influences"] <= 4
@@ -799,8 +828,14 @@ def suite_c_real_asset_modules_ops_export_reload():
     pipeline.add_part(bpy.context, rig, Vector((0.09 * h, cape_top_y, spine3.z)), name="servo_arm",
                       kind="limb", segments=3, spawn=True, mirror=True, parent="spine_03", end_effector="none")
 
-    # Test ALL module lifecycle actions: resize, convert, bend_back, end_effector, mirror edit!
+    # Test ALL module lifecycle actions: full 2..12 resize range, convert, bend_back, end_effector, mirror edit!
     ops_ok = {}
+    pipeline.resize_part(bpy.context, rig, "servo_arm", 2)
+    ops_ok["resize_2"] = (len(parts.find_module(rig, "servo_arm.L")["joints"]) - 1 == 2
+                          and len(parts.find_module(rig, "servo_arm.R")["joints"]) - 1 == 2)
+    pipeline.resize_part(bpy.context, rig, "servo_arm", 12)
+    ops_ok["resize_12"] = (len(parts.find_module(rig, "servo_arm.L")["joints"]) - 1 == 12
+                           and len(parts.find_module(rig, "servo_arm.R")["joints"]) - 1 == 12)
     pipeline.resize_part(bpy.context, rig, "servo_arm", 4)
     ops_ok["resize_4"] = (len(parts.find_module(rig, "servo_arm.L")["joints"]) - 1 == 4
                           and len(parts.find_module(rig, "servo_arm.R")["joints"]) - 1 == 4)

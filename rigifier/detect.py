@@ -1395,6 +1395,51 @@ def _face_lite(b, cx, J):
             out[f"eyelid_upper_end.{s}"] = ec + np.array([0.0, -0.85 * eye_r, 0.35 * eye_r])
             out[f"eyelid_lower.{s}"] = ec.copy()
             out[f"eyelid_lower_end.{s}"] = ec + np.array([0.0, -0.85 * eye_r, -0.30 * eye_r])
+    elif "head" in J and "head_top" in J:
+        # Merged sculpted-eye fallback for single-mesh organic faces (e.g. goblin, bartender) that
+        # have no separate loose eyeball islands: verify sufficient facial density and symmetric
+        # nose-bridge / orbital-socket relief so helmets and featureless blockouts stay untouched.
+        head_z = float(J["head"][2])
+        top_z = float(J["head_top"][2])
+        head_h = top_z - head_z
+        if head_h > 1e-6:
+            P = b.V
+            face = P[(P[:, 2] >= head_z + 0.25 * head_h) & (P[:, 2] <= head_z + 0.80 * head_h)
+                     & (np.abs(P[:, 0] - cx) <= 0.45 * head_h)]
+            if len(face) >= 240:
+                y_med = float(np.median(face[:, 1]))
+                front = face[face[:, 1] < y_med]
+                if len(front) >= 140:
+                    bands = []
+                    for fz in (0.36, 0.43, 0.50, 0.57):
+                        z0 = head_z + fz * head_h
+                        sl = front[np.abs(front[:, 2] - z0) < 0.055 * head_h]
+                        mid = sl[np.abs(sl[:, 0] - cx) < 0.07 * head_h]
+                        el = sl[(sl[:, 0] - cx >= 0.12 * head_h) & (sl[:, 0] - cx <= 0.30 * head_h)]
+                        er = sl[(cx - sl[:, 0] >= 0.12 * head_h) & (cx - sl[:, 0] <= 0.30 * head_h)]
+                        if len(mid) >= 3 and len(el) >= 3 and len(er) >= 3:
+                            ym = float(np.percentile(mid[:, 1], 10))
+                            yl = float(np.percentile(el[:, 1], 10))
+                            yr = float(np.percentile(er[:, 1], 10))
+                            ye = 0.5 * (yl + yr)
+                            diff = (ye - ym) / head_h
+                            sym = abs(yl - yr) / head_h
+                            if 0.015 < diff < 0.16 and sym < 0.035:
+                                # Pick symmetric orbital center along X where the socket sits back
+                                xl = float(np.clip(np.median(el[:, 0] - cx), 0.15 * head_h, 0.23 * head_h))
+                                xr = float(np.clip(np.median(cx - er[:, 0]), 0.15 * head_h, 0.23 * head_h))
+                                bands.append((diff, z0, 0.5 * (xl + xr), ye))
+                    if len(bands) >= 2:
+                        # Prefer the upper orbital band (eyes sit above the nose tip, ~0.45-0.55 head_h)
+                        _, z_eye, x_eye, y_front = max(bands, key=lambda t: t[0] * (0.85 if t[1] < head_z + 0.40 * head_h else 1.0))
+                        eye_r = 0.072 * head_h
+                        y_ctr = y_front + 0.85 * eye_r
+                        for s, sgn in (("L", 1.0), ("R", -1.0)):
+                            ec = np.array([cx + sgn * x_eye, y_ctr, z_eye])
+                            out[f"eyelid_upper.{s}"] = ec.copy()
+                            out[f"eyelid_upper_end.{s}"] = ec + np.array([0.0, -0.85 * eye_r, 0.35 * eye_r])
+                            out[f"eyelid_lower.{s}"] = ec.copy()
+                            out[f"eyelid_lower_end.{s}"] = ec + np.array([0.0, -0.85 * eye_r, -0.30 * eye_r])
     return out
 
 

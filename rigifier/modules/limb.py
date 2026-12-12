@@ -784,9 +784,9 @@ class _LimbHandler:
             ctx.put(ik_ctl, "Parts IK")
             pb[ik_ctl].lock_location = (False, False, False)
         else:
-            ik_size = max(1.4 * float(m["radius"]) if m.get("radius") else ctx.rad(seg_names[-1], 1.2, 0.012),
-                          0.015 * ctx.height)
-            ctx.look(ik_ctl, "box", ik_size)
+            raw_ik = 0.85 * float(m["radius"]) if m.get("radius") else ctx.rad(seg_names[-1], 0.75, 0.008)
+            ik_size = min(max(raw_ik, 0.012 * ctx.height), 0.032 * ctx.height)
+            ctx.look(ik_ctl, "box", ik_size, 1.4 * ik_size)
             ctx.put(ik_ctl, "Parts IK")
             pb[ik_ctl].lock_location = (False, False, False)
 

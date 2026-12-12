@@ -42,7 +42,9 @@ jobs:
           assert m["blender_version_min"] >= "5.2.0"
           assert any("GPL-3.0" in lic for lic in m["license"])
           lic_text = pathlib.Path("LICENSE").read_text(encoding="utf-8")
+          pkg_lic = pathlib.Path("rigifier/LICENSE").read_text(encoding="utf-8")
           assert "GNU GENERAL PUBLIC LICENSE" in lic_text and "END OF TERMS AND CONDITIONS" in lic_text and len(lic_text.splitlines()) >= 500, \
               f"LICENSE must hold the full verbatim GPL-3.0 text (got {len(lic_text.splitlines())} lines)"
+          assert pkg_lic == lic_text, "rigifier/LICENSE must match root LICENSE verbatim so the extension zip includes GPL-3.0"
           print("manifest & LICENSE OK:", m["version"], f"({len(lic_text.splitlines())} lines)")
           EOF

@@ -89,6 +89,13 @@ def _shapes():
     b = [(x, z, y) for x, y, z in a]
     c = [(y, x, z) for x, y, z in a]
     s["ball"] = (a + b + c, _loop(16) + [(i + 16, j + 16) for i, j in _loop(16)] + [(i + 32, j + 32) for i, j in _loop(16)])
+    # Sleek collarbone arc along the clavicle (Y) sitting just above the shoulder line, avoiding
+    # the diagonal chest slash that a perpendicular ring projects from Front view.
+    clav = [
+        (0.0, 0.15, 0.22), (0.0, 0.50, 0.36), (0.0, 0.88, 0.26),
+        (0.0, 0.94, 0.08), (0.0, 0.50, 0.14), (0.0, 0.12, 0.06),
+    ]
+    s["clavicle"] = (clav, _loop(len(clav)))
     return s
 
 
@@ -677,7 +684,7 @@ def _setup_pose(rig, scene, shapes, radii, height):
         has_leg = f"c_foot_ik.{s}" in pb
         if f"clavicle.{s}" in pb and f"mch_clavicle_auto.{s}" in pb:
             copy(f"clavicle.{s}", f"mch_clavicle_auto.{s}")
-            look(f"c_clavicle.{s}", "ring", rad(f"clavicle.{s}", 0.6))
+            look(f"c_clavicle.{s}", "clavicle", bones[f"clavicle.{s}"].length)
             put(f"c_clavicle.{s}", "Torso")
 
         hand_ik, foot_ik = f"c_hand_ik.{s}", f"c_foot_ik.{s}"
@@ -1093,32 +1100,32 @@ def _skirt_helpers(rig, pb):
             pb[bn].rotation_euler = (0.0, 0.0, 0.0)
 
     if "skirt_front_01" in pb:
-        _tx_drv("skirt_front_01", 0, "max(max(lx, rx), 0.0) * 0.88",
+        _tx_drv("skirt_front_01", 0, "max(max(lx, rx), 0.0) * 1.05",
                 [("lx", "thigh.L", "ROT_X"), ("rx", "thigh.R", "ROT_X")])
         _tx_drv("skirt_front_01", 2, "(max(lz, 0.0) + min(rz, 0.0)) * 0.25",
                 [("lz", "thigh.L", "ROT_Z"), ("rz", "thigh.R", "ROT_Z")])
     if "skirt_front_02" in pb and "skirt_front_01" in pb:
-        _tx_drv("skirt_front_02", 0, "-px * 0.62", [("px", "skirt_front_01", "ROT_X")])
+        _tx_drv("skirt_front_02", 0, "-px * 0.96", [("px", "skirt_front_01", "ROT_X")])
     if "skirt_back_01" in pb:
-        _tx_drv("skirt_back_01", 0, "max(max(lx, rx), 0.0) * 0.20 + min(min(lx, rx), 0.0) * 0.85",
+        _tx_drv("skirt_back_01", 0, "min(min(lx, rx), 0.0) * 0.95",
                 [("lx", "thigh.L", "ROT_X"), ("rx", "thigh.R", "ROT_X")])
         _tx_drv("skirt_back_01", 2, "(max(lz, 0.0) + min(rz, 0.0)) * 0.25",
                 [("lz", "thigh.L", "ROT_Z"), ("rz", "thigh.R", "ROT_Z")])
     if "skirt_back_02" in pb and "skirt_back_01" in pb:
-        _tx_drv("skirt_back_02", 0, "-px * 0.45", [("px", "skirt_back_01", "ROT_X")])
+        _tx_drv("skirt_back_02", 0, "-px * 0.50", [("px", "skirt_back_01", "ROT_X")])
     if "skirt_side_01.L" in pb:
-        _tx_drv("skirt_side_01.L", 0, "max(max(lx, 0.0) * 0.80, max(rx, 0.0) * 0.30)",
+        _tx_drv("skirt_side_01.L", 0, "max(max(lx, 0.0) * 0.90, max(rx, 0.0) * 0.15)",
                 [("lx", "thigh.L", "ROT_X"), ("rx", "thigh.R", "ROT_X")])
-        _tx_drv("skirt_side_01.L", 2, "max(lz, 0.0) * 0.92", [("lz", "thigh.L", "ROT_Z")])
+        _tx_drv("skirt_side_01.L", 2, "max(lz, 0.0) * 0.95", [("lz", "thigh.L", "ROT_Z")])
     if "skirt_side_02.L" in pb and "skirt_side_01.L" in pb:
-        _tx_drv("skirt_side_02.L", 0, "-px * 0.60", [("px", "skirt_side_01.L", "ROT_X")])
+        _tx_drv("skirt_side_02.L", 0, "-px * 1.05", [("px", "skirt_side_01.L", "ROT_X")])
         _tx_drv("skirt_side_02.L", 2, "-pz * 0.20", [("pz", "skirt_side_01.L", "ROT_Z")])
     if "skirt_side_01.R" in pb:
-        _tx_drv("skirt_side_01.R", 0, "max(max(rx, 0.0) * 0.80, max(lx, 0.0) * 0.30)",
+        _tx_drv("skirt_side_01.R", 0, "max(max(rx, 0.0) * 0.90, max(lx, 0.0) * 0.15)",
                 [("rx", "thigh.R", "ROT_X"), ("lx", "thigh.L", "ROT_X")])
-        _tx_drv("skirt_side_01.R", 2, "min(rz, 0.0) * 0.92", [("rz", "thigh.R", "ROT_Z")])
+        _tx_drv("skirt_side_01.R", 2, "min(rz, 0.0) * 0.95", [("rz", "thigh.R", "ROT_Z")])
     if "skirt_side_02.R" in pb and "skirt_side_01.R" in pb:
-        _tx_drv("skirt_side_02.R", 0, "-px * 0.60", [("px", "skirt_side_01.R", "ROT_X")])
+        _tx_drv("skirt_side_02.R", 0, "-px * 1.05", [("px", "skirt_side_01.R", "ROT_X")])
         _tx_drv("skirt_side_02.R", 2, "-pz * 0.20", [("pz", "skirt_side_01.R", "ROT_Z")])
 
 

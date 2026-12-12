@@ -109,20 +109,20 @@ class Skeleton:
 
             lx, lz = _eul_xz(local.get(self.role["thigh.L"]))
             rx, rz = _eul_xz(local.get(self.role["thigh.R"]))
-            fx1 = max(lx, rx, 0.0) * 0.88
+            fx1 = max(lx, rx, 0.0) * 1.05
             fz1 = (max(lz, 0.0) + min(rz, 0.0)) * 0.25
-            bx1 = max(lx, rx, 0.0) * 0.20 + min(lx, rx, 0.0) * 0.85
-            slx1, slz1 = max(max(lx, 0.0) * 0.80, max(rx, 0.0) * 0.30), max(lz, 0.0) * 0.92
-            srx1, srz1 = max(max(rx, 0.0) * 0.80, max(lx, 0.0) * 0.30), min(rz, 0.0) * 0.92
+            bx1 = min(lx, rx, 0.0) * 0.95
+            slx1, slz1 = max(max(lx, 0.0) * 0.90, max(rx, 0.0) * 0.15), max(lz, 0.0) * 0.95
+            srx1, srz1 = max(max(rx, 0.0) * 0.90, max(lx, 0.0) * 0.15), min(rz, 0.0) * 0.95
             spec = {
                 "skirt_front_01": (fx1, fz1),
-                "skirt_front_02": (-0.62 * fx1, 0.0),
+                "skirt_front_02": (-0.96 * fx1, 0.0),
                 "skirt_back_01": (bx1, fz1),
-                "skirt_back_02": (-0.45 * bx1, 0.0),
+                "skirt_back_02": (-0.50 * bx1, 0.0),
                 "skirt_side_01.L": (slx1, slz1),
-                "skirt_side_02.L": (-0.60 * slx1, -0.20 * slz1),
+                "skirt_side_02.L": (-1.05 * slx1, -0.20 * slz1),
                 "skirt_side_01.R": (srx1, srz1),
-                "skirt_side_02.R": (-0.60 * srx1, -0.20 * srz1),
+                "skirt_side_02.R": (-1.05 * srx1, -0.20 * srz1),
             }
             for sr, (ex, ez) in spec.items():
                 if sr in self.skirt and (abs(ex) > 1e-9 or abs(ez) > 1e-9):
