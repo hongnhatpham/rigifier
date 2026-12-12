@@ -1276,6 +1276,13 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
         if not coarse and rigid_waist.any() and "pelvis" in names:
             pelv_j = names.index("pelvis")
             pelv_top = float((rig.matrix_world @ rig.data.bones["pelvis"].tail_local).z)
+            # Object-level vertical reach lets multi-link accessories (e.g. waist chains) inherit
+            # the waist height of their parent mesh object while staying strictly above the hip.
+            obj_hi = np.full(len(Vw), -1e9)
+            for _ob, _off, _cnt in parts:
+                wi = inv[_off:_off + _cnt]
+                if len(wi):
+                    obj_hi[wi] = np.maximum(obj_hi[wi], float(Vw[wi, 2].max()))
             for s in ("L", "R"):
                 th_n = f"thigh.{s}"
                 if th_n not in names:
@@ -1286,8 +1293,9 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
                     if pc in held:
                         continue
                     pm = rigid_waist & (piece == pc)
-                    if (int(pm.sum()) >= 200 and int(W[pm][0].argmax()) == th_j
-                            and float(Vw[pm, 2].min()) > hip_z and float(Vw[pm, 2].max()) > pelv_top):
+                    if (int(W[pm][0].argmax()) == th_j
+                            and float(Vw[pm, 2].min()) > hip_z
+                            and float(obj_hi[pm].max()) > pelv_top):
                         W[pm] = 0.0
                         W[pm, pelv_j] = 1.0
         # Keep pieces that rode one bone rigidly in one-click rigid across repins too (e.g. mech
