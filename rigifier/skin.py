@@ -1083,6 +1083,13 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
         Vp, Tp = voxel_copy(context, Vb, Tb_local, height / 220.0)
         Wp = smooth(heat(context, rig, Vp, Tp, names, height), Tp, passes(Vp, Tp, height))
         if (Wp.sum(1) > 0).mean() < 0.5:
+            # Fine-voxel retry for holey / non-manifold / AI-generated meshes where coarse voxels
+            # bridge across thin fingers or narrow gaps.
+            Vp2, Tp2 = voxel_copy(context, Vb, Tb_local, height / 450.0)
+            Wp2 = smooth(heat(context, rig, Vp2, Tp2, names, height), Tp2, passes(Vp2, Tp2, height))
+            if (Wp2.sum(1) > 0).mean() >= 0.5:
+                Vp, Tp, Wp = Vp2, Tp2, Wp2
+        if (Wp.sum(1) > 0).mean() < 0.5:
             Wq = _heat_parts(context, rig, Vb, Tb_local, names, height)
             ok = need & (Wq.sum(1) > 0)
             rep.add(f"bone heat failed on the voxel copy too; {int(ok.sum())} of {int(need.sum())} points solved "
@@ -1263,11 +1270,12 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
         if jointed.any():
             rep.add(f"{len(np.unique(piece[jointed]))} piece(s) at a joint ride one of its bones")
         plated = plated | jointed
-        # A rigid waist accessory (belt chain, pouch, buckle) lying almost entirely above the hip
-        # joint belongs to the pelvis rather than swinging backward with a raised thigh.
+        # A loose waist accessory (belt chain, pouch, buckle) on a non-coarse character reaching
+        # above the pelvis waist belongs to the pelvis rather than swinging backward with a thigh.
         rigid_waist = stiff | plated
-        if rigid_waist.any() and "pelvis" in names:
+        if not coarse and rigid_waist.any() and "pelvis" in names:
             pelv_j = names.index("pelvis")
+            pelv_top = float((rig.matrix_world @ rig.data.bones["pelvis"].tail_local).z)
             for s in ("L", "R"):
                 th_n = f"thigh.{s}"
                 if th_n not in names:
@@ -1275,8 +1283,11 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
                 th_j = names.index(th_n)
                 hip_z = float((rig.matrix_world @ rig.data.bones[th_n].head_local).z)
                 for pc in np.unique(piece[rigid_waist]):
+                    if pc in held:
+                        continue
                     pm = rigid_waist & (piece == pc)
-                    if int(W[pm][0].argmax()) == th_j and float((Vw[pm, 2] >= hip_z).mean()) >= 0.90:
+                    if (int(pm.sum()) >= 200 and int(W[pm][0].argmax()) == th_j
+                            and float(Vw[pm, 2].min()) > hip_z and float(Vw[pm, 2].max()) > pelv_top):
                         W[pm] = 0.0
                         W[pm, pelv_j] = 1.0
         # Keep pieces that rode one bone rigidly in one-click rigid across repins too (e.g. mech
@@ -1369,6 +1380,8 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
         if eased_dense:
             W = clean(W, max_influences)
             rep.add(f"{eased_dense} points eased on dense submesh after cleanup ({time.time() - t0:.1f} s)")
+    if is_humanoid and not coarse:
+        _head_and_shoulder_bleed(W, Vw, rig, names, stiff, height, max_influences)
     empty = W.sum(1) == 0
     if empty.any():
         sim_set = {j for j, n in enumerate(names) if rig.data.bones[n].get("rf_mod_kind") in ("hair", "cloth")}
@@ -2267,9 +2280,9 @@ def _gown_blend(W, V, T, piece, rig, names, height, stiff):
         # Vertical blend: taper pelvis off by mid-thigh so the front skirt clears lifted thighs/knees
         # cleanly in sit and twist while keeping a smooth transition into the waistband; lower segment
         # _02 bends smoothly downward below knee_z so the hem drapes vertically over the shins.
-        mid_z = hip_z - 0.55 * (hip_z - knee_z)
-        t_pelv = _smooth((Pg[:, 2] - mid_z) / max(hip_z + 0.03 * height - mid_z, 1e-6)) ** 1.4
-        t_low = _smooth((knee_z - Pg[:, 2]) / max(0.55 * max(knee_z - ankle_z, 1e-6), 1e-6)) * 0.96
+        t_pelv = _smooth((Pg[:, 2] - knee_z) / max(hip_z + 0.03 * height - knee_z, 1e-6))
+        low_top = knee_z + 0.15 * (hip_z - knee_z)
+        t_low = _smooth((low_top - Pg[:, 2]) / max(low_top - ankle_z, 1e-6)) * 0.80
         t_up = np.maximum(1.0 - t_pelv - t_low, 0.0)
         new_w = {
             p_pelv: t_pelv,
@@ -2284,7 +2297,7 @@ def _gown_blend(W, V, T, piece, rig, names, height, stiff):
             W[gi, col_j] = (1.0 - fade_top) * W[gi, col_j] + fade_top * (mass * new_w[col_j])
         Tg = T[gown[T].any(1)]
         if len(Tg):
-            _relax(W, Tg, gown, 6, 0.5)
+            _relax(W, Tg, gown, 10, 0.5)
         return gown
 
     # Fallback when no skirt helpers exist: smooth lateral + vertical drape on pelvis/thigh/shin.
@@ -3025,6 +3038,43 @@ def _smooth(x):
     return x * x * (3 - 2 * x)
 
 
+def _head_and_shoulder_bleed(W, P, rig, names, stiff, height, max_influences=4):
+    """Strip stray `head` weight leaking onto lateral shoulder straps back into `spine_03`
+    so turning the head never pulls the collarbone or upper shoulder."""
+    col = {n: j for j, n in enumerate(names)}
+    head_j = col.get("head")
+    chest_j = col.get("spine_03")
+    if (head_j is None or chest_j is None or "head" not in rig.data.bones
+            or "upperarm.L" not in rig.data.bones or "upperarm.R" not in rig.data.bones):
+        return
+    mw = rig.matrix_world
+    hj = np.array(mw @ rig.data.bones["head"].head_local, dtype=np.float64)
+    ul = np.array(mw @ rig.data.bones["upperarm.L"].head_local, dtype=np.float64)
+    ur = np.array(mw @ rig.data.bones["upperarm.R"].head_local, dtype=np.float64)
+    sh_z = 0.5 * (ul[2] + ur[2])
+    sh_hw = max(0.5 * abs(ul[0] - ur[0]), 0.04 * height)
+    cx = 0.5 * (ul[0] + ur[0])
+    ax = np.abs(P[:, 0] - cx)
+    bleed = (
+        (~stiff)
+        & (W[:, head_j] > 0.01)
+        & (P[:, 2] < hj[2] - 0.02 * height)
+        & (P[:, 2] > sh_z - 0.08 * height)
+        & (ax > 0.45 * sh_hw)
+    )
+    if bleed.any():
+        bi = np.flatnonzero(bleed)
+        fx = _smooth((ax[bi] - 0.45 * sh_hw) / max(0.25 * sh_hw, 1e-4 * height))
+        fz = 1.0 - _smooth((P[bi, 2] - (hj[2] - 0.04 * height)) / max(0.02 * height, 1e-4 * height))
+        take = W[bi, head_j] * fx * fz
+        m = take > 1e-4
+        if m.any():
+            idx = bi[m]
+            W[idx, chest_j] += take[m]
+            W[idx, head_j] -= take[m]
+            W[idx] = clean(W[idx], max_influences)
+
+
 def _face_lite_weights(W, P, rig, names, stiff, height, T=None):
     """Assign smooth face-lite weights for `jaw` and `eyelid_upper/lower.{L,R}` from `head`.
 
@@ -3036,12 +3086,13 @@ def _face_lite_weights(W, P, rig, names, stiff, height, T=None):
         return
     mw = rig.matrix_world
     tot = W.sum(1)
-    # Exclude rigid eyeballs from face-lite skinning, but allow detachable head pieces marked stiff
-    # (e.g. KayKit hooded heads) to receive jaw & eyelid weights cleanly.
+    # Keep jaw on non-stiff head skin so rigid hair/collar/helmet pieces stay intact; allow
+    # eyelids on detachable head pieces marked stiff (e.g. KayKit hooded heads), excluding eyeballs.
     eye_cols = [col[f"eye.{s}"] for s in ("L", "R") if f"eye.{s}" in col]
     on_eye = (W[:, eye_cols].sum(1) > 0.25) if eye_cols else np.zeros(len(P), bool)
-    on_head = (~on_eye) & (tot > 1e-6) & (W[:, head_j] >= 0.5 * tot)
-    if not on_head.any():
+    on_head = (~stiff) & (tot > 1e-6) & (W[:, head_j] >= 0.5 * tot)
+    on_head_lid = (~on_eye) & (tot > 1e-6) & (W[:, head_j] >= 0.5 * tot)
+    if not on_head.any() and not on_head_lid.any():
         return
 
     jaw_j = col.get("jaw")
@@ -3132,7 +3183,7 @@ def _face_lite_weights(W, P, rig, names, stiff, height, T=None):
         scale = np.maximum(w_up + w_lo, 1.0)
         w_up /= scale
         w_lo /= scale
-        m = on_head & ((w_up > 1e-4) | (w_lo > 1e-4))
+        m = on_head_lid & ((w_up > 1e-4) | (w_lo > 1e-4))
         if m.any():
             base = W[m, head_j].copy()
             if up_j is not None:

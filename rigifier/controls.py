@@ -824,8 +824,25 @@ def _setup_pose(rig, scene, shapes, radii, height):
                 if to_pinky.length > 1e-6:
                     thumb_oppose_sign = 1.0 if tx_ax.dot(to_pinky) < 0 else -1.0
             spread_coefs = {"index": 0.34, "middle": 0.08, "ring": -0.18, "pinky": -0.44}
-            fist_converge = {"index": -0.04, "middle": 0.0, "ring": 0.04, "pinky": 0.07}
+            fist_converge = {"index": -0.05, "middle": 0.0, "ring": 0.05, "pinky": 0.09}
             fist_cascade = {"index": 0.99, "middle": 1.00, "ring": 1.01, "pinky": 1.02}
+            # Measure each finger's rest splay relative to middle_01 in its own local frame so
+            # closing into a fist adducts splayed fingers cleanly side-by-side instead of a claw.
+            mid_bn = f"middle_01.{s}"
+            mid_dir = None
+            if mid_bn in bones:
+                md = bones[mid_bn].tail_local - bones[mid_bn].head_local
+                if md.length > 1e-6:
+                    mid_dir = md.normalized()
+            rest_adduct = {}
+            for fn in ("index", "middle", "ring", "pinky"):
+                fb_n = f"{fn}_01.{s}"
+                if mid_dir is not None and fb_n in bones and fn != "middle":
+                    R_f = bones[fb_n].matrix_local.to_3x3()
+                    u_loc = R_f.inverted() @ mid_dir
+                    rest_adduct[fn] = max(-0.42, min(0.42, math.atan2(-u_loc.x, max(u_loc.y, 1e-4))))
+                else:
+                    rest_adduct[fn] = 0.0
             thumb_curl_cfg = {1: (0.58, 38.0), 2: (0.76, 52.0), 3: (0.68, 46.0)}
             finger_curl_deg = {1: 91.0, 2: 119.0, 3: 85.0}
             # Zero at fist=0.0, delays thumb wrap until fist > 0.15, reaches 1.0 at fist=1.0,
@@ -889,9 +906,9 @@ def _setup_pose(rig, scene, shapes, radii, height):
                                      "fcurl": f'pose.bones["{hand_pose}"]["{f}_curl"]'})
                         if i == 1:
                             coef = spread_sign * spread_coefs[f]
-                            conv = spread_sign * fist_converge[f]
+                            conv = rest_adduct.get(f, 0.0) + spread_sign * fist_converge[f]
                             _driver(pb[mch].driver_add("rotation_euler", 2),
-                                    f"spread * {coef:.6f} + max(fist, 0) * {conv:.6f}", rig,
+                                    f"spread * {coef:.6f} + clamp(fist, 0.0, 1.0) * {conv:.6f}", rig,
                                     {"spread": f'pose.bones["{hand_pose}"]["spread"]',
                                      "fist": f'pose.bones["{hand_pose}"]["fist"]'})
         for f in FINGER_BONES:
@@ -1100,32 +1117,32 @@ def _skirt_helpers(rig, pb):
             pb[bn].rotation_euler = (0.0, 0.0, 0.0)
 
     if "skirt_front_01" in pb:
-        _tx_drv("skirt_front_01", 0, "max(max(lx, rx), 0.0) * 1.05",
+        _tx_drv("skirt_front_01", 0, "max(max(lx, rx), 0.0) * 1.00",
                 [("lx", "thigh.L", "ROT_X"), ("rx", "thigh.R", "ROT_X")])
         _tx_drv("skirt_front_01", 2, "(max(lz, 0.0) + min(rz, 0.0)) * 0.25",
                 [("lz", "thigh.L", "ROT_Z"), ("rz", "thigh.R", "ROT_Z")])
     if "skirt_front_02" in pb and "skirt_front_01" in pb:
-        _tx_drv("skirt_front_02", 0, "-px * 0.96", [("px", "skirt_front_01", "ROT_X")])
+        _tx_drv("skirt_front_02", 0, "-px * 0.88", [("px", "skirt_front_01", "ROT_X")])
     if "skirt_back_01" in pb:
-        _tx_drv("skirt_back_01", 0, "min(min(lx, rx), 0.0) * 0.95",
+        _tx_drv("skirt_back_01", 0, "max(max(lx, rx), 0.0) * 0.35 + min(min(lx, rx), 0.0) * 0.90",
                 [("lx", "thigh.L", "ROT_X"), ("rx", "thigh.R", "ROT_X")])
         _tx_drv("skirt_back_01", 2, "(max(lz, 0.0) + min(rz, 0.0)) * 0.25",
                 [("lz", "thigh.L", "ROT_Z"), ("rz", "thigh.R", "ROT_Z")])
     if "skirt_back_02" in pb and "skirt_back_01" in pb:
-        _tx_drv("skirt_back_02", 0, "-px * 0.50", [("px", "skirt_back_01", "ROT_X")])
+        _tx_drv("skirt_back_02", 0, "-px * 0.65", [("px", "skirt_back_01", "ROT_X")])
     if "skirt_side_01.L" in pb:
-        _tx_drv("skirt_side_01.L", 0, "max(max(lx, 0.0) * 0.90, max(rx, 0.0) * 0.15)",
+        _tx_drv("skirt_side_01.L", 0, "max(max(lx, 0.0) * 0.92, max(rx, 0.0) * 0.44)",
                 [("lx", "thigh.L", "ROT_X"), ("rx", "thigh.R", "ROT_X")])
-        _tx_drv("skirt_side_01.L", 2, "max(lz, 0.0) * 0.95", [("lz", "thigh.L", "ROT_Z")])
+        _tx_drv("skirt_side_01.L", 2, "max(lz, 0.0) * 0.94", [("lz", "thigh.L", "ROT_Z")])
     if "skirt_side_02.L" in pb and "skirt_side_01.L" in pb:
-        _tx_drv("skirt_side_02.L", 0, "-px * 1.05", [("px", "skirt_side_01.L", "ROT_X")])
+        _tx_drv("skirt_side_02.L", 0, "-px * 0.85", [("px", "skirt_side_01.L", "ROT_X")])
         _tx_drv("skirt_side_02.L", 2, "-pz * 0.20", [("pz", "skirt_side_01.L", "ROT_Z")])
     if "skirt_side_01.R" in pb:
-        _tx_drv("skirt_side_01.R", 0, "max(max(rx, 0.0) * 0.90, max(lx, 0.0) * 0.15)",
+        _tx_drv("skirt_side_01.R", 0, "max(max(rx, 0.0) * 0.92, max(lx, 0.0) * 0.44)",
                 [("rx", "thigh.R", "ROT_X"), ("lx", "thigh.L", "ROT_X")])
-        _tx_drv("skirt_side_01.R", 2, "min(rz, 0.0) * 0.95", [("rz", "thigh.R", "ROT_Z")])
+        _tx_drv("skirt_side_01.R", 2, "min(rz, 0.0) * 0.94", [("rz", "thigh.R", "ROT_Z")])
     if "skirt_side_02.R" in pb and "skirt_side_01.R" in pb:
-        _tx_drv("skirt_side_02.R", 0, "-px * 1.05", [("px", "skirt_side_01.R", "ROT_X")])
+        _tx_drv("skirt_side_02.R", 0, "-px * 0.85", [("px", "skirt_side_01.R", "ROT_X")])
         _tx_drv("skirt_side_02.R", 2, "-pz * 0.20", [("pz", "skirt_side_01.R", "ROT_Z")])
 
 

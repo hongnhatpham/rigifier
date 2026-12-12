@@ -365,22 +365,43 @@ def suite_a_real_humanoids():
             }
             if mp_imgs:
                 multipose_rows.append(bl._row(mp_imgs))
-            # Open-shell gown clearance check: verify front skirt helpers actually move with the
-            # thighs in sit/twist and the front skirt stays clear of the lifted knee (since
-            # measure.Pierce excludes open shells).
+            # Open-shell gown clearance check: verify front skirt helpers actively lift with the
+            # thighs in sit/twist AND the actual deformed front-skirt mesh covers the lifted knee
+            # (since measure.Pierce excludes open shells).
             skirt_clear_ok = None
             if "skirt_front_01" in pb and "thigh.L" in pb:
                 skirt_clear_ok = True
+                skirt_metrics = {}
+                sf1_vg = body_m.vertex_groups.get("skirt_front_01")
+                sf2_vg = body_m.vertex_groups.get("skirt_front_02")
+                sf_vs = [
+                    v.index for v in body_m.data.vertices
+                    if any((sf1_vg and g.group == sf1_vg.index and g.weight > 0.25)
+                           or (sf2_vg and g.group == sf2_vg.index and g.weight > 0.25) for g in v.groups)
+                ]
                 for ptag in ("sit", "twist"):
                     measure.apply_pose(rig, ptag)
                     bpy.context.view_layer.update()
                     sf1_deg = _bone_turn_deg(rig, "skirt_front_01")
                     knee_p = np.array(rig.matrix_world @ pb["thigh.L"].tail)
                     sf1_tail = np.array(rig.matrix_world @ pb["skirt_front_01"].tail)
-                    # Skirt front must actively lift (>= 45 deg) and clear in front of the knee (-Y).
-                    if sf1_deg < 45.0 or sf1_tail[1] > knee_p[1] + 0.01 * h:
+                    pts_sk = _body_pts_a()
+                    mesh_front_clear = True
+                    clear_pct_h = None
+                    if sf_vs:
+                        sk_y_min = float(pts_sk[sf_vs, 1].min())
+                        knee_y = float(knee_p[1])
+                        mesh_front_clear = bool(sk_y_min <= knee_y + 0.015 * h)
+                        clear_pct_h = round((knee_y - sk_y_min) / max(h, 1e-4) * 100.0, 2)
+                    skirt_metrics[ptag] = {
+                        "sf1_deg": float(sf1_deg),
+                        "mesh_front_clear": mesh_front_clear,
+                        "front_margin_pct_h": clear_pct_h,
+                    }
+                    if sf1_deg < 45.0 or sf1_tail[1] > knee_p[1] + 0.01 * h or not mesh_front_clear:
                         skirt_clear_ok = False
                 pose_stretch["skirt_clear_ok"] = skirt_clear_ok
+                pose_stretch["skirt_clearance"] = skirt_metrics
             measure.apply_pose(rig, "rest")
             rig.update_tag()
             bpy.context.view_layer.update()
