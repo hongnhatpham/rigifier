@@ -126,7 +126,9 @@ def _minimize(base, patches):
                     loss += .13**2 * np.log1p(r).sum()
                     factor = (1 / (1 + r))[:, None, None]
                 else:
-                    loss += factor * np.sum(error**2)
+                    loss += np.sum(factor * error**2)
+                    if np.ndim(factor):
+                        factor = factor[:, None, None]
                 jac = np.einsum("nijk,nik->nij", effect[indices], derivatives)
                 rows = points[indices].ravel()
                 np.add.at(grad, rows, (factor * jac * error[:, None, None]).reshape(-1, x.shape[1]))
@@ -138,8 +140,10 @@ def _minimize(base, patches):
             add(pairs[active], g[active], excess[active], None)
             now, g = _area(X, faces, True)
             active = now < .47 * area
+            # Losing a broad panel costs more than pinching one tiny triangle in a sculpt.
+            size = np.clip(area[active] / fit.EDGE**2, 1., 7.)
             add(faces[active], g[active] / area[active, None, None],
-                np.minimum(now[active] / area[active] - .37, 0), 3.25)
+                np.minimum(now[active] / area[active] - .37, 0), 3.25 * size)
             d = X[edges[:, 0]] - X[edges[:, 1]]
             active = _length(d) > 1.75 * span
             u = _unit(d[active]) / span[active, None]
@@ -149,11 +153,14 @@ def _minimize(base, patches):
     x = np.zeros_like(base[:, 1:])
     loss, direction = energy(x)
     step = .4
-    cap = .09
+    # A closing face may need more travel than a surface that only creased.
+    cap = np.full((len(base), 1), .09)
+    for points, initial, _, _, faces, _, _, area, _ in patches:
+        cap[points[faces[_area(initial, faces) < .32 * area]]] = .18
     for _ in range(16):
         for _ in range(5):
             trial = np.clip(x - step * direction, np.maximum(-cap, -base[:, 1:]), cap)
-            trial *= (cap / np.maximum(cap, abs(trial.sum(axis=1))))[:, None]
+            trial *= cap / np.maximum(cap, abs(trial.sum(axis=1, keepdims=True)))
             score, delta = energy(trial)
             if score < loss:
                 break

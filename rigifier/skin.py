@@ -1425,7 +1425,7 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
                 plan["hinged"] = True
                 rep.add("Panels attached to mechanical hinges")
     if is_humanoid and not mechanical:
-        from . import folds, seams, surface
+        from . import folds, hinges, seams, surface
         if len(Vw) <= 60000:
             eased = surface.finish(W, rig, names, plan, ~stiff & ~plated & ~gown, height, max_influences)
             if eased:
@@ -1447,6 +1447,7 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
             folds.ease(Vw, Tw, W, rig, names, height, patch & ~protected & ~stiff & ~plated)
         if not only_near and len(Vw) <= 60000:
             seams.fasten(Vw, Tw, W, rig, names, piece, height, ~plated & ~gown, max_influences, parts, inv)
+            hinges.shoulders(W, rig, names, Vw, piece)
     _trace("clean", W)
 
     # 6. Write each object's vertex groups. Without modifiers that change the vertex count the

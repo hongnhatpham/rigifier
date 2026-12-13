@@ -732,12 +732,74 @@ def _cap_influences(W, k):
     return out
 
 
+def _planted_leg(rig, side, values):
+    """Solve the control rig's knee hinge in the plane defined by the ankle and pole."""
+    from mathutils import Matrix, Vector
+    from . import controls
+
+    lower = rig.pose.bones.get("mch_shin_ik." + side)
+    if not lower or not (lower.lock_ik_y and lower.lock_ik_z):
+        return
+    ik = next((c for c in lower.constraints if c.type == "IK" and c.pole_target == rig), None)
+    bones = rig.data.bones
+    if not ik or ik.pole_subtarget not in bones:
+        return
+    top, bottom = lower.parent.bone, lower.bone
+    thigh, shin, foot = [b.matrix_local.to_3x3() for b in (top, bottom, bones["foot." + side])]
+    pole = bones[ik.pole_subtarget].head_local
+    u, v = top.tail_local - top.head_local, bottom.tail_local - bottom.head_local
+    hips = bones["c_hips"].matrix_local.to_3x3() @ values["c_hips"][1] if "c_hips" in values else Vector()
+    target = u + v - hips
+    ctl = "c_foot_ik." + side
+    if ctl in values:
+        basis = bones[ctl].matrix_local.to_3x3()
+        channel, value = values[ctl]
+        if channel == "rot":
+            change = foot.transposed() @ basis
+            return np.eye(3), np.eye(3), np.array(change @ value.to_matrix() @ change.transposed())
+        target += basis @ value
+
+    # A sideways knee offset stays constant as the shin rotates about its local X.
+    way, straight, fold = controls._rest_fold(top, bottom, pole)
+    if rig.get("rf_bend_back", {}).get("leg." + side):
+        way, fold = -way, -fold
+    den = 2 * (shin.transposed() @ u).yz.length * bottom.length
+    if den < 1e-12 or target.length < 1e-9:
+        return
+    cosine = (target.length_squared - u.length_squared - v.length_squared) / den
+    angle = straight + way * np.arccos(np.clip(cosine, -1., 1.))
+    angle = float(np.clip(angle, lower.ik_min_x, lower.ik_max_x))
+
+    def frame(x, y):
+        y = y.normalized()
+        z = x.cross(y).normalized()
+        return Matrix([y.cross(z), y, z]).transposed()
+
+    # Blender aims at the pole before the knee folds. Carry that orientation along the bend.
+    start = (straight if fold < 0 else 0.) + way * controls.PREBEND
+    axis = thigh @ Matrix.Rotation(-ik.pole_angle, 3, 'Y').col[0]
+    for step, theta in enumerate(np.linspace(start, angle, 17)):
+        turn = Matrix.Rotation(float(theta), 3, 'X')
+        bend = shin @ turn @ shin.transposed()
+        direction = (u + bend @ v).normalized()
+        if step == 0:
+            reach = frame(pole - top.head_local - hips, target) @ frame(axis, direction).transposed()
+        else:
+            reach = reach @ direction.rotation_difference(previous).to_matrix()
+        previous = direction
+    if reach.determinant() < .99:
+        return
+    return (np.array(thigh.transposed() @ reach @ thigh), np.array(turn),
+            np.array(foot.transposed() @ (reach @ bend).transposed() @ foot))
+
+
 def compound_poses(sk, rig):
     """Play the inspection poses on the rest skeleton without touching the artist's timeline."""
     from . import motion
     for kind in motion.TEST_POSES:
         pose = {}
-        for control, (channel, value) in motion._pose(rig, kind).items():
+        values = motion._pose(rig, kind)
+        for control, (channel, value) in values.items():
             name = control.removeprefix("c_").replace("_fk.", ".")
             if channel == "rot" and name in sk.index:
                 pose[sk.index[name]] = np.array(value.to_matrix())
@@ -745,7 +807,13 @@ def compound_poses(sk, rig):
             twist = sk.role.get(f"forearm_twist.{side}")
             if kind == "reach" and twist is not None:
                 pose[twist] = _rotation(1, np.radians(sign * 40))
-            # Approximate the planted leg's IK bend with local rotations.
+            if kind in ("squat", "twist"):
+                angles = _planted_leg(rig, side, values)
+                if angles is not None:
+                    for key, rot in zip(("thigh.", "shin.", "foot."), angles):
+                        pose[sk.role[key + side]] = rot
+                    continue
+            # A free knee has no fixed axis to solve around.
             if kind == "squat" or (kind == "twist" and side == "L"):
                 hip, knee = (50, 100) if kind == "squat" else (70, 110)
                 for bone, angle, direction in (("thigh", hip, FRONT), ("shin", knee, BACK),

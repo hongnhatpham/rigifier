@@ -193,7 +193,7 @@ def _relax(W, base, group, fixed, P, edges, S, patch, limit):
     W[patch] = base[group[patch]]
 
 
-def fasten(V, T, W, rig, names, piece, height, active, limit, parts, inv):
+def fasten(V, T, W, rig, names, piece, height, active, limit, parts, inv, pairs=None):
     """Couple touching pieces only where the currently edited surface would pull apart."""
     if not len(T) or piece.min() == piece.max() or not active.any():
         return
@@ -211,7 +211,8 @@ def fasten(V, T, W, rig, names, piece, height, active, limit, parts, inv):
     np.logical_and.at(hard, label, W[np.arange(n), owners[label]] > .98)
     rigid = hard[label]
     overlaps = list(_overlaps(P, T, label, lo, hi, size, active))
-    pairs = contacts(P, label, .0011)
+    if pairs is None:
+        pairs = contacts(P, label, .0011)
     a, b = pairs.T
     pairs = pairs[(active[a] | active[b]) & (np.minimum(W[a], W[b]).sum(1) > .004)]
     original = W.copy()

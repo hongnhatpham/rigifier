@@ -1,10 +1,58 @@
-"""Mechanical elbow and knee pivots shared by two separate rigid shells."""
+"""Rigid assemblies with rotating sockets or shared hinge edges."""
 
 from __future__ import annotations
 
 import numpy as np
 
 from . import detect
+
+
+def shoulders(W, rig, names, V, piece):
+    """Recognize paired ball-and-socket shoulders on articulated figures."""
+    if len(np.unique(piece)) < 5:
+        return
+    cols = {name: j for j, name in enumerate(names)}
+    attachments = []
+    for side in "LR":
+        arm = cols.get("upperarm." + side)
+        shoulder = cols.get("clavicle." + side)
+        if arm is None or shoulder is None:
+            return
+        bone = rig.data.bones[names[arm]]
+        h, e = np.array([rig.matrix_world @ p for p in (bone.head_local, bone.tail_local)])
+        length = np.linalg.norm(e - h)
+        if length < 1e-9:
+            return
+        ids = [cols[n + "." + side] for n in ("upperarm", "upperarm_swing", "upperarm_twist")
+               if n + "." + side in cols]
+        mass = W[:, ids].sum(1)
+        socket, shaft = [], []
+        for k in np.unique(piece[mass > .1]):
+            rows = np.flatnonzero(piece == k)
+            if len(rows) < 12 or (mass[rows] + W[rows, shoulder]).min() < .95:
+                continue
+            P = (V[rows] - h) / length
+            centre = (P.max(0) + P.min(0)) / 2
+            span = np.ptp(P, axis=0)
+            if span.min() < 1e-5:
+                continue
+            along = P @ ((e - h) / length)
+            if span.min() > .64 * span.max():
+                radius = np.linalg.norm(2 * (P - centre) / span, axis=1)
+                if np.linalg.norm(centre) < .4 and span.min() > .15 and radius.std() < .2:
+                    socket.append(rows)
+            elif (mass[rows].mean() > .55 and along.min() < .4 and
+                  .7 < along.max() < 1.4 and np.ptp(along) > .6):
+                shaft.append(rows)
+        if len(socket) != 1 or len(shaft) != 1:
+            return
+        # Only split an assembly that already spans the clavicle and arm.
+        if W[np.r_[socket[0], shaft[0]], shoulder].max() < .05:
+            return
+        attachments.extend(((socket[0], shoulder), (shaft[0], arm)))
+    for rows, j in attachments:
+        W[rows] = 0
+        W[rows, j] = 1
 
 
 def _axes(V, piece, centres, height):

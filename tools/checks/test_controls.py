@@ -8,7 +8,7 @@ import bpy
 from mathutils import Quaternion, Vector
 import numpy as np
 
-from rigifier import pipeline
+from rigifier import fit, motion, pipeline
 
 
 class TestControls(unittest.TestCase):
@@ -36,6 +36,33 @@ class TestControls(unittest.TestCase):
     def arm(self, side="L"):
         return np.array([[p.head, p.tail, p.head + p.x_axis * p.length] for p in
                          (self.pb[f"{n}.{side}"] for n in ("clavicle", "upperarm", "forearm", "hand"))])
+
+    def test_planted_leg_predictions(self):
+        ctx, rig = bpy.context, self.rig
+        pipeline.edit_joints(ctx, rig)
+        rig.data.use_mirror_x = False
+        rig.data.edit_bones["shin.L"].head.x += .016 * self.h
+        pipeline.apply_joints(ctx, rig)
+        sk = fit.Skeleton(rig)
+        try:
+            for kind in ("squat", "twist"):
+                values = motion._pose(rig, kind)
+                pose = {}
+                for side in "LR":
+                    turn = fit._planted_leg(rig, side, values)
+                    for key, rot in zip(("thigh.", "shin.", "foot."), turn):
+                        pose[sk.index[key + side]] = rot
+                predicted = sk.skinning(pose)
+                motion.hold(ctx, rig, kind)
+                shift = np.array(rig.matrix_world @ rig.pose.bones["pelvis"].head) - sk.head[sk.index["pelvis"]]
+                for side in "LR":
+                    for bone in ("thigh.", "shin.", "foot."):
+                        i = sk.index[bone + side]
+                        end = (predicted[i] @ np.r_[sk.tail[i], 1])[:3] + shift
+                        actual = np.array(rig.matrix_world @ rig.pose.bones[bone + side].tail)
+                        self.assertLess(np.linalg.norm(end - actual), .0001 * self.h, (kind, bone, side))
+        finally:
+            motion.stop(ctx, rig)
 
     def test_pole_spaces(self):
         self.pb["c_hips"].location.z = -.075

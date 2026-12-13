@@ -534,18 +534,30 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
             surface.waistband(W, Vw, Tw, rig, names, piece, ~stiff, np.unique(piece[layer_mask]))
             limit()
         changed = np.abs(W - W_base_w).sum(1) > 1e-5
+        # An unchanged blend can still fold around the new pivot.
+        extra = np.zeros(len(W), bool)
+        if len(W) <= 60000:
+            pivots = np.linalg.norm(new_h - old_h, axis=1) + np.linalg.norm(new_t - old_t, axis=1)
+            extra = (np.count_nonzero(W, axis=1) > 1) & (W[:, pivots > .001 * H].sum(1) > .25)
         if changed.any():
             zone = skin._rings(Tw, changed, 6, edges) & ~stiff
             fit.untear(Vw, Tw, W, rig, names, zone, tear=2.82, min_len=0.0036 * H,
                        max_influences=max_influences, allow_collapse=True, final=True)
             limit()
-            patch = skin._rings(Tw, changed, 3, edges) & ~stiff
+        if changed.any() or extra.any():
+            patch = (skin._rings(Tw, changed, 3, edges) | extra) & ~stiff
             protected = np.concatenate([edit.paint[ob.name] for ob, _, _ in parts_list])
             patch[inv[protected]] = False
-            folds.ease(Vw, Tw, W, rig, names, H, patch)
+            movable = patch.copy()
+            if len(Vw) <= 60000:
+                pairs = seams.contacts(Vw / H, piece, .0011)
+                a, b = pairs.T
+                shared = np.abs(W[a] - W[b]).sum(1) < .005
+                movable[pairs[shared]] = False
+            folds.ease(Vw, Tw, W, rig, names, H, movable)
             limit()
             if len(Vw) <= 60000:
-                seams.fasten(Vw, Tw, W, rig, names, piece, H, patch, max_influences, parts_list, inv)
+                seams.fasten(Vw, Tw, W, rig, names, piece, H, patch, max_influences, parts_list, inv, pairs)
 
     moved = (W != W_base_w).any(1)
     for ob, off, count in parts_list:
