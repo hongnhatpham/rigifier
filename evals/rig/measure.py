@@ -1412,9 +1412,10 @@ def main():
             o.data.name = f"mesh{i:02d}"
         bpy.data.orphans_purge(do_local_ids=True, do_linked_ids=True, do_recursive=True)
         import tempfile
-        neutral = os.path.join(tempfile.mkdtemp(), "character.blend")
-        bpy.ops.wm.save_as_mainfile(filepath=neutral)
-        bpy.ops.wm.open_mainfile(filepath=neutral, load_ui=False)
+        with tempfile.TemporaryDirectory() as folder:
+            neutral = os.path.join(folder, "character.blend")
+            bpy.ops.wm.save_as_mainfile(filepath=neutral)
+            bpy.ops.wm.open_mainfile(filepath=neutral, load_ui=False)
         meshes = [bpy.data.objects[f"mesh{i:02d}"] for i in range(len(meshes))]
         counts = {o.name: len(o.data.vertices) for o in meshes}
         before = meshes[0].matrix_world.copy()
