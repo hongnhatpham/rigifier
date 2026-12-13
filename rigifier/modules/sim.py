@@ -842,7 +842,11 @@ def ensure_body_collider(context, rig, meshes) -> Any:
                     idx_to_bone[vg.index] = target
 
         if idx_to_bone:
+            # A cloth or hair vertex blended into its attachment must not inflate the body's collider.
+            simulated = {vg.index for vg in ob.vertex_groups if vg.name in sim_bones}
             for v in me.vertices:
+                if simulated and any(g.group in simulated and g.weight > 1e-4 for g in v.groups):
+                    continue
                 best_b = None
                 best_w = 0.0
                 sums: dict[str, float] = {}

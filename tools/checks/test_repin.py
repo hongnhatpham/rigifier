@@ -11,6 +11,7 @@ from mathutils import Matrix, Vector
 
 from dev import DATA
 from rigifier import folds, parts, pipeline, skin, snap
+from rigifier.modules import base, sim
 
 
 def character():
@@ -217,6 +218,26 @@ class TestEditing(unittest.TestCase):
                 p = rig.pose.bones[f"tail_{i:02d}"]
                 self.assertLess((p.tail - p.bone.tail_local).length, .0001)
             rig.location.x += .4
+
+    def test_cape_is_not_part_of_the_body_collider(self):
+        rig, _ = character()
+        rig.data.bones["hand.L"][base.MOD_KIND] = "cloth"
+        bpy.ops.mesh.primitive_cube_add(size=.2)
+        mesh = bpy.context.object
+        body = mesh.vertex_groups.new(name="spine_02")
+        cape = mesh.vertex_groups.new(name="hand.L")
+        body.add([0, 1, 2, 3], 1., "REPLACE")
+        body.add([4, 5, 6, 7], .75, "REPLACE")
+        cape.add([4, 5, 6, 7], .25, "REPLACE")
+
+        def collider():
+            shell = sim.ensure_body_collider(bpy.context, rig, [mesh])
+            return np.array([v.co for v in shell.data.vertices])
+
+        before = collider()
+        for vertex in list(mesh.data.vertices)[4:]:
+            vertex.co.z += 1
+        np.testing.assert_array_equal(collider(), before)
 
     def test_parts(self):
         rig, body = character()
