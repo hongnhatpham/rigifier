@@ -1519,6 +1519,11 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
             hinges.shoulders(W, rig, names, Vw, piece)
         if gown.any():
             drape(W, Vw, Tw, piece, rig, names, height, gown, ~stiff & ~plated, max_influences)
+        if rig.get("rf_sockets") and not only_near and not skinless:
+            from . import parts as modules
+            if (not modules.load(rig) and all(rig.data.bones[n].get(ROLE) for n in names)
+                    and hinges.bind_sockets(W, rig, names, Vw, Tw, piece, height)):
+                rep.add("Rigid assemblies attached at ball joints")
     _trace("clean", W)
 
     # 6. Write each object's vertex groups. Without modifiers that change the vertex count the

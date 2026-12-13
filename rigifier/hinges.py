@@ -7,6 +7,138 @@ import numpy as np
 from . import detect
 
 
+def sockets(V, T, piece, cx, ankle, shoulder, height):
+    """Find an articulated pelvis, two thighs and two shins by removing their ball joints."""
+    if piece is None or height <= 0:
+        return
+    ids, part, count = np.unique(piece, return_inverse=True, return_counts=True)
+    n = len(ids)
+    if n < 9 or n > 3000 or (count >= 20).sum() < 4:
+        return
+    origin = np.array([cx, 0, V[:, 2].min()])
+    P = (V - origin) / height
+    lo = np.full((n, 3), np.inf)
+    hi = -lo.copy()
+    np.minimum.at(lo, part, P)
+    np.maximum.at(hi, part, P)
+    c, span = (hi + lo) / 2, hi - lo
+    size = span.max(1)
+    roundish = (count >= 20) & (span.min(1) > .85 * size) & (size > .03) & (size < .18)
+    if roundish.sum() < 4 or span[:, 2].max() > .36:
+        return
+    r = np.linalg.norm(P - c[part], axis=1)
+    radius = np.bincount(part, r) / count
+    variance = np.bincount(part, (r - radius[part]) ** 2) / count
+    balls = np.flatnonzero(roundish & (variance < (.04 * radius) ** 2))
+    pairs = []
+    for i in balls:
+        if not (.02 < c[i, 0] < .25 and .12 < c[i, 2] < .65):
+            continue
+        twin = balls[(abs(size[balls] - size[i]) < .1 * size[i]) &
+                     (np.linalg.norm(c[balls] - c[i] * [-1, 1, 1], axis=1) < .1 * size[i])]
+        if len(twin) == 1:
+            pairs.append((i, twin[0]))
+    if len(pairs) != 2:
+        return
+    hips, knees = sorted(pairs, key=lambda p: -c[p[0], 2])
+    leg = c[hips[0]] - c[knees[0]]
+    if not (.12 < leg[2] < .36 and np.linalg.norm(leg[:2]) < .55 * leg[2]):
+        return
+
+    from mathutils.bvhtree import BVHTree
+    from . import skin
+    tree = BVHTree.FromPolygons(P.tolist(), T.tolist(), all_triangles=True)
+    hits = np.asarray(tree.overlap(tree), int).reshape(-1, 2)
+    a, b = part[T[hits, 0]].T
+    links = np.unique(np.sort(np.column_stack((a, b))[a != b], axis=1), axis=0)
+    top = c[hips[0], 2] + size[hips[0]]
+    lower = (c[:, 2] > (ankle - origin[2]) / height) & (c[:, 2] < top) & (hi[:, 2] < top + .055)
+    edges = links[lower[links].all(1)]
+    pivots = hips + knees
+    group = skin._groups(n, edges[~np.isin(edges, pivots).any(1)])
+    adjacent = {}
+    for i in pivots:
+        near = edges[(edges == i).any(1)]
+        for g in np.unique(group[near[near != i]]):
+            adjacent.setdefault(g, set()).add(i)
+    targets = {frozenset(hips): "pelvis"}
+    joints = {}
+    for side, hip, knee in zip("LR", hips, knees):
+        targets[frozenset((hip, knee))] = "thigh." + side
+        targets[frozenset((knee,))] = "shin." + side
+        joints["hip." + side] = c[hip] * height + origin
+        joints["knee." + side] = c[knee] * height + origin
+    mounts = {}
+    for g, touching in adjacent.items():
+        name = targets.get(frozenset(touching))
+        if not name:
+            continue
+        members = np.flatnonzero(group == g)
+        if len(touching) == 1 and lo[members, 2].min() > c[next(iter(touching)), 2] - .08:
+            continue
+        if name in mounts:
+            return
+        mounts[name] = members.tolist()
+    if len(mounts) != len(targets):
+        return
+    mounts["pelvis"].extend(hips)
+    for side, knee in zip("LR", knees):
+        mounts["thigh." + side].append(knee)
+
+    # A neck socket must actually separate the head from the torso.
+    for i in balls:
+        if abs(c[i, 0]) > .1 * size[i] or c[i, 2] <= (shoulder - origin[2]) / height:
+            continue
+        near = (links == i).any(1)
+        cut = skin._groups(n, links[~near])
+        touching = links[near]
+        groups = np.unique(cut[touching[touching != i]])
+        if len(groups) != 2:
+            continue
+        head, trunk = sorted(groups, key=lambda g: -lo[cut == g, 2].min())
+        if (lo[cut == head, 2].min() < c[i, 2] - size[i] or hi[cut == head, 2].max() < .96
+                or not np.all(cut[list(hips)] == trunk)):
+            continue
+        joints["head"] = c[i] * height + origin
+        joints["neck"] = joints["head"] - [0, 0, size[i] * height / 2]
+        mounts["head"] = [i, *np.flatnonzero(cut == head)]
+        break
+    return joints, mounts, part, links
+
+
+def bind_sockets(W, rig, names, V, T, piece, height):
+    """Keep each casing and its fasteners rigid, with the socket on the parent link."""
+    from . import seams, skin
+    bones = rig.data.bones
+    if not {"pelvis", "foot.L", "upperarm.L"} <= set(names):
+        return False
+    inv = np.asarray(rig.matrix_world.inverted())
+    P = V @ inv[:3, :3].T + inv[:3, 3]
+    found = sockets(P, T, piece, bones["pelvis"].head_local.x, bones["foot.L"].head_local.z,
+                    bones["upperarm.L"].head_local.z, height)
+    if not found:
+        return False
+    _, mounts, part, links = found
+    if not mounts.keys() <= set(names):
+        return False
+    if "head" in mounts:
+        n = int(part.max()) + 1
+        loose = np.bincount(links.ravel(), minlength=n) == 1
+        contacts = part[seams.contacts(P / height, part, .0011)]
+        groups = skin._groups(n, np.vstack((contacts, links[loose[links].any(1)])))
+        votes = np.zeros((groups.max() + 1, len(names)))
+        np.add.at(votes, groups[part], W)
+        connected = skin._groups(n, links)
+        rows = connected[part] == connected[mounts["head"][0]]
+        W[rows] = 0
+        W[rows, votes.argmax(1)[groups[part[rows]]]] = 1
+    for name, members in mounts.items():
+        rows = np.isin(part, members)
+        W[rows] = 0
+        W[rows, names.index(name)] = 1
+    return True
+
+
 def shoulders(W, rig, names, V, piece):
     """Recognize paired ball-and-socket shoulders on articulated figures."""
     if len(np.unique(piece)) < 5:

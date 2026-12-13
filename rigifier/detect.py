@@ -556,7 +556,8 @@ def detect(V, T, fingers=True):
     V, T = np.asarray(V, np.float64), np.asarray(T, np.int64)
     all_v, all_t = V, T
     full_height = float(V[:, 2].max() - V[:, 2].min()) if len(V) else 0.0
-    lab = _pieces(V, T, 1e-5 * full_height)[T[:, 0]] if full_height > 0 and len(T) else None
+    piece = _pieces(V, T, 1e-5 * full_height) if full_height > 0 and len(T) else None
+    lab = piece[T[:, 0]] if piece is not None else None
     props = _props(V, T, lab)
     hat = _hat(V, T, lab)
     if hat is not None:
@@ -977,6 +978,16 @@ def detect(V, T, fingers=True):
 
     from . import hinges
     hinged = headless and not no_arms and hinges.locate(all_v, all_t, J, full_height)
+    assembly = None if hinged or no_arms else hinges.sockets(
+        all_v, all_t, piece, cx, J["ankle.L"][2], J["shoulder.L"][2], full_height)
+    helmet = assembly is not None and "head" in assembly[0]
+    if assembly:
+        centres = assembly[0]
+        for name in ("hip", "knee"):
+            mid = (centres[name + ".L"] + _mirror(centres[name + ".R"], cx)) / 2
+            J[name + ".L"], J[name + ".R"] = mid, _mirror(mid, cx)
+        if helmet:
+            neck_base_z, head_z = centres["neck"][2], centres["head"][2]
 
     # Spine, from the hips to the base of the neck.
     hip_z = float(J["hip.L"][2])
@@ -995,6 +1006,8 @@ def detect(V, T, fingers=True):
     neck_hw = 0.4 * (neck_r[1] - neck_r[0] + 1) * vs if neck_r else 0.03 * H
     sp = b.yspan(cx - neck_hw, cx + neck_hw, neck_z - vs, neck_z + vs)
     neck_y = 0.5 * (sp[0] + sp[1]) if sp else J["neck"][1]
+    if helmet:
+        J["neck"][1] = neck_y = centres["head"][1]
     J["head"] = np.array([cx, neck_y, head_z])
     J["head_top"] = np.array([cx, neck_y, top_z])
     J["root"] = np.array([cx, J["hips"][1], b.zmin])
@@ -1008,10 +1021,11 @@ def detect(V, T, fingers=True):
         z = min(z, s[2] + math.tan(math.radians(25)) * abs(s[0] - x))
         J["clavicle." + side] = np.array([x, torso_y(z, 0.4), z])
 
-    eyes = _eyes(b, cx, J["head"][2], top_z)
-    if eyes:
-        J.update(eyes)
-    J.update(_face_lite(b, cx, J))
+    if not helmet:
+        eyes = _eyes(b, cx, J["head"][2], top_z)
+        if eyes:
+            J.update(eyes)
+        J.update(_face_lite(b, cx, J))
     J.update(_skirt_helpers(b, cx, J))
 
     # Facing: toes should stick out further in front of the shin than the heel does behind it (from
@@ -1038,6 +1052,7 @@ def detect(V, T, fingers=True):
         "warnings": b.warnings,
         "legs_apart": bool(legs_apart),
         "hinges": bool(hinged),
+        "sockets": bool(assembly),
         "trousers": trouser_hip is not None,
         "seat_z": float(np.mean([side_joints[s]["_trunk_z"] for s in ("L", "R")])),
         "facing_back": bool(facing_back),

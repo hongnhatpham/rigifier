@@ -257,6 +257,7 @@ def rig_character(context, objects, fingers=True, max_influences=4, review=False
     rig["rf_height"] = float(info["height"])
     rig["rf_floor"] = float(V[:, 2].min())
     rig["rf_hinges"] = info.get("hinges", False)
+    rig["rf_sockets"] = info.get("sockets", False)
     rig["rf_trousers"] = info.get("trousers", False)
     rig["rf_seat_z"] = info["seat_z"]
     rig["rf_no_arms"] = int(not info.get("arms", True))  # stub arm bones that skinning leaves out
