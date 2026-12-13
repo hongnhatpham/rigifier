@@ -8,6 +8,71 @@ from mathutils.kdtree import KDTree
 
 from . import fit, skin
 
+OVERLAP = .009  # search radius as a share of character height
+
+
+def _overlaps(P, T, piece, lo, hi, size, active):
+    """Find two open surfaces that cover each other's rims, even between vertices."""
+    border = skin.borders(len(P), T)
+    sheets = (np.bincount(piece[border], minlength=len(size)) >= 8) & (size > .12)
+    if sheets.sum() < 2:
+        return
+    normals = skin.normals(P, T)
+    spans = {}
+    for k in np.flatnonzero(sheets):
+        near = active & sheets[piece] & (piece != k)
+        near &= (P > lo[k] - OVERLAP).all(1) & (P < hi[k] + OVERLAP).all(1)
+        if (near & border).sum() < 8:
+            continue
+        faces = T[piece[T[:, 0]] == k]
+        ids, local = np.unique(faces, return_inverse=True)
+        tree = BVHTree.FromPolygons(P[ids].tolist(), local.reshape(-1, 3).tolist(), all_triangles=True)
+        hits = [(i, q, f, d) for i in np.flatnonzero(near)
+                for q, _, f, d in [tree.find_nearest(P[i], OVERLAP)] if q is not None]
+        if len(hits) < 8:
+            continue
+        i, q, j, d = map(np.asarray, zip(*hits))
+        f = faces[j]
+        bary = skin._barycentric(q, *P[f].transpose(1, 0, 2))
+        # The inside of a lowered arm faces the shirt, the skin it covers faces out with it.
+        facing = np.einsum("ij,ijk,ik->i", bary, normals[f], normals[i])
+        rim = border[i] & (d < OVERLAP / 2)
+        for a in np.unique(piece[i[rim]]):
+            own = piece[i] == a
+            edge = i[rim & own]
+            keep = own & (facing > 0)
+            if len(edge) < 8 or np.linalg.norm(np.ptp(P[edge], axis=0)) < .05 or keep.sum() < 8:
+                continue
+            spans[a, k] = i[keep], f[keep], bary[keep], d[keep]
+            if (k, a) in spans:
+                yield tuple(map(np.concatenate, zip(spans[a, k], spans[k, a])))
+
+
+def _couple(P, T, W, overlaps, active, S, limit):
+    """Share motion across a cut in the body under clothing only if a bend pulls it open."""
+    changed = np.zeros(len(P), bool)
+    edges = fit._edges(T)
+    for i, f, bary, distance in overlaps:
+        rows, local = np.unique(np.column_stack((i, f)), return_inverse=True)
+        X = fit._carried(S, P[rows], W[rows])
+        j, face = local.reshape(-1, 4)[:, 0], local.reshape(-1, 4)[:, 1:]
+        across = np.einsum("ij,kijd->kid", bary, X[:, face])
+        gap = np.linalg.norm(X[:, j] - across, axis=2).max(0) - distance
+        if np.count_nonzero(gap > OVERLAP) < max(6, .1 * len(i)):
+            continue
+        seed = np.zeros(len(P), bool)
+        seed[i] = True
+        patch = fit._grow(seed, edges, 2) & active
+        share = .5 * skin._smooth(2 - 2 * distance / OVERLAP)
+        for step in range(4):
+            target = np.einsum("ij,ijk->ik", bary, W[f])
+            W[i] += share[:, None] * (target - W[i])
+            if step == 0:
+                skin._relax(W, T, patch, 5, .55, edges)
+        W[patch] = skin.clean(W[patch], limit, 0.)
+        changed |= patch
+    return fit._grow(changed, edges, 3) & active
+
 
 def contacts(P, piece, radius):
     """Pairs of points on separate surfaces that touch in the rest mesh."""
@@ -125,6 +190,7 @@ def fasten(V, T, W, rig, names, piece, height, active, limit, parts, inv):
     hard = size < .112
     np.logical_and.at(hard, label, W[np.arange(n), owners[label]] > .98)
     rigid = hard[label]
+    overlaps = list(_overlaps(P, T, label, lo, hi, size, active))
     pairs = contacts(P, label, .0011)
     a, b = pairs.T
     pairs = pairs[(active[a] | active[b]) & (np.minimum(W[a], W[b]).sum(1) > .004)]
@@ -135,12 +201,19 @@ def fasten(V, T, W, rig, names, piece, height, active, limit, parts, inv):
     pins = _trim(P, T, W, label, size, rigid, names, active, objects)
     if pins:
         pairs = np.vstack((pairs, np.array(pins)))
-    if not len(pairs):
+    if not len(pairs) and not overlaps:
         return
     sk = fit.Skeleton(rig)
     bones = [sk.index[name] for name in names]
     S = np.stack([sk.skinning(p)[bones, :3] for p in fit.compound_poses(sk, rig)])
     S[..., 3] /= height
+    if overlaps:
+        patch = _couple(P, T, W, overlaps, active, S, limit)
+        if patch.any():
+            fit.untear(V, T, W, rig, names, patch, tear=2.82, min_len=.0036 * height,
+                       max_influences=limit, allow_collapse=True, final=True)
+        if not len(pairs):
+            return
     gaps = fit._strained(S, P, W, pairs, active, np.zeros(len(pairs)), 0., .004)
     if not len(gaps) and not pins:
         return

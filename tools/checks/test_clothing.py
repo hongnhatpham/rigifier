@@ -1,0 +1,66 @@
+"""Check coverage where the artist cut away skin inside the clothes."""
+
+from pathlib import Path
+import unittest
+
+import bpy
+from mathutils import Vector
+import numpy as np
+
+from dev import DATA
+from rigifier import motion, pipeline, skin
+
+
+def rim(body):
+    me = body.data
+    me.calc_loop_triangles()
+    triangles = np.empty((len(me.loop_triangles), 3), np.int32)
+    me.loop_triangles.foreach_get("vertices", triangles.ravel())
+    return skin.borders(len(me.vertices), triangles)
+
+
+def separation(context, inner, outer, rows):
+    dg = context.evaluated_depsgraph_get()
+    inside, outside = inner.evaluated_get(dg), outer.evaluated_get(dg)
+    inverse = outside.matrix_world.inverted_safe()
+    distances = []
+    for p in skin._original_verts(inside)[rows]:
+        point = Vector(p)
+        hit, near, _, _ = outside.closest_point_on_mesh(inverse @ point)
+        if not hit:
+            raise AssertionError(f"No surface on {outer.name}")
+        distances.append((outside.matrix_world @ near - point).length)
+    return np.asarray(distances)
+
+
+class TestClothing(unittest.TestCase):
+    def test_coverage_after_moving_pins(self):
+        bpy.ops.wm.open_mainfile(filepath=str(Path(DATA) / "tnc/tnc_solo.blend"), load_ui=False)
+        ctx = bpy.context
+        meshes = [o for o in ctx.scene.objects if o.type == "MESH" and o.visible_get()]
+        rig, _ = pipeline.rig_character(ctx, meshes, review=True)
+        h = rig["rf_height"]
+        rig.data.use_mirror_x = False
+        bones = rig.data.edit_bones
+        for side, sign in (("L", 1), ("R", -1)):
+            shoulder = bones["upperarm." + side]
+            delta = Vector((sign * .094 * h, shoulder.head.y, .762 * h)) - shoulder.head
+            shoulder.head += delta
+            bones["forearm." + side].head += .46 * delta
+            bones["thigh." + side].head.z = .5 * h
+            bones["shin." + side].head.z = .27 * h
+        pipeline.apply_joints(ctx, rig)
+        body = bpy.data.objects["tnc"]
+        shirt = bpy.data.objects["tnc_tank_top"]
+        z = skin._original_verts(body)[:, 2] / h
+        cut = rim(body) & (z > .64) & (z < .78)
+        self.assertTrue(cut.any())
+        try:
+            motion.hold(ctx, rig, "rest")
+            chest = separation(ctx, body, shirt, cut)
+            for pose in motion.TEST_POSES:
+                with self.subTest(pose=pose):
+                    motion.hold(ctx, rig, pose)
+                    self.assertLess((separation(ctx, body, shirt, cut) - chest).max(), .004 * h)
+        finally:
+            motion.stop(ctx, rig)
