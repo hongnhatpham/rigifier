@@ -554,6 +554,7 @@ def _hat(V, T, lab=None):
 def detect(V, T, fingers=True):
     """Return (joints, info) for a humanoid made of world-space vertices V and triangles T."""
     V, T = np.asarray(V, np.float64), np.asarray(T, np.int64)
+    all_v, all_t = V, T
     full_height = float(V[:, 2].max() - V[:, 2].min()) if len(V) else 0.0
     lab = _pieces(V, T, 1e-5 * full_height)[T[:, 0]] if full_height > 0 and len(T) else None
     props = _props(V, T, lab)
@@ -623,6 +624,13 @@ def detect(V, T, fingers=True):
     if centres:
         cx = float(np.median(centres))
         c = b.col(cx)
+
+    # A hand touching the waist can pull the central run off the body's symmetry plane.
+    rows = F[:, F.any(0)]
+    mids = 0.5 * (rows.argmax(0) + len(rows) - 1 - rows[::-1].argmax(0))
+    axis = float(np.median(mids))
+    if abs(axis - c) > 2 and np.mean(abs(mids - axis) <= 2) > 0.65:
+        cx, c = b.x(axis), b.col(b.x(axis))
 
     # Head top: highest silhouette near the centre.
     near = F[max(c - 3, 0):c + 4]
@@ -709,6 +717,12 @@ def detect(V, T, fingers=True):
 
     best, neck_i = narrowest(lo_i)
     clear_neck = neck_i is not None and best <= 0.92
+    # Two broad shoulder caps above the top of a headless trunk.
+    caps = _runs(F[:, k_top + 2:].any(1))
+    headless = (not clear_neck and len(caps) == 2 and caps[0][1] < c < caps[1][0]
+                and min(r - l for l, r in caps) * vs > 0.04 * H and arm_reach < 0.35 * H)
+    if headless:
+        b.hanging = hanging = True
     if not clear_neck:
         b.warnings.append("No clear neck: neck estimated")
         # Arms hanging (or none: a walker mech) and no neck narrower than the head: a head (a
@@ -734,6 +748,8 @@ def detect(V, T, fingers=True):
         peak = max(peak, ws[sh_i])
     neck_base_z = 0.5 * (neck_z + b.z(int(ks[sh_i])))
     neck_base_z = min(neck_base_z, neck_z - 0.01 * H)
+    if headless:
+        neck_base_z = neck_z - 0.01 * H
     head_z = neck_z + 0.18 * (top_z - neck_z)
 
     armpits = {}
@@ -764,7 +780,8 @@ def detect(V, T, fingers=True):
         return sp[0] + frac * (sp[1] - sp[0])
 
     side_joints = {}
-    arms = {s: _arm_hanging(b, s, sign, cx, c, neck_base_z, fingers, b.z(crotch_k)) if hanging else None
+    arm_top = top_z if headless else neck_base_z
+    arms = {s: _arm_hanging(b, s, sign, cx, c, arm_top, fingers, b.z(crotch_k)) if hanging else None
             for s, sign in (("L", 1), ("R", -1))}
     no_arms = b.no_arms == {"L", "R"}
     if no_arms:
@@ -912,6 +929,14 @@ def detect(V, T, fingers=True):
         s = chained[0]
         side_joints[s] = _arm(b, s, 1 if s == "L" else -1, cx, c, tips[s], armpits[s], neck_base_z, fingers, False)
         side_joints[s].pop("_chain", None)
+    for side, other in (("L", "R"), ("R", "L")):
+        arm, twin = side_joints[side], side_joints[other]
+        if arm.get("_cuff") and not twin.get("_cuff"):
+            # A matching gauntlet ends at the wrist on a handless side.
+            if np.linalg.norm(twin["hand_end"] - _mirror(arm["wrist"], cx)) < 0.06 * H:
+                for joint in ("elbow", "wrist", "hand_end"):
+                    twin[joint] = _mirror(arm[joint], cx)
+                twin["_palm_n"] = arm["_palm_n"] * [-1, 1, 1]
     b.hand_tips = tips  # (x, z) of each hand's outermost point, after any retrace
     trouser_hip = _trouser_hip(b, cx, b.z(crotch_k), neck_base_z)
     for side, sign in (("L", 1), ("R", -1)):
@@ -946,6 +971,9 @@ def detect(V, T, fingers=True):
         nr = side_joints["R"][k] * np.array([-1.0, 1.0, 1.0])
         J[k + ".L"] = _unit(nl + nr)
         J[k + ".R"] = J[k + ".L"] * np.array([-1.0, 1.0, 1.0])
+
+    from . import hinges
+    hinged = headless and not no_arms and hinges.locate(all_v, all_t, J, full_height)
 
     # Spine, from the hips to the base of the neck.
     hip_z = float(np.mean([side_joints[s].get("_trunk_z", J["hip." + s][2]) for s in ("L", "R")]))
@@ -1006,6 +1034,7 @@ def detect(V, T, fingers=True):
         "height": full_height,  # of everything, props too, as the user measures it
         "warnings": b.warnings,
         "legs_apart": bool(legs_apart),
+        "hinges": bool(hinged),
         "trousers": trouser_hip is not None,
         "facing_back": bool(facing_back),
         "facing": facing,
@@ -1825,6 +1854,22 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None, trouser_hip=No
         ankle_z = b.zmin + 0.09 * leg_len
     ankle_z = float(np.clip(ankle_z, b.zmin + 0.025 * H, b.zmin + 0.3 * leg_len))
     ankle = centre(ankle_z, None, None)
+    # A flared boot can be as deep as its sole. Follow the instep back to the shin.
+    if ankle is not None and mids:
+        shin_y = float(np.median(mids))
+        low = leg_points(b.zmin, b.zmin + 0.02 * H)
+        if len(low) >= 3:
+            offset = abs(shin_y - 0.5 * (low[:, 1].min() + low[:, 1].max()))
+            depth = max(vs, np.ptp(low[:, 1]))
+            if 0.55 < shin_d / depth < 1.12 and offset > 3 * vs and abs(ankle[1] - shin_y) > 0.6 * offset:
+                for z in np.arange(ankle_z + vs, b.zmin + 0.27 * leg_len, vs):
+                    q = leg_points(z - 0.5 * vs, z + 0.5 * vs)
+                    if len(q) < 3 or not 0.55 < np.ptp(q[:, 1]) / depth < 1.15:
+                        break
+                    p = centre(z, None, None)
+                    if p is not None and abs(p[1] - shin_y) < 0.15 * offset:
+                        ankle_z, ankle = z, p
+                        break
     sole = leg_points(b.zmin - vs, b.zmin + 0.45 * (ankle_z - b.zmin))
     if ankle is None or len(sole) < 4:
         raise DetectError("Could not find the feet.")
@@ -2549,19 +2594,29 @@ def _arm_along(b, sign, cx, S, T, t_up, edge_x, want_fingers, chained=True, reac
     # The wrist sits about two thirds of the way to the fingertips, a little sooner under a cartoon's
     # big hands; past four fifths the narrow fingers would pass for it.
     win = (steps >= 0.55 * L) & (steps <= 0.8 * L) & ~np.isnan(g)
+    cuff = False
     if win.any():
         gs = g.copy()
         gs[np.isnan(gs)] = np.nanmax(g)
         gs = _smooth(gs, 5)
         wi = int(np.flatnonzero(win)[np.argmin(gs[win])])
         s_w = steps[wi]
+        # If the search stopped on an expanding sleeve, find the abrupt drop at its far rim.
+        if chain is None and s_w < 0.58 * L and gs[wi] > gs[wi - 8]:
+            band = gs[(steps > 0.63 * L) & (steps < 0.81 * L)]
+            width = np.median(band)
+            rim = np.flatnonzero((steps >= 0.77 * L) & (steps < 0.91 * L) & (gs < 0.58 * width))
+            if len(rim) and width > 1.65 * min(gs[:12]) and np.ptp(band) < 0.15 * width:
+                wi = int(rim[0])
+                s_w = steps[wi]
+                cuff = True
     else:
         s_w, wi = 0.76 * L, None
     wrist = centres[wi] if wi is not None and centres[wi] is not None else S + s_w * a
     # The elbow at 0.56 of the way to the wrist: the nearest girth sample, or on an upper arm too short
     # to reach them (they start at 0.35 of the arm) its own cross-section, where snapping to the first
     # sample pushed a cartoon's elbow out.
-    s_e = 0.56 * s_w
+    s_e = steps[int(np.argmin(gs[:12]))] if cuff else 0.56 * s_w
     elbow = centres[int(np.argmin(np.abs(steps - s_e)))] if s_e >= steps[0] else slab(s_e)[1]
     elbow = elbow if elbow is not None else S + s_e * a
     if chain is not None:
@@ -2571,6 +2626,8 @@ def _arm_along(b, sign, cx, S, T, t_up, edge_x, want_fingers, chained=True, reac
     elbow = _bend(S, np.array(elbow, float), np.array(wrist, float), np.array([0.0, 1.0, 0.0]), 0.015)
 
     out = {"shoulder": S, "elbow": elbow, "wrist": np.array(wrist, float), "_chain": chain is not None}
+    if cuff:
+        out["_cuff"] = True
     hand = _hand(b, sign, out["wrist"], T, edge_x) if want_fingers else None
     if hand:
         out.update(hand)

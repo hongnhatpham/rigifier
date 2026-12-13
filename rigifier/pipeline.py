@@ -234,6 +234,7 @@ def rig_character(context, objects, fingers=True, max_influences=4):
     rig[MARK] = 1
     rig["rf_height"] = float(info["height"])
     rig["rf_floor"] = float(V[:, 2].min())
+    rig["rf_hinges"] = info.get("hinges", False)
     rig["rf_trousers"] = info.get("trousers", False)
     rig["rf_no_arms"] = int(not info.get("arms", True))  # stub arm bones that skinning leaves out
     # Which surface is arm and which is body where they touch: skinning uses it on every re-skin.

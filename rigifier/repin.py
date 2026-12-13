@@ -200,10 +200,11 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
         mv = max(float(np.linalg.norm(nh - oh)), float(np.linalg.norm(nt - ot))) / H
         max_move = max(max_move, mv)
 
-    if max_move <= 1e-5:
+    if max_move <= 1e-5 or (rig.get("rf_plate_bind") and max_move < STRUCTURAL_MOVE):
         for ob in objects:
             write(ob, old_W[ob.name])
-        return finish(["repin: joints at original positions, weights restored"])
+        return finish(["Rigid panels retained" if rig.get("rf_plate_bind")
+                       else "repin: joints at original positions, weights restored"])
 
     plan_text = rig.get("rf_skin_plan", "{}")
     try:

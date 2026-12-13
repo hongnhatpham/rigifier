@@ -1006,6 +1006,10 @@ def skin(context, rig, objects, max_influences=4, only_near=None, frozen_plan=No
     paint = edit.paint if edit else bind.module_paint(rig, objects, names) if modules else {}
     result = solve(context, rig, plan, names, height, is_humanoid, skinless, max_influences, only_near, rep, paint)
     if edit is None:
+        if plan.get("hinged"):
+            rig["rf_plate_bind"] = True
+        else:
+            rig.pop("rf_plate_bind", None)
         bind.remember(rig, [ob for ob, _, _ in plan["parts"]], names, paint)
     return result
 
@@ -1408,7 +1412,15 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
             owner = nearest_bone(Vw[empty], _bone_segments(rig, names))
         W[np.flatnonzero(empty), owner] = 1.0
         rep.add(f"{int(empty.sum())} points had no weight and took their nearest bone")
-    if is_humanoid and len(Vw) <= 60000:
+    mechanical = False
+    if is_humanoid and coarse and rig.get("rf_hinges") and not only_near:
+        from . import hinges, parts as modules
+        if not modules.load(rig) and all(rig.data.bones[n].get(ROLE) for n in names):
+            mechanical = hinges.bind(W, rig, names, Vw, piece, height, max_influences)
+            if mechanical:
+                plan["hinged"] = True
+                rep.add("Panels attached to mechanical hinges")
+    if is_humanoid and not mechanical and len(Vw) <= 60000:
         from . import surface
         eased = surface.finish(W, rig, names, plan, ~stiff & ~plated & ~gown, height, max_influences)
         if eased:
