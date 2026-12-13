@@ -362,3 +362,37 @@ class TestEditing(unittest.TestCase):
         np.testing.assert_array_equal(after[:, names.index("shin.L")], before)
         np.testing.assert_allclose(after.sum(1), 1., atol=1e-7)
         self.assertLessEqual((after > 0).sum(1).max(), 4)
+
+    def test_normalize_with_locked_group(self):
+        rig, body = character()
+        names, _ = skin.deform_columns(rig)
+        group = body.vertex_groups["shin.L"]
+        weights = skin._read(body, names)
+        rows = np.flatnonzero(weights[:, names.index("shin.L")] > 0)
+        group.add(rows.tolist(), .333, "REPLACE")
+        group.lock_weight = True
+        pipeline.reskin(bpy.context, rig)
+        pipeline.activate(bpy.context, body)
+        before = skin._read(body, names)
+        np.testing.assert_array_equal(before[rows, names.index("shin.L")], np.float32(.333))
+        bpy.ops.object.vertex_group_normalize_all(group_select_mode="BONE_DEFORM", lock_active=False)
+        np.testing.assert_array_equal(skin._read(body, names), before)
+
+    def test_lock_order(self):
+        rig, body = character()
+        names, _ = skin.deform_columns(rig)
+        rows = [0, 1]
+        for group in body.vertex_groups:
+            group.remove(rows)
+        locks = sorted(("pelvis", "thigh.L", "shin.L"), key=names.index)
+        for i, order in enumerate((locks, reversed(locks))):
+            for name in order:
+                group = body.vertex_groups[name]
+                group.add([i], (.12, .17, .04)[locks.index(name)], "REPLACE")
+                group.lock_weight = True
+        pipeline.reskin(bpy.context, rig)
+        pipeline.activate(bpy.context, body)
+        before = skin._read(body, names)
+        np.testing.assert_allclose(before[rows].sum(1), 1., atol=1e-7)
+        bpy.ops.object.vertex_group_normalize_all(group_select_mode="BONE_DEFORM", lock_active=False)
+        np.testing.assert_array_equal(skin._read(body, names), before)

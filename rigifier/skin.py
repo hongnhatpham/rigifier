@@ -3566,11 +3566,11 @@ def _write(ob, W, names, keep_rows=None, max_influences=4, rig=None, saved=None)
         if restore is not None:
             restore &= (old[:, lk] == saved[:, lk]).all(1)
         n_locked = (old[:, lk] > 0).sum(1)
-        free = np.maximum(1.0 - old[:, lk].sum(1, keepdims=True), 0.0)
+        held = old[:, lk].sum(1)
         rest = W[:, ~lk]
         empty = ~rest.any(1)
         rest[empty] = old[empty][:, ~lk]
-        orphan = ~rest.any(1) & (free[:, 0] > 0) & (n_locked < max_influences)
+        orphan = ~rest.any(1) & (held < 1) & (n_locked < max_influences)
         if orphan.any() and rig is not None:
             unlocked = [n for n in names if n not in locked]
             owner = nearest_bone(_original_verts(ob)[orphan], _bone_segments(rig, unlocked))
@@ -3581,31 +3581,43 @@ def _write(ob, W, names, keep_rows=None, max_influences=4, rig=None, saved=None)
                 rest[rows] = clean(rest[rows], max_influences - k, 0.0)
         rest[n_locked >= max_influences] = 0.0
         W[:, ~lk] = rest
-        free = free[ids, 0]
-    if restore is not None:
-        restore = np.flatnonzero(restore[ids])
-    carry = np.zeros(len(ids))
     made = set()
     replace = ids.tolist()
-    for j, n in enumerate(names):
+    for n in names:
         vg = ob.vertex_groups.get(n)
         if vg is not None:
             made.add(n)
-            if n in locked:
-                continue
-            vg.remove(replace)
-        # Carry rounding error to the next influence so Normalize All leaves automatic rows alone.
-        carry += W[ids, j] * WEIGHT_STEPS
-        q = np.rint(carry)
-        carry -= q
-        q /= WEIGHT_STEPS
+            if n not in locked:
+                vg.remove(replace)
+    if locked:
+        # Removing a weight can reorder the others. Blender sums locks in vertex order.
+        groups = {ob.vertex_groups[n].index for n in locked}
+        for i in ids[n_locked[ids] > 2]:
+            weights = [g.weight for g in ob.data.vertices[int(i)].groups if g.group in groups]
+            held[i] = np.add.accumulate(weights, dtype=np.float32)[-1]
+        free = np.maximum(1.0 - held[ids], 0.0)
+        unit = np.spacing(free)
+        units = free / unit
+    if restore is not None:
+        restore = np.flatnonzero(restore[ids])
+    total = np.zeros(len(ids))
+    previous = 0.
+    for j, n in enumerate(names):
+        if n in locked:
+            continue
+        # Round cumulative shares so Blender's Normalize All leaves automatic rows alone.
+        total += W[ids, j]
+        end = np.rint(total * WEIGHT_STEPS) / WEIGHT_STEPS
         if locked:
-            q *= free
+            end = np.rint(end * units) * unit
+        q = end - previous
+        previous = end
         if restore is not None:
             q[restore] = saved[ids[restore], j]
         rows = np.flatnonzero(q)
         if not len(rows):
             continue
+        vg = ob.vertex_groups.get(n)
         if vg is None:
             vg = ob.vertex_groups.new(name=n)
             made.add(n)
