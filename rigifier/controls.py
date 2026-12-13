@@ -298,7 +298,7 @@ def _auto_stretch(rig, pb, bones, chain, root, target, ctl, ruler):
     reach = (bones[lower].tail_local - bones[upper].head_local).length
     default = 1.0 if ctl.startswith("c_foot_ik.") else 0.0
     _prop(pb[ctl], "stretch", float(pb[ctl].get("stretch", default)),
-          "Let the limb lengthen when the IK control moves beyond its reach", 0.0, 1.0)
+          "1: Stretch to reach the IK control. 0: Keep the limb at its original length", 0.0, 1.0)
     pb[lower].bone.inherit_scale = "FULL"
     for axis in range(3):  # a rebuilt bone keeps the drivers of its name
         pb[lower].driver_remove("scale", axis)
