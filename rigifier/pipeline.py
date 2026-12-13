@@ -10,7 +10,7 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 
-from . import controls, detect, parts, skeleton, skin
+from . import controls, detect, motion, parts, skeleton, skin
 
 MARK = "rigifier"
 
@@ -206,6 +206,8 @@ def rig_character(context, objects, fingers=True, max_influences=4):
         raise RuntimeError(
             "This is a creature/custom rig; use Adjust Joints or Re-skin instead of Re-rig Humanoid"
         )
+    if reuse is not None:
+        motion.stop(context, reuse)
     Vw, V, T, joints, info, notes = orient(context, objects, reuse, fingers)
     for r in old - {reuse}:
         _remove_rig(r, objects)
@@ -225,6 +227,7 @@ def rig_character(context, objects, fingers=True, max_influences=4):
     rig[MARK] = 1
     rig["rf_height"] = float(info["height"])
     rig["rf_floor"] = float(V[:, 2].min())
+    rig["rf_trousers"] = info.get("trousers", False)
     rig["rf_no_arms"] = int(not info.get("arms", True))  # stub arm bones that skinning leaves out
     # Which surface is arm and which is body where they touch: skinning uses it on every re-skin.
     regions = info.get("regions") or {}
@@ -247,7 +250,7 @@ def rig_character(context, objects, fingers=True, max_influences=4):
     made = skeleton.build_deform(arm, joints, info["height"])
     if rig["rf_no_arms"]:  # where the stub arms were put, so Apply Joints can tell the user moved them
         for role, b in made.items():
-            if _arm_role(role):
+            if skin.arm_role(role):
                 b["rf_stub"] = (*b.head, *b.tail)
     parts.build_deform(arm, parts.load(rig), info["height"])
     bpy.ops.object.mode_set(mode="OBJECT")
@@ -289,11 +292,6 @@ def forget_bends(rig):
             del rig[k]
 
 
-def _arm_role(role):
-    """An arm bone, or the clavicle it hangs from: the bones a body with no arms leaves skinless."""
-    return str(role).partition(".")[0].split("_0")[0] in skin.ARM_BONES + ("clavicle",)
-
-
 def _clear_generated(rig):
     """In edit mode: delete the deform bones Rigifier made; return {user bone: parent} to restore.
     The controls stay for controls.build, which rebuilds them within one edit session: deleted here,
@@ -329,6 +327,7 @@ def _remove_rig(rig, keep_objects):
 
 def edit_joints(context, rig):
     """Show only the deform bones in edit mode, mirrored, for the user to move joints."""
+    motion.stop(context, rig)
     if context.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
     for o in context.selected_objects:
@@ -340,26 +339,16 @@ def edit_joints(context, rig):
     rig["rf_vis"] = vis
     for c in rig.data.collections:
         c.is_visible = c.name == "Deform"
-    rig.data.use_mirror_x = True
-    rig.data.display_type = "OCTAHEDRAL"
+    pelvis = rig.data.bones.get("pelvis")
+    # Blender mirrors across the armature origin, even on a character modelled off-centre.
+    rig.data.use_mirror_x = pelvis is None or abs(pelvis.head_local.x) < 0.005 * rig["rf_height"]
+    rig.data.display_type = "OCTAHEDRAL" if rig.get("rf_kind") else "STICK"
     bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.armature.select_all(action="DESELECT")
 
 
 def _read_deform_weights(meshes, names):
-    """Read current deform weights {mesh_name: (V x N) float64} before Apply Joints re-skins."""
-    idx = {n: i for i, n in enumerate(names)}
-    out = {}
-    for ob in meshes:
-        W = np.zeros((len(ob.data.vertices), len(names)), dtype=np.float64)
-        g2c = {g.index: idx[g.name] for g in ob.vertex_groups if g.name in idx}
-        if g2c:
-            for vi, v in enumerate(ob.data.vertices):
-                for g in v.groups:
-                    c = g2c.get(g.group)
-                    if c is not None:
-                        W[vi, c] = g.weight
-        out[ob.name] = W
-    return out
+    return {ob.name: skin._read(ob, names) for ob in meshes}
 
 
 def _save_jpos(rig):
@@ -375,7 +364,7 @@ def apply_joints(context, rig, max_influences=4):
     was_no_arms = int(rig.get("rf_no_arms", 0))
     meshes = skinned_meshes(rig)
     old_jpos = rig.get("rf_jpos")
-    deform_names = [b.name for b in rig.data.bones if b.use_deform and b.get(skeleton.ROLE) != "root"]
+    deform_names, _ = skin.deform_columns(rig)
     old_W = _read_deform_weights(meshes, deform_names) if (old_jpos and meshes) else None
     bpy.ops.object.mode_set(mode="EDIT")
     # A real move of an arm bone, not a nudge: a clavicle moved, or a parent dragging the upper
@@ -418,7 +407,7 @@ def apply_joints(context, rig, max_influences=4):
                 c.is_visible = bool(vis[c.name])
     handled = False
     if old_W is not None and meshes and int(rig.get("rf_no_arms", 0)) == was_no_arms:
-        now_names = [b.name for b in rig.data.bones if b.use_deform and b.get(skeleton.ROLE) != "root"]
+        now_names, _ = skin.deform_columns(rig)
         if now_names == deform_names:
             from . import repin
             handled, lines = repin.repin_weights(context, rig, meshes, now_names, old_W, old_jpos, max_influences)
@@ -429,6 +418,7 @@ def apply_joints(context, rig, max_influences=4):
 
 
 def reskin(context, rig, max_influences=4):
+    motion.stop(context, rig)
     meshes = skinned_meshes(rig)
     if context.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
@@ -530,6 +520,7 @@ def _rebuild_sim_colliders(context, rig, meshes):
 
 def rebuild_parts(context, rig, max_influences=4, only_near=None):
     """Recreate every part's bones from the plan, then the controls and the skin."""
+    motion.stop(context, rig)
     if context.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
     context.view_layer.objects.active = rig
@@ -544,7 +535,8 @@ def rebuild_parts(context, rig, max_influences=4, only_near=None):
     meshes = skinned_meshes(rig)
     V = _mesh_points(context, meshes)[0] if meshes else None
     controls.build(context, rig, V)
-    lines = skin.skin(context, rig, meshes, max_influences=max_influences, only_near=only_near) if meshes else []
+    lines = skin.skin(context, rig, meshes, max_influences=max_influences, only_near=only_near,
+                      modules=True) if meshes else []
     _save_jpos(rig)
     _rebuild_sim_colliders(context, rig, meshes)
     return lines

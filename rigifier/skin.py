@@ -949,7 +949,20 @@ def analyse(context, rig, objects, names, height, rep, frozen_plan=None):
     }
 
 
-def skin(context, rig, objects, max_influences=4, only_near=None, frozen_plan=None):
+def arm_role(role):
+    return str(role).partition(".")[0].split("_0")[0] in ARM_BONES + ("clavicle",)
+
+
+def deform_columns(rig):
+    """The bind and every subsequent edit must agree on which bones can carry skin."""
+    names = [b.name for b in rig.data.bones if b.use_deform and b.get(ROLE) != "root"]
+    if not names and "root" in rig.data.bones:
+        names = ["root"]
+    stubs = {n for n in names if rig.get("rf_no_arms") and arm_role(rig.data.bones[n].get(ROLE, n))}
+    return [n for n in names if n not in stubs], stubs
+
+
+def skin(context, rig, objects, max_influences=4, only_near=None, frozen_plan=None, edit=None, modules=False):
     """Weight `objects` to `rig`'s deform bones and hook them up with an Armature modifier.
 
     only_near: bone names (a new part). Vertices those bones do not reach keep their old weights,
@@ -958,19 +971,10 @@ def skin(context, rig, objects, max_influences=4, only_near=None, frozen_plan=No
     adjustments keep piece/layer/coarse classifications frozen while re-solving smooth weights."""
     rep = SkinReport()
     LININGS.clear()  # per skin, whichever solve (bone heat, the voxel copy) finds them
-    from . import repin as _repin
-    _repin.clear_base_cache(rig)
     rig["rf_max_weights"] = int(max_influences)
     height = float(rig.get("rf_height", 1.8))
     is_humanoid = "pelvis" in rig.data.bones and "upperarm.L" in rig.data.bones
-    names = [b.name for b in rig.data.bones if b.use_deform and b.get(ROLE) != "root"]
-    if not names and "root" in rig.data.bones:
-        names = ["root"]
-    skinless = set()
-    if is_humanoid and rig.get("rf_no_arms"):  # a body with no arms: its stub arm bones (and clavicles) carry no skin
-        skinless = {n for n in names if str(rig.data.bones[n].get(ROLE, n)).partition(".")[0].split("_0")[0]
-                    in ARM_BONES + ("clavicle",)}
-        names = [n for n in names if n not in skinless]
+    names, skinless = deform_columns(rig)
     # Weights live in the mesh, so pieces sharing one (a mirrored copy made with Alt+D) would end
     # up with the weights of whichever was written last: give each its own. Only pieces rigged
     # together; a copy elsewhere in the file keeps sharing with the first of them.
@@ -1000,10 +1004,15 @@ def skin(context, rig, objects, max_influences=4, only_near=None, frozen_plan=No
             ob.matrix_world = mw
         _undo_leave(left)  # their old parents and Armature modifiers too
         raise RuntimeError("Nothing to skin: the selected meshes have no faces.")
-    return solve(context, rig, plan, names, height, is_humanoid, skinless, max_influences, only_near, rep)
+    from . import bind
+    paint = edit.paint if edit else bind.module_paint(rig, objects, names) if modules else {}
+    result = solve(context, rig, plan, names, height, is_humanoid, skinless, max_influences, only_near, rep, paint)
+    if edit is None:
+        bind.remember(rig, [ob for ob, _, _ in plan["parts"]], names, paint)
+    return result
 
 
-def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influences, only_near, rep):
+def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influences, only_near, rep, paint=None):
     """Step 3-6 of the unified skinner: solve smooth bone weights, helper blends, practice-pose fit,
     garment following, rigid plates, tear easing, and write vertex groups."""
     parts = plan["parts"]
@@ -1401,6 +1410,11 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
             owner = nearest_bone(Vw[empty], _bone_segments(rig, names))
         W[np.flatnonzero(empty), owner] = 1.0
         rep.add(f"{int(empty.sum())} points had no weight and took their nearest bone")
+    if is_humanoid and len(Vw) <= 60000:
+        from . import surface
+        eased = surface.finish(W, rig, names, plan, ~stiff & ~plated & ~gown, height, max_influences)
+        if eased:
+            rep.add(f"{eased} points eased in combined bends")
     _trace("clean", W)
 
     # 6. Write each object's vertex groups. Without modifiers that change the vertex count the
@@ -1416,14 +1430,15 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
             on_skin = transfer(Vw, Tw[tri_obj == i], worn[:, None].astype(float), own)[:, 0] > 0.5
             _hands_off_legs(Wo, names, None, on_skin)
             Wo = clean(Wo, max_influences)
-        keep = None
+        keep = paint.get(ob.name) if paint else None
         if only_near:
             cols = [j for j, nm in enumerate(names) if nm in only_near]
-            keep = Wo[:, cols].sum(1) <= 0 if cols else None
+            outside = (Wo[:, cols].sum(1) <= 0) & _read(ob, names).any(1)
+            keep = outside if keep is None else keep | outside
         for vg in list(ob.vertex_groups):  # weights an earlier rig gave bones that now carry none
             if vg.name in skinless and not vg.lock_weight:
                 ob.vertex_groups.remove(vg)
-        _write(ob, Wo, names, keep, max_influences)
+        _write(ob, Wo, names, keep, max_influences, rig)
         _hook(ob, rig)
     # Set anatomy-driven default for manual-yielding auto-clavicle follow on first skinning:
     # 0.25 for organic continuous-skin shoulders, 0.0 for coarse/armored/mech/no-arm rigs.
@@ -1441,8 +1456,6 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
             default_follow = 0.0 if (coarse or rig.get("rf_no_arms") or sh_plated) else 0.25
             ctl["follow"] = float(default_follow)
         rig.update_tag()
-    from . import repin as _repin
-    _repin.record_digest(rig, [ob for ob, _, _ in parts], names)
     return rep.done()
 
 
@@ -3266,7 +3279,7 @@ def _swung(W, P, T, rig, names, rep, mask=None):
     return zone
 
 
-def _swing(W, P, T, rig, names, mask):
+def _swing(W, P, T, rig, names, mask, hang_range=SWING_HANG):
     """Hanging arms: blend each shoulder's skin from the chest to the upper arm by how far along
     the surface it lies between them, through the shoulder helper (skeleton.py).
 
@@ -3299,7 +3312,7 @@ def _swing(W, P, T, rig, names, mask):
         if Lb < 1e-9:
             continue
         hang = np.degrees(np.arcsin(np.clip(-d[2] / Lb, -1, 1)))
-        fade = float(np.clip((hang - SWING_HANG[0]) / (SWING_HANG[1] - SWING_HANG[0]), 0.0, 1.0))
+        fade = float(np.clip((hang - hang_range[0]) / (hang_range[1] - hang_range[0]), 0.0, 1.0))
         fade = fade * fade * (3 - 2 * fade)
         if fade <= 0.0:
             continue
@@ -3367,7 +3380,7 @@ def _read(ob, names):
     """Current weights of `names` on ob, as a vertices x bones matrix."""
     col = {n: j for j, n in enumerate(names)}
     gi = {g.index: col[g.name] for g in ob.vertex_groups if g.name in col}
-    W = np.zeros((len(ob.data.vertices), len(names)))
+    W = np.zeros((len(ob.data.vertices), len(names)), np.float32)
     for v in ob.data.vertices:
         for g in v.groups:
             j = gi.get(g.group)
@@ -3376,44 +3389,57 @@ def _read(ob, names):
     return W
 
 
-def _write(ob, W, names, keep_rows=None, max_influences=4):
+def _write(ob, W, names, keep_rows=None, max_influences=4, rig=None):
     """Replace ob's weights for `names` with W. Locked vertex groups keep their weights (the rest
     of each vertex shares what is left, within the weight limit), and rows in keep_rows keep all
     their old weights."""
     locked = {vg.name for vg in ob.vertex_groups if vg.name in names and vg.lock_weight}
-    W = W.copy()
-    if locked or keep_rows is not None:
-        old = _read(ob, names)
+    if keep_rows is not None and keep_rows.all():
+        return
     if locked:
+        W = W.copy()
+        old = _read(ob, names)
         lk = np.array([n in locked for n in names])
-        n_locked = np.minimum((old[:, lk] > 0).sum(1), max_influences)
-        free = np.clip(1.0 - old[:, lk].sum(1, keepdims=True), 0.0, 1.0)
+        if lk.all():
+            return
+        n_locked = (old[:, lk] > 0).sum(1)
+        free = np.maximum(1.0 - old[:, lk].sum(1, keepdims=True), 0.0)
         rest = W[:, ~lk]
-        # Locked weights count toward the limit: keep only as many new bones as still fit.
-        for k in range(max_influences + 1):
+        empty = ~rest.any(1)
+        rest[empty] = old[empty][:, ~lk]
+        orphan = ~rest.any(1) & (free[:, 0] > 0) & (n_locked < max_influences)
+        if orphan.any() and rig is not None:
+            unlocked = [n for n in names if n not in locked]
+            owner = nearest_bone(_original_verts(ob)[orphan], _bone_segments(rig, unlocked))
+            rest[np.flatnonzero(orphan), owner] = 1
+        for k in range(max_influences):
             rows = n_locked == k
             if rows.any():
-                rest[rows] = clean(rest[rows], max(max_influences - k, 0) or 1, 0.0) * (k < max_influences)
-        tot = rest.sum(1, keepdims=True)
-        W[:, ~lk] = np.divide(rest, tot, out=np.zeros_like(rest), where=tot > 0) * free
-        W[:, lk] = old[:, lk]
-    if keep_rows is not None:
-        W[keep_rows] = old[keep_rows]
-    for vg in list(ob.vertex_groups):
-        if vg.name in names:
-            ob.vertex_groups.remove(vg)
-    q = np.round(W * 1000).astype(np.int32)
+                rest[rows] = clean(rest[rows], max_influences - k, 0.0)
+        rest[n_locked >= max_influences] = 0.0
+        W[:, ~lk] = rest * free
+    # Keep existing groups and skip protected rows entirely. Even rounding and writing
+    # their original values would erase fine paint and change locked weights.
+    ids = np.flatnonzero(~keep_rows) if keep_rows is not None else np.arange(len(W))
+    q = np.rint(W[ids] * 1000).astype(np.int32)
     made = set()
+    replace = ids.tolist()
     for j, n in enumerate(names):
-        idx = np.flatnonzero(q[:, j])
-        if len(idx) == 0 and n not in locked:
+        vg = ob.vertex_groups.get(n)
+        if vg is not None:
+            made.add(n)
+            if n in locked:
+                continue
+            vg.remove(replace)
+        rows = np.flatnonzero(q[:, j])
+        if not len(rows):
             continue
-        vg = ob.vertex_groups.new(name=n)
-        vg.lock_weight = n in locked
-        made.add(n)
-        vals = q[idx, j]
+        if vg is None:
+            vg = ob.vertex_groups.new(name=n)
+            made.add(n)
+        vals = q[rows, j]
         for u in np.unique(vals):
-            vg.add(idx[vals == u].tolist(), float(u) / 1000.0, "REPLACE")
+            vg.add(ids[rows[vals == u]].tolist(), float(u) / 1000.0, "REPLACE")
     if any(m.type == "MIRROR" and m.use_mirror_vertex_groups for m in ob.modifiers):
         # A Mirror modifier hands its copy the other side's group only when that group exists: a
         # knight's armour, modelled as its left half, had no upperarm.R, so its right half followed

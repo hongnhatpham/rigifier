@@ -1,0 +1,138 @@
+"""Check actual vertex groups through Apply Joints and saving a file."""
+
+from pathlib import Path
+import tempfile
+import unittest
+
+import bpy
+import bmesh
+import numpy as np
+from mathutils import Vector
+
+from rigifier import parts, pipeline, skin
+
+
+def character():
+    rig = next(o for o in bpy.context.scene.objects if pipeline.is_rig(o))
+    body = max(pipeline.skinned_meshes(rig), key=lambda ob: len(ob.data.vertices))
+    return rig, body
+
+
+def knee(rig, target):
+    bpy.context.view_layer.objects.active = rig
+    bpy.ops.rigifier.edit_joints()
+    rig.data.use_mirror_x = False
+    bones = rig.data.edit_bones
+    bones["thigh.L"].tail = bones["shin.L"].head = target
+    bpy.ops.rigifier.apply_joints()
+
+
+class TestEditing(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.file = str(Path(folder.name) / "character.blend")
+        bpy.ops.wm.save_as_mainfile(filepath=cls.file)
+
+    def setUp(self):
+        bpy.ops.wm.open_mainfile(filepath=self.file, load_ui=False)
+
+    def test_repin(self):
+        rig, body = character()
+        names = [b.name for b in rig.data.bones if b.use_deform]
+        start = rig.data.bones["shin.L"].head_local.copy()
+        shift = Vector((0, 0, 0.02 * rig["rf_height"]))
+        W = skin._read(body, names)
+        knee(rig, start + shift)
+        moved = skin._read(body, names)
+        delta = (moved != W).any(1)
+        self.assertTrue(delta.any())
+        points = skin._original_verts(body)
+        self.assertFalse(delta[points[:, 2] > rig.data.bones["pelvis"].tail_local.z].any())
+        self.assertFalse(delta[W[:, names.index("shin.R")] > 0].any())
+        self.assertTrue((moved.sum(1) > 0).all())
+        self.assertLessEqual((moved > 0).sum(1).max(), 4)
+
+        rig.name, body.name = "Character", "Suit"
+        with tempfile.TemporaryDirectory() as d:
+            path = str(Path(d) / "repin.blend")
+            bpy.ops.wm.save_as_mainfile(filepath=path)
+            bpy.ops.wm.open_mainfile(filepath=path, load_ui=False)
+            rig, body = character()
+            knee(rig, start)
+            np.testing.assert_array_equal(skin._read(body, names), W)
+            knee(rig, start + shift * 0.5)
+            knee(rig, start + shift)
+            np.testing.assert_array_equal(skin._read(body, names), moved)
+
+            a, b = (names.index(n) for n in ("thigh.L", "shin.L"))
+            i = int(np.flatnonzero(delta & (moved[:, a] > .1) & (moved[:, b] > .1))[0])
+            for j, step in ((a, .00013), (b, -.00013)):
+                body.vertex_groups[names[j]].add([i], float(moved[i, j] + step), "REPLACE")
+            paint = skin._read(body, names)[i]
+            bpy.ops.wm.save_as_mainfile(filepath=path)
+            bpy.ops.wm.open_mainfile(filepath=path, load_ui=False)
+            rig, body = character()
+            for f in (0.75, 0, 3, 0):
+                knee(rig, start + shift * f)
+                np.testing.assert_array_equal(skin._read(body, names)[i], paint)
+            body.vertex_groups["shin.L"].lock_weight = True
+            locked = skin._read(body, names)[:, b]
+            knee(rig, start - shift)
+            np.testing.assert_array_equal(skin._read(body, names)[:, b], locked)
+
+    def test_changed_accessory(self):
+        rig, body = character()
+        names, _ = skin.deform_columns(rig)
+        piece = min(pipeline.skinned_meshes(rig), key=lambda ob: len(ob.data.vertices))
+        bm = bmesh.new()
+        bm.from_mesh(piece.data)
+        bmesh.ops.triangulate(bm, faces=list(bm.faces))
+        bmesh.ops.delete(bm, geom=[next(iter(bm.faces))], context="FACES_ONLY")
+        bm.to_mesh(piece.data)
+        bm.free()
+        before = skin._read(piece, names)
+        W = skin._read(body, names)
+        start = rig.data.bones["shin.L"].head_local.copy()
+        knee(rig, start + Vector((0, 0, .02 * rig["rf_height"])))
+        np.testing.assert_array_equal(skin._read(piece, names), before)
+        self.assertTrue((skin._read(body, names) != W).any())
+        knee(rig, start)
+        np.testing.assert_array_equal(skin._read(body, names), W)
+
+    def test_parts(self):
+        rig, body = character()
+        names, _ = skin.deform_columns(rig)
+        W = skin._read(body, names)
+        i = int(W[:, names.index("pelvis")].argmax())
+        for j in np.flatnonzero(W[i]):
+            body.vertex_groups[names[j]].remove([i])
+        for name, value in (("pelvis", .71513), ("spine_01", .28487)):
+            body.vertex_groups[name].add([i], value, "REPLACE")
+        paint = skin._read(body, names)[i]
+        tip = rig.matrix_world @ rig.data.bones["pelvis"].head_local
+        tip.y += .12 * rig["rf_height"]
+        pipeline.add_part(bpy.context, rig, tip, "Tail", kind="limb", spawn=True, segments=2, mirror=False)
+        part = parts.load(rig)[0]["name"]
+        np.testing.assert_array_equal(skin._read(body, names)[i], paint)
+        pipeline.resize_part(bpy.context, rig, part, 3)
+        np.testing.assert_array_equal(skin._read(body, names)[i], paint)
+        pipeline.remove_part(bpy.context, rig, part)
+        np.testing.assert_array_equal(skin._read(body, names)[i], paint)
+        self.assertTrue(skin._read(body, names).any(1).all())
+
+    def test_locked_empty(self):
+        rig, body = character()
+        names, _ = skin.deform_columns(rig)
+        W = skin._read(body, names)
+        i = int(np.flatnonzero(W[:, names.index("shin.L")] == 1)[0])
+        group = body.vertex_groups["shin.L"]
+        group.remove([i])
+        group.lock_weight = True
+        before = skin._read(body, names)[:, names.index("shin.L")]
+        pipeline.reskin(bpy.context, rig)
+        after = skin._read(body, names)
+        np.testing.assert_array_equal(after[:, names.index("shin.L")], before)
+        self.assertTrue(after.any(1).all())
+        self.assertLessEqual((after > 0).sum(1).max(), 4)

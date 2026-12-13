@@ -151,6 +151,7 @@ class Body:
         self.thighs = None  # each thigh's slice just under the crotch, when found by slicing
         self.hanging = False  # arms hang beside the body (hands may rest on the thighs)
         self.leg_track = {}  # side -> [(height, slice curve)] of each leg's curve, followed up from the shins
+        self.leg_sections = []
         self.regions = {}  # surface points known to be an arm or the body (arms hanging close)
         self.arm_levels = {}  # side -> {slice height: index of that arm's curve}
         self.arm_tracks = {}  # side -> (centres, radii) down the arm
@@ -912,8 +913,9 @@ def detect(V, T, fingers=True):
         side_joints[s] = _arm(b, s, 1 if s == "L" else -1, cx, c, tips[s], armpits[s], neck_base_z, fingers, False)
         side_joints[s].pop("_chain", None)
     b.hand_tips = tips  # (x, z) of each hand's outermost point, after any retrace
+    trouser_hip = _trouser_hip(b, cx, b.z(crotch_k), neck_base_z)
     for side, sign in (("L", 1), ("R", -1)):
-        side_joints[side].update(_leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z))
+        side_joints[side].update(_leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z, trouser_hip))
     if not legs_apart and b.legs_join and all(b.leg_seeds.values()):
         # Legs pressed together touch from thigh to toe: tell skinning which surface is which leg.
         for side in ("L", "R"):
@@ -1004,6 +1006,7 @@ def detect(V, T, fingers=True):
         "height": full_height,  # of everything, props too, as the user measures it
         "warnings": b.warnings,
         "legs_apart": bool(legs_apart),
+        "trousers": trouser_hip is not None,
         "facing_back": bool(facing_back),
         "facing": facing,
         "fingers": sorted({k.split("_")[0] for k in J if k.split("_")[0] in FINGERS}),
@@ -1481,6 +1484,8 @@ def _crotch_from_slices(b, cx):
     track = ([(z, legs[0])], [(z, legs[1])])
     b.leg_track = {"L": track[0], "R": track[1]}
     while z < b.zmin + 0.7 * H:
+        if len(track[0]) % 3 == 1:
+            b.leg_sections.append((legs, loops))
         z += step
         loops = b.loops_at(z, points="id")
         if skirt:
@@ -1645,7 +1650,44 @@ def _hip_above_join(b, side, crotch_z, join_z):
     return join_z + HIP_RISE * float(np.ptp(lp[2][1][:, 0]))
 
 
-def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
+def _trouser_hip(b, cx, crotch_z, neck_z):
+    """A pair of wide hems can close the silhouette far below the seat."""
+    if not b.thighs or not b.leg_track or b.skirt is not None:
+        return None
+    seat = b.leg_track["L"][-1][0]
+    if seat < crotch_z + 2 * b.vs or seat >= neck_z:
+        return None
+    widths = []
+    for legs, loops in b.leg_sections:
+        # The tracked curve can be the skin inside the shorts. Measure the outside too.
+        row = []
+        for leg, sign in zip(legs, (1, -1)):
+            around = [np.ptp(points[:, 0]) for centre, radius, (_, points) in loops
+                      if 0.7 * radius < sign * (centre[0] - cx) < 3.5 * radius
+                      and np.linalg.norm(centre[:2] - leg[0][:2]) < 0.75 * radius
+                      and (sign * (points[:, 0] - cx)).min() > -radius * 0.5
+                      and np.ptp(points[:, 0]) > 0.7 * np.ptp(points[:, 1])]
+            row.append(max(around, default=0.0))
+        widths.append(row)
+    for i in range(3, len(widths) - 2):
+        below = np.median(widths[i - 3:i], axis=0)
+        above = np.median(widths[i:i + 3], axis=0)
+        width = float(above.mean())
+        if min(below) > 3 * b.vs and np.all(above > 1.4 * below) and seat + 1.5 * width < neck_z:
+            # A dropped crotch can join below the body. Find the seat's full depth above it.
+            zs = seat + np.linspace(0.5, 1.25, 7) * width
+            depth = []
+            for z in zs:
+                central = [np.ptp(p[:, 1]) for centre, radius, (_, p) in b.loops_at(z, points="id")
+                           if abs(centre[0] - cx) < 0.4 * radius and np.ptp(p[:, 0]) > 1.5 * width]
+                depth.append(max(central, default=0.0))
+            if 0 < depth[0] < 0.92 * max(depth):
+                return float(zs[np.argmax(depth)])
+            return float(zs[0])
+    return None
+
+
+def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None, trouser_hip=None):
     H, vs = b.H, b.vs
     crotch_z = b.z(crotch_k)
     k_t = max(crotch_k - max(2, int(0.03 * H / vs)), 1)
@@ -1696,9 +1738,12 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None):
         above = _hip_above_join(b, side, crotch_z, join_z)
         if above is not None:
             hip_z = max(hip_z, above)
-    top = _leg_piece_top(b, sign, cx, hip_x, crotch_z)
-    if top is not None:
-        hip_z = min(hip_z, top)
+    if trouser_hip is not None:
+        hip_z = trunk_z = max(hip_z, trouser_hip)
+    else:
+        top = _leg_piece_top(b, sign, cx, hip_x, crotch_z)
+        if top is not None:
+            hip_z = min(hip_z, top)
     # The trunk's bones start where they did, under hips raised above pressed thighs: starting at
     # the raised hips, the pelvis left the groin and seat to the thighs and every spine joint moved.
     # The foot is looked for by the same measure too (a longer leg moved a clean ankle down its boot).

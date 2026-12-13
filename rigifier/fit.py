@@ -728,7 +728,41 @@ def _cap_influences(W, k):
     return out
 
 
-def untear(V, T, W, rig, names, mask, extra_poses=(), max_influences=None, ignore_collapse=None, tear=TEAR, allow_collapse=False, min_len=0.0):
+def compound_poses(sk, rig):
+    """Play the inspection poses on the rest skeleton without touching the artist's timeline."""
+    from . import motion
+    for kind in motion.TEST_POSES:
+        pose = {}
+        for control, (channel, value) in motion._pose(rig, kind).items():
+            name = control.removeprefix("c_").replace("_fk.", ".")
+            if channel == "rot" and name in sk.index:
+                pose[sk.index[name]] = np.array(value.to_matrix())
+        for side, sign in motion.SIDES:
+            twist = sk.role.get(f"forearm_twist.{side}")
+            if kind == "reach" and twist is not None:
+                pose[twist] = _rotation(1, np.radians(sign * 40))
+            # Approximate the planted leg's IK bend with local rotations.
+            if kind == "squat" or (kind == "twist" and side == "L"):
+                hip, knee = (50, 100) if kind == "squat" else (70, 110)
+                for bone, angle, direction in (("thigh", hip, FRONT), ("shin", knee, BACK),
+                                                ("foot", knee - hip, UP)):
+                    i = sk.role.get(f"{bone}.{side}")
+                    if i is not None:
+                        pose[i] = _turn(sk, i, 0, angle, direction)
+        yield pose
+        if kind in ("step", "twist"):
+            mirrored = {}
+            reflection = np.diag([-1., 1., 1.])
+            for i, rot in pose.items():
+                stem, _, side = sk.names[i].partition(".")
+                twin = sk.index.get(f"{stem}.{'L' if side == 'R' else 'R'}", i) if side else i
+                change = sk.inv_rest[twin, :3, :3] @ reflection @ sk.rest[i, :3, :3]
+                mirrored[twin] = change @ rot @ np.linalg.inv(change)
+            yield mirrored
+
+
+def untear(V, T, W, rig, names, mask, extra_poses=(), max_influences=None, ignore_collapse=None,
+           tear=TEAR, allow_collapse=False, min_len=0.0, final=False):
     """Ease weight jumps that would tear, in place, on the points in `mask`: wherever an edge
     stretches past TEAR times its rest length in a check pose, both ends move toward each other's
     weights, round after round, until no edge does. Equal weights cannot stretch an edge, so the
@@ -741,7 +775,8 @@ def untear(V, T, W, rig, names, mask, extra_poses=(), max_influences=None, ignor
     `min_len` are eased (targeting genuine visible tears). Returns how many points were eased."""
     sk = Skeleton(rig)
     cols = [sk.index[n] for n in names]
-    poses = checks(sk) + list(extra_poses(sk) if callable(extra_poses) else extra_poses)
+    poses = list(compound_poses(sk, rig)) if final else checks(sk)
+    poses += list(extra_poses(sk) if callable(extra_poses) else extra_poses)
     S = np.array([sk.skinning(p)[cols][:, :3, :] for p in poses])  # poses x bones x 3 x 4
     t_keep = mask[T].all(1)
     Tm = T[t_keep]
@@ -771,7 +806,10 @@ def untear(V, T, W, rig, names, mask, extra_poses=(), max_influences=None, ignor
         u, k = np.unique(src, return_inverse=True)
         acc = np.zeros((len(u), W.shape[1]))
         np.add.at(acc, k, W[dst])
-        new = _cap_influences((1 - EASE) * W[u] + EASE * acc / np.bincount(k)[:, None], max_influences)
+        ease = 0.16 if final else EASE
+        new = _cap_influences((1 - ease) * W[u] + ease * acc / np.bincount(k)[:, None], max_influences)
+        if final:
+            new = np.round(new, 3)
         # Never collapse a face that held: blending two bones that turn far apart shrinks the skin
         # between them (a robot's plates folded flat when their jumps were eased).
         at = np.zeros(len(V), bool)

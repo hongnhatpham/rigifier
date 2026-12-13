@@ -289,6 +289,11 @@ def _auto_stretch(rig, pb, bones, chain, root, target, ctl, ruler):
     `ruler` (see build), so the rig may be any size."""
     upper, lower = chain
     full = bones[upper].length + bones[lower].length
+    if pb[lower].lock_ik_y and pb[lower].lock_ik_z:
+        # A knee pinned sideways can straighten only in its hinge plane.
+        thigh = bones[upper].tail_local - bones[upper].head_local
+        u = bones[lower].matrix_local.to_3x3().transposed() @ thigh
+        full = math.hypot(u.x, math.hypot(u.y, u.z) + bones[lower].length)
     reach = (bones[lower].tail_local - bones[upper].head_local).length
     # The user's own setting survives Apply Joints and Re-rig (a rebuilt bone keeps its pose channel).
     _prop(pb[ctl], "stretch", float(pb[ctl].get("stretch", 1.0)),
