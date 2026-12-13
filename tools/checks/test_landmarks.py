@@ -12,8 +12,8 @@ from dev import FIXTURES
 from rigifier import pipeline, skin
 
 
-def open_character():
-    bpy.ops.wm.open_mainfile(filepath=str(Path(FIXTURES) / "male_stylized.blend"), load_ui=False)
+def open_character(name="male_stylized"):
+    bpy.ops.wm.open_mainfile(filepath=str(Path(FIXTURES) / f"{name}.blend"), load_ui=False)
     meshes = [o for o in bpy.context.scene.objects if o.type == "MESH"]
     for o in bpy.context.view_layer.objects:
         o.select_set(o in meshes)
@@ -29,8 +29,8 @@ def snapshot(rig):
 
 class TestLandmarks(unittest.TestCase):
     def test_scene_position(self):
-        def fitted(offset):
-            meshes = open_character()
+        def fitted(name, offset):
+            meshes = open_character(name)
             body = max(meshes, key=lambda o: len(o.data.vertices))
             for ob in meshes:
                 if ob.parent not in meshes:
@@ -47,11 +47,12 @@ class TestLandmarks(unittest.TestCase):
                 np.testing.assert_allclose(np.array(ob.matrix_world), placement, atol=1e-6)
             return before, skin._read(body, names)
 
-        original = fitted((0., 0., 0.))
-        for offset in ((1.5, 0., 0.), (1.5, -2.5, .5)):
-            with self.subTest(offset=offset):
-                for base, shifted in zip(original, fitted(offset)):
-                    np.testing.assert_allclose(base, shifted, atol=.002)
+        for name in ("male_stylized", "goblin"):
+            original = fitted(name, (0., 0., 0.))
+            for offset in ((1.5, 0., 0.), (1.5, -2.5, .5)):
+                with self.subTest(name=name, offset=offset):
+                    for base, shifted in zip(original, fitted(name, offset)):
+                        np.testing.assert_allclose(base, shifted, atol=.002)
 
     def test_rigid_pad(self):
         for review in (True, False):

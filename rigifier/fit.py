@@ -11,9 +11,8 @@ knee crumples. Here, for a dozen practice poses built from the bones' own axes:
 2. each zone point's weights over its few candidate bones (non-negative, summing to one) that
    best reproduce its target positions across all poses, pulled toward its neighbours' weights.
 
-Bones that every practice pose moves together (a hand and its fingers, the head on the chest) act
-as one group: the poses cannot tell them apart, so their split keeps bone heat's. Where the fitted
-weights crease the skin in more practice poses than bone heat's did, bone heat's stay.
+Each bone keeps its own weights. Only joints rotating in a given pose may bend their surrounding
+skin. Where the fitted weights crease the skin in more poses than bone heat's did, bone heat's stay.
 
 Coarse game meshes are left alone: a few rings carry a whole joint there, and the solve moved
 their blends a ring too far down the limb (seams of separate pieces tore at the hips).
@@ -30,7 +29,7 @@ import numpy as np
 
 from .skeleton import ROLE, SWING, swing_pole
 
-# A point is in a blend zone when no bone group holds more than this (then two rings around).
+# A point is in a blend zone when no bone holds more than this (then two rings around).
 # Wider zones (0.97) let the solve pull blends away from where bone heat put them: realistic bodies
 # lost their raised arms' armpits and the T-pose bodies crumpled more in squat and sit.
 ZONE = 0.7
@@ -38,7 +37,7 @@ RINGS = 2  # rings around the zones that are solved too, at typical density
 EDGE = 0.0077  # that typical edge length, as a share of height (skin.EDGE)
 COARSE = 1.5  # meshes whose edges are this much longer than typical are left alone
 LAM = 0.002  # pull toward the neighbours' weights, per pose
-CANDIDATES = 6  # groups each zone point is solved over
+CANDIDATES = 6  # bones each zone point is solved over
 ARAP_ITERS = 4  # local-global rounds for the target shapes
 CG_FIRST, CG_NEXT = 60, 20  # conjugate gradient steps in the first round and the next ones
 SOLVE_ITERS = 4  # rounds of the weight solve (each refreshes the neighbours' pull)
@@ -559,17 +558,20 @@ def fit(V, T, W, rig, names, height, report=None, guard_collapse=False):
     poses = practice(sk)
     if not poses or len(V) == 0 or len(T) == 0:
         return W
-    cols = [sk.index[n] for n in names]
-    S = np.array([sk.skinning(p)[cols] for p in poses])  # poses x bones x 4 x 4
-    # Bones every pose moves together form one group.
-    key = np.concatenate([np.round(S[:, :, :3, :3], 6).transpose(1, 0, 2, 3).reshape(len(cols), -1),
-                          np.round(S[:, :, :3, 3] / max(height, 1e-9), 6).transpose(1, 0, 2).reshape(len(cols), -1)], 1)
-    _, first, cls = np.unique(key, axis=0, return_index=True, return_inverse=True)
-    cls = cls.ravel()
-    K = len(first)
-    onehot = np.zeros((len(cols), K))
-    onehot[np.arange(len(cols)), cls] = 1.0
-    C = W @ onehot
+    active = np.flatnonzero(W.any(axis=0))
+    if not len(active):
+        return W
+    cols = [sk.index[names[j]] for j in active]
+    all_S = np.array([sk.skinning(p) for p in poses])
+    # Rounding world matrices splits a rigid chain when the character moves in the scene.
+    owner = np.zeros(all_S.shape[:2], np.int32)
+    for i in sk.order:
+        parent = sk.parent[i]
+        r = all_S[:, parent, :3, :3] if parent >= 0 else np.eye(3)
+        turns = np.max(abs(all_S[:, i, :3, :3] - r), axis=(1, 2)) > 1e-5
+        owner[:, i] = np.where(turns, i + 1, owner[:, parent] if parent >= 0 else 0)
+    K = len(active)
+    C = W[:, active]
     has = W.sum(1) > 0
     n = len(V)
     e = _edges(T)
@@ -592,13 +594,13 @@ def fit(V, T, W, rig, names, height, report=None, guard_collapse=False):
     Ta = loc[T[act[T].all(1)]]
     c0 = V[ai].mean(0)
     Va = (V[ai] - c0) / height  # in heights, centred
-    Sg = S[:, first].copy()  # one transform per group, in the same units
+    Sg = all_S[:, cols]
     Sg[:, :, :3, 3] = (Sg[:, :, :3, 3] + Sg[:, :, :3, :3] @ c0 - c0) / height
     Ca = C[ai] / np.maximum(C[ai].sum(1, keepdims=True), 1e-12)
     hom = np.c_[Va, np.ones(len(Va))]
     w = _cot_weights(Va, Ta, ea, len(ai)) if len(Ta) else np.ones(len(ea))
     za = zone[ai]
-    # Which groups each point's neighbourhood holds (to find where a pose bends the zone).
+    # Which bones each point's neighbourhood holds (to find where a pose bends the zone).
     near = Ca
     for _ in range(max(rings, 1)):
         near = _neighbour_mean(near, ea)
@@ -608,16 +610,15 @@ def fit(V, T, W, rig, names, height, report=None, guard_collapse=False):
     for p in range(len(poses)):
         carried = (hom @ Sg[p, :, :3, :].transpose(2, 0, 1).reshape(4, -1)).reshape(len(ai), K, 3)
         X = np.einsum("nk,nka->na", Ca, carried)  # linear blend skinning with the weights so far
-        # Groups that this pose moves alike count as one: only where they part is the zone free.
-        _, pc = np.unique(np.round(Sg[p, :, :3, :].reshape(K, -1), 6), axis=0, return_inverse=True)
-        pc = pc.ravel()
-        lo = np.where(used, pc[None, :], K).min(1)
+        # Descendants move together until a joint turns.
+        pc = owner[p, cols]
+        lo = np.where(used, pc[None, :], len(sk.names) + 1).min(1)
         hi = np.where(used, pc[None, :], -1).max(1)
         free = za & _grow(za & (hi > lo), ea, rings)
         moved += int(free.sum())
         targets[p] = arap(Va, X, free, ea, w, ARAP_ITERS) if free.any() else X
     t_shapes = time.time() - t0
-    # The weight solve, per zone point, over its likeliest groups: more than the 4 it keeps, or at
+    # The weight solve, per zone point, over its likeliest bones: more than the 4 it keeps, or at
     # the middle of the body one thigh would win by a hair of asymmetry and a lifted leg tore there.
     zi = np.flatnonzero(za)
     likely = 0.5 * near + 0.5 * Ca
@@ -678,22 +679,8 @@ def fit(V, T, W, rig, names, height, report=None, guard_collapse=False):
             keep = np.maximum(keep, _neighbour_mean(keep[:, None], ea)[:, 0])
         cur = (1.0 - keep[:, None]) * cur + keep[:, None] * Ca
         kept = int(worse[zi].sum())
-    # Back to bones: each group's share split among its bones as before, or as nearby where the
-    # group is new to the point, or onto its first bone.
-    Wz = W[ai[zi]]
-    Wn = W[ai]
-    for _ in range(max(rings, 1)):
-        Wn = _neighbour_mean(Wn, ea)
-    Wn = Wn[zi]
-    own, nb = Wz @ onehot, Wn @ onehot
-    prop = np.where(own[:, cls] > 1e-9, Wz / np.maximum(own[:, cls], 1e-12),
-                    np.where(nb[:, cls] > 1e-9, Wn / np.maximum(nb[:, cls], 1e-12), 0.0))
-    lone = np.zeros(len(cols))
-    lone[first] = 1.0
-    prop = np.where(prop @ onehot @ onehot.T > 1e-9, prop, lone[None, :])
-    newW = cur[zi][:, cls] * prop
     out = W.copy()
-    out[ai[zi]] = newW / np.maximum(newW.sum(1, keepdims=True), 1e-12)
+    out[np.ix_(ai[zi], active)] = cur[zi] / np.maximum(cur[zi].sum(1, keepdims=True), 1e-12)
     # An edge far shorter than those around it cannot carry a blend (two points almost on each other
     # belong to different rings, and their weights part by a ring's worth): its ends share theirs.
     L = np.linalg.norm(Va[ea[:, 0]] - Va[ea[:, 1]], axis=1)
@@ -709,7 +696,7 @@ def fit(V, T, W, rig, names, height, report=None, guard_collapse=False):
         np.add.at(cnt, short.ravel(), 1.0)
         out[ai] = acc / cnt[:, None]
     if report is not None:
-        report(f"blends fitted to {len(poses)} practice poses: {len(zi)} of {n} points, {K} bone groups, {rings} rings, "
+        report(f"blends fitted to {len(poses)} practice poses: {len(zi)} of {n} points, {K} bones, {rings} rings, "
                f"{moved} point-poses shaped, {kept} kept as they were, {time.time() - t0:.1f} s (shapes {t_shapes:.1f} s)")
     return out
 

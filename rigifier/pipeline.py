@@ -543,7 +543,8 @@ def _rebuild_joints(context, rig, max_influences):
                 return ["Joints unchanged, weights kept"]
             from . import repin
             old_W = _read_deform_weights(meshes, now_names)
-            handled, lines = repin.repin_weights(context, rig, meshes, now_names, old_W, old_jpos, max_influences)
+            with skin.model_space(context, rig, meshes):
+                handled, lines = repin.repin_weights(context, rig, meshes, now_names, old_W, old_jpos, max_influences)
     if not handled:
         lines = skin.skin(context, rig, meshes, max_influences=max_influences) if meshes else []
         rig["rf_jpos"] = {b.name: list(b.head_local) + list(b.tail_local) for b in rig.data.bones if b.use_deform}

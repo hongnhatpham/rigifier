@@ -1002,8 +1002,8 @@ def deform_columns(rig):
 
 
 @contextmanager
-def _model_space(context, rig, objects):
-    """Keep bone heat and practice poses in the main mesh's original frame."""
+def model_space(context, rig, objects):
+    """Solve both the first bind and joint edits in the main mesh's original frame."""
     if ("rf_model_x" not in rig or rig.parent or rig.constraints or
             not set(objects).issubset(rig.children_recursive)):
         yield
@@ -1054,7 +1054,7 @@ def skin(context, rig, objects, max_influences=4, only_near=None, frozen_plan=No
 
     from . import bind
     paint = edit.paint if edit else bind.module_paint(rig, objects, names) if modules else {}
-    with _model_space(context, rig, objects):
+    with model_space(context, rig, objects):
         plan = analyse(context, rig, objects, names, height, rep, frozen_plan=frozen_plan)
         if plan is not None:
             result = solve(context, rig, plan, names, height, is_humanoid, skinless, max_influences, only_near, rep,
