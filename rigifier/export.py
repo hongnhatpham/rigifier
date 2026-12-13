@@ -621,10 +621,11 @@ def _export_meshes(context, rig, meshes, fold, morphs, engine):
             mod.show_viewport, mod.show_render = vp, rd
 
 
-def _action_fcurves(act):
+def _action_fcurves(act, slot_handle=None):
     try:
         return [fc for layer in act.layers for strip in layer.strips
-                for bag in strip.channelbags for fc in bag.fcurves]
+                for bag in strip.channelbags if slot_handle is None or bag.slot_handle == slot_handle
+                for fc in bag.fcurves]
     except AttributeError:  # Blender before slotted actions (4.2 / 4.3)
         return list(getattr(act, "fcurves", []))
 
@@ -688,9 +689,8 @@ def _takes(rig, meshes, animations, engine):
         yield 0, {}
         return
     with ExitStack() as stack:
-        body = [tr for tr in rig.animation_data.nla_tracks if _playing(tr)]
-        body_takes = _takes_by_name(body, layered=engine == "GODOT")
-        facial_take = next(iter(body_takes)) if len(body_takes) == 1 else "Face" if not body else None
+        body_takes = _takes_by_name(rig.animation_data.nla_tracks, layered=engine == "GODOT")
+        facial_take = next(iter(body_takes), "Face") if len(body_takes) <= 1 else None
         keys = {ob.data.shape_keys for ob in meshes if ob.data.shape_keys}
         for key in keys:
             if not _used_by(key):
@@ -700,15 +700,27 @@ def _takes(rig, meshes, animations, engine):
                 raise RuntimeError("Exit NLA Tweak Mode before exporting")
             stack.enter_context(_clip_tracks(key, [ad.action] if ad.action else [], track=facial_take))
         faces = [tr for key in keys if key.animation_data for tr in key.animation_data.nla_tracks if _playing(tr)]
-        names = {tr.name for tr in body + faces}
+        body = [tr for group in body_takes.values() for tr in group]
+        names = body_takes.keys() | {tr.name for tr in faces}
         clip_names = {}
         if engine == "GODOT":
             # Blender samples muted tracks and refuses to merge default NLA names across objects.
             aliases = {}
             for ob in [rig, *keys, *meshes]:
-                if not ob.animation_data:
+                ad = ob.animation_data
+                if not ad:
                     continue
-                for tr in ob.animation_data.nla_tracks:
+                if ad.use_tweak_mode:
+                    raise RuntimeError("Exit NLA Tweak Mode before exporting")
+                # glTF detaches the object's active slot during sampling, including on a mesh.
+                if ad.action:
+                    stack.callback(setattr, ad, "action_slot", ad.action_slot)
+                    stack.callback(setattr, ad, "action", ad.action)
+                stack.callback(setattr, ad, "use_nla", ad.use_nla)
+                for tr in ad.nla_tracks:
+                    if tr.is_solo:
+                        stack.callback(setattr, tr, "is_solo", True)
+                    stack.callback(setattr, tr, "mute", tr.mute)
                     if not tr.strips:
                         continue
                     if not _playing(tr):
@@ -724,7 +736,7 @@ def _takes(rig, meshes, animations, engine):
                         tr.name = aliases.setdefault(original, f"__rf_take_{tr.as_pointer()}")
                         clip_names[tr.name] = original
             if names:
-                _gltf_correctives(stack, meshes, body + faces)
+                _gltf_correctives(stack, rig, meshes, keys)
         elif faces:
             stack.enter_context(_fbx_takes(rig, body + faces))
         else:
@@ -736,9 +748,12 @@ def _takes_by_name(tracks, *, layered=False):
     """glTF bakes non-replace strips with the preceding track on the same object."""
     groups, current = {}, {}
     for tr in tracks:
+        if not tr.strips:
+            continue
         if not layered or tr.id_data not in current or all(s.blend_type == "REPLACE" for s in tr.strips):
-            current[tr.id_data] = tr.name
-        groups.setdefault(current[tr.id_data], []).append(tr)
+            current[tr.id_data] = tr.name if _playing(tr) else None
+        if current[tr.id_data] and _playing(tr):
+            groups.setdefault(current[tr.id_data], []).append(tr)
     return groups
 
 
@@ -747,7 +762,7 @@ def _span(tracks):
     return min(s.frame_start for s in strips), max(s.frame_end for s in strips)
 
 
-def _gltf_correctives(stack, meshes, tracks):
+def _gltf_correctives(stack, rig, meshes, sources):
     """Blender 5.2 samples drivers only on direct rig children, only over the body clip."""
     import numpy as np
 
@@ -763,6 +778,13 @@ def _gltf_correctives(stack, meshes, tracks):
         return
 
     scene = bpy.context.scene
+    tracks = [tr for ob in [rig, *sources] if ob.animation_data for tr in ob.animation_data.nla_tracks]
+    animated = []
+    for keys in sources:
+        paths = {fc.data_path for tr in tracks if tr.id_data == keys and not tr.mute
+                 for st in tr.strips if st.action and not st.mute
+                 for fc in _action_fcurves(st.action, st.action_slot_handle) if not fc.mute}
+        animated.extend(k for k in keys.key_blocks if k.path_from_id("value") in paths)
     with ExitStack() as restore:
         restore.callback(scene.frame_set, scene.frame_current, subframe=scene.frame_subframe)
         for tr in tracks:
@@ -770,14 +792,14 @@ def _gltf_correctives(stack, meshes, tracks):
         for name, take in _takes_by_name(tracks, layered=True).items():
             for tr in tracks:
                 tr.mute = tr not in take
+            motion._clear_pose(rig)
+            for block in animated:
+                block.value = 0.
             start, end = _span(take)
             frames = range(int(start), int(end) + 1)
             samples = {ob: np.empty((len(frames), len(data.shape_keys.key_blocks)), np.float32)
                        for ob, data in copies.items()}
-            for i, frame in enumerate(frames):
-                scene.frame_set(frame)
-                for ob, values in samples.items():
-                    ob.data.shape_keys.key_blocks.foreach_get("value", values[i])
+            _sample_take(scene, take, frames, samples)
             points = np.empty((len(frames), 2), np.float32)
             points[:, 0] = frames
             for ob, values in samples.items():
@@ -801,6 +823,27 @@ def _gltf_correctives(stack, meshes, tracks):
             stack.callback(setattr, ob, prop, tuple(getattr(ob, prop)))
         stack.callback(setattr, ob, "data", ob.data)
         ob.data = data
+
+
+def _sample_take(scene, take, frames, samples):
+    """glTF holds each owner's boundary pose while a longer track continues."""
+    with ExitStack() as restore:
+        spans = {}
+        for owner in {tr.id_data for tr in take}:
+            start, end = map(int, _span([tr for tr in take if tr.id_data == owner]))
+            ad = owner.animation_data
+            restore.callback(setattr, ad, "use_nla", ad.use_nla)
+            if start > frames.start:
+                scene.frame_set(start)
+                ad.use_nla = False
+            spans[ad] = range(start, end + 1)
+        for i, frame in enumerate(frames):
+            for ad, span in spans.items():
+                if ad.use_nla != (frame in span):
+                    ad.use_nla = frame in span
+            scene.frame_set(frame)
+            for ob, values in samples.items():
+                ob.data.shape_keys.key_blocks.foreach_get("value", values[i])
 
 
 @contextmanager
