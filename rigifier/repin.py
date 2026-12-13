@@ -394,8 +394,12 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
                 if float(np.degrees(np.arcsin(np.clip(-du[2] / Lu, -1.0, 1.0)))) > 40.0:
                     has_hanging_arms = True
         gown = np.zeros(len(Vw), dtype=bool)
-        if moved_hips:
-            gown = skin._gown_blend(W, Vw, Tw, piece, rig, names, H, stiff | layer_mask)
+        refit_skirt = "skirt_front_01" in idx and any(
+            np.linalg.norm(new_h[j] - old_h[j]) + np.linalg.norm(new_t[j] - old_t[j]) > 1e-6 * H
+            for n, j in idx.items() if n.startswith(("thigh.", "shin.", "skirt_")))
+        if moved_hips or refit_skirt:
+            fixed = stiff if refit_skirt else stiff | layer_mask
+            gown = skin._gown_blend(W, Vw, Tw, piece, rig, names, H, fixed)
         # Smoothly cap residual parent/neighbor bleed across u in (0.30, 0.78) of moved limbs
         # ONLY on limbs where a shifted joint actually stranded stale bleed (leaving clean limbs untouched).
         moved_limbs = []
@@ -558,6 +562,9 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
             limit()
             if len(Vw) <= 60000:
                 seams.fasten(Vw, Tw, W, rig, names, piece, H, patch, max_influences, parts_list, inv, pairs)
+
+        if gown.any():
+            skin.drape(W, Vw, Tw, piece, rig, names, H, gown, ~stiff, max_influences)
 
     moved = (W != W_base_w).any(1)
     for ob, off, count in parts_list:

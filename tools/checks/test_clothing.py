@@ -1,22 +1,28 @@
 """Check coverage where the artist cut away skin inside the clothes."""
 
+from math import radians
 from pathlib import Path
 import unittest
 
 import bpy
 from mathutils import Vector
+from mathutils.bvhtree import BVHTree
 import numpy as np
 
 from dev import DATA
-from rigifier import motion, pipeline, skin
+from rigifier import fit, motion, pipeline, skin
 
 
-def rim(body):
+def triangles_of(body):
     me = body.data
     me.calc_loop_triangles()
     triangles = np.empty((len(me.loop_triangles), 3), np.int32)
     me.loop_triangles.foreach_get("vertices", triangles.ravel())
-    return skin.borders(len(me.vertices), triangles)
+    return triangles
+
+
+def rim(body):
+    return skin.borders(len(body.data.vertices), triangles_of(body))
 
 
 def separation(context, inner, outer, rows, signed=False):
@@ -36,6 +42,59 @@ def separation(context, inner, outer, rows, signed=False):
 
 
 class TestClothing(unittest.TestCase):
+    def test_legs_clear_gown(self):
+        from evals.rig import measure, nudge
+
+        ctx = bpy.context
+        meshes, answer, _ = measure.load_artist(str(Path(DATA) / "new/oga_bartender.blend"))
+        rig, _ = pipeline.rig_character(ctx, meshes)
+        h = rig["rf_height"]
+        body, = meshes
+        points, faces = skin._original_verts(body), triangles_of(body)
+        welded, tri, inv, valid = skin.weld(points, faces, 1e-4 * h, only=skin.borders(len(points), faces))
+        parts = skin._groups(len(welded), fit._edges(tri[valid]))[inv]
+        # This character's dress joins the torso. Both shins and shoes are separate islands.
+        dress = parts == np.bincount(parts).argmax()
+        z = (points[:, 2] - points[:, 2].min()) / h
+        cloth = faces[(dress & (z < .55))[faces].all(1)]
+        legs = faces[(~dress & (z < .4))[faces].all(1)]
+        self.assertTrue(len(cloth) and len(legs))
+        for edited in (False, True):
+            if edited:
+                trials = nudge._trials(rig, {"height": h, "answer": answer}, {"trials": ["artist"]})
+                nudge._apply(rig, dict(trials)["artist"], h)
+            drivers = [fc.driver for fc in rig.animation_data.drivers if "skirt_" in fc.data_path]
+            self.assertTrue(drivers and all(d.is_simple_expression for d in drivers))
+
+            def check(pose):
+                with self.subTest(edited=edited, pose=pose):
+                    obj = body.evaluated_get(ctx.evaluated_depsgraph_get())
+                    verts = skin._original_verts(obj).tolist()
+                    skirt = BVHTree.FromPolygons(verts, cloth.tolist(), all_triangles=True)
+                    feet = BVHTree.FromPolygons(verts, legs.tolist(), all_triangles=True)
+                    self.assertEqual(len(skirt.overlap(feet)), 0)
+
+            try:
+                for pose in ("sit", "twist", "squat", "step"):
+                    motion.hold(ctx, rig, pose)
+                    check(pose)
+                for label, left, right, spread in (
+                        ("stride", (33, 18), (-19, 55), 10),
+                        ("heel up", (18, 110), (0, 0), 0),
+                        ("wide seat", (85, 111), (91, 105), 18)):
+                    for side, angles, sign in (("L", left, -1), ("R", right, 1)):
+                        name = "thigh." + side
+                        lift = motion._local(rig, name, (1, 0, 0), -radians(angles[0]))
+                        sideward = motion._local(rig, name, (0, 1, 0), sign * radians(spread))
+                        knee = motion._local(rig, "shin." + side, (1, 0, 0), radians(angles[1]))
+                        rig.pose.bones["c_thigh_fk." + side].matrix_basis = (sideward @ lift).to_matrix().to_4x4()
+                        rig.pose.bones["c_shin_fk." + side].matrix_basis = knee.to_matrix().to_4x4()
+                    rig.update_tag()
+                    ctx.view_layer.update()
+                    check(label)
+            finally:
+                motion.stop(ctx, rig)
+
     def test_coverage_after_moving_pins(self):
         bpy.ops.wm.open_mainfile(filepath=str(Path(DATA) / "tnc/tnc_solo.blend"), load_ui=False)
         ctx = bpy.context

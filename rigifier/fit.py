@@ -109,24 +109,29 @@ class Skeleton:
 
             lx, lz = _eul_xz(local.get(self.role["thigh.L"]))
             rx, rz = _eul_xz(local.get(self.role["thigh.R"]))
-            fx1 = max(lx, rx, 0.0) * 1.00
-            fz1 = (max(lz, 0.0) + min(rz, 0.0)) * 0.25
-            bx1 = max(lx, rx, 0.0) * 0.35 + min(lx, rx, 0.0) * 0.90
-            slx1, slz1 = max(max(lx, 0.0) * 0.92, max(rx, 0.0) * 0.44), max(lz, 0.0) * 0.94
-            srx1, srz1 = max(max(rx, 0.0) * 0.92, max(lx, 0.0) * 0.44), min(rz, 0.0) * 0.94
+            sx, _ = _eul_xz(local.get(self.role.get("shin.L")))
+            sy, _ = _eul_xz(local.get(self.role.get("shin.R")))
+            front = max(lx, rx, 0.)
+            spread = .4 * (max(lz, 0.) + min(rz, 0.))
+            back = .35 * max(0., min(lx, rx)) + min(0., lx + .75 * sx, rx + .75 * sy)
+            tuck = min(0., lx + sx - back, rx + sy - back)
             spec = {
-                "skirt_front_01": (fx1, fz1),
-                "skirt_front_02": (-0.88 * fx1, 0.0),
-                "skirt_back_01": (bx1, fz1),
-                "skirt_back_02": (-0.65 * bx1, 0.0),
-                "skirt_side_01.L": (slx1, slz1),
-                "skirt_side_02.L": (-0.85 * slx1, -0.20 * slz1),
-                "skirt_side_01.R": (srx1, srz1),
-                "skirt_side_02.R": (-0.85 * srx1, -0.20 * srz1),
+                "skirt_front_01": (front, spread),
+                "skirt_front_02": (max(-1.9 * front, .55 * min(0., sx, sy) - .3 * front), 0.),
+                "skirt_back_01": (back, spread),
+                "skirt_back_02": (-.65 * max(back, 0.) + .65 * tuck, 0.),
             }
+            for side, x, z, knee, sign in (("L", lx, max(lz, 0.), sx, 1), ("R", rx, min(rz, 0.), sy, -1)):
+                upper = max(x, .6 * x) + .05 * front + .35 * min(0., max(0., x) + .65 * knee)
+                flare = .15 * max(0., lz, -rz) + max(.23 * x, -.3 * knee - .25 * x, 0.)
+                outward = 1.2 * z + sign * flare
+                lower = max(-1.9 * max(upper, .7), .75 * min(0., knee) - .25 * max(0., upper))
+                spec["skirt_side_01." + side] = (upper, outward)
+                spec["skirt_side_02." + side] = (lower, 0.)
             for sr, (ex, ez) in spec.items():
                 if sr in self.skirt and (abs(ex) > 1e-9 or abs(ez) > 1e-9):
-                    skirt_rot[self.skirt[sr]] = _rotation(2, ez) @ _rotation(0, ex)
+                    x, z = _rotation(0, ex), _rotation(2, ez)
+                    skirt_rot[self.skirt[sr]] = x @ z if sr.startswith("skirt_side_01.") else z @ x
         out = np.zeros((len(self.names), 4, 4))
         for i in self.order:
             R = np.eye(4)

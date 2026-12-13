@@ -1,4 +1,4 @@
-"""Ease cloth and skin folds in a moved blend, without adding bone influences."""
+"""Ease cloth and skin folds inside the rig's weight budget."""
 
 from __future__ import annotations
 
@@ -108,7 +108,7 @@ def _patches(P, T, W, S, cols, free):
         yield points, X[points], effect, local[pairs[b]], local[T[f]], local[edges[e]], max_angle[b], area[f], span[e]
 
 
-def _minimize(base, patches):
+def _minimize(base, patches, drape=False):
     """Diagonally preconditioned descent on the existing weights, with a bounded change."""
     def energy(x):
         loss = .25 * np.sum(x * x)
@@ -137,7 +137,7 @@ def _minimize(base, patches):
             theta, g = _bend(X, pairs, True)
             active = abs(theta) > .9 * angle
             excess = np.sign(theta) * np.maximum(abs(theta) - angle, 0)
-            add(pairs[active], g[active], excess[active], None)
+            add(pairs[active], g[active], excess[active], 1. if drape else None)
             now, g = _area(X, faces, True)
             active = now < .47 * area
             # Losing a broad panel costs more than pinching one tiny triangle in a sculpt.
@@ -154,10 +154,10 @@ def _minimize(base, patches):
     loss, direction = energy(x)
     step = .4
     # A closing face may need more travel than a surface that only creased.
-    cap = np.full((len(base), 1), .09)
+    cap = np.full((len(base), 1), .3 if drape else .09)
     for points, initial, _, _, faces, _, _, area, _ in patches:
         cap[points[faces[_area(initial, faces) < .32 * area]]] = .18
-    for _ in range(16):
+    for _ in range(50 if drape else 16):
         for _ in range(5):
             trial = np.clip(x - step * direction, np.maximum(-cap, -base[:, 1:]), cap)
             trial *= cap / np.maximum(cap, abs(trial.sum(axis=1, keepdims=True)))
@@ -172,14 +172,19 @@ def _minimize(base, patches):
     return np.column_stack([-x.sum(axis=1), x])
 
 
-def ease(V, T, W, rig, names, height, movable):
+def ease(V, T, W, rig, names, height, movable, drape=False):
     """Balance fold angle, face area and stretch across independent and combined bends."""
-    soft = movable & ((W > .0005).sum(axis=1) > 1)
+    soft = movable if drape else movable & ((W > .0005).sum(axis=1) > 1)
     if not soft.any():
         return 0
     sk = fit.Skeleton(rig)
     bones = [sk.index[n] for n in names]
-    poses = list(fit.compound_poses(sk, rig)) + fit.practice(sk)
+    poses = list(fit.compound_poses(sk, rig))
+    if drape:
+        hips = {sk.role["thigh.L"], sk.role["thigh.R"]}
+        poses = [p for p in poses if hips.intersection(p)]
+    else:
+        poses += fit.practice(sk)
     S = np.stack([sk.skinning(p)[bones, :3] for p in poses])
     S[:, :, :, 3] /= height
     if soft.sum() > 60000:
@@ -193,13 +198,22 @@ def ease(V, T, W, rig, names, height, movable):
         return 0
     weights = W[points]
     weights /= np.maximum(weights.sum(axis=1, keepdims=True), 1e-12)
-    cols = np.argsort(-weights, axis=1)[:, :4]
+    rank = weights
+    if drape:
+        # Let either adjoining panel reach a seam, even where the initial blend used one bone.
+        a, b = fit._edges(T).T
+        around = np.zeros_like(weights)
+        np.add.at(around, a, weights[b])
+        np.add.at(around, b, weights[a])
+        around[:, [not n.startswith("skirt_") and n != "pelvis" for n in names]] = 0
+        rank = np.where(weights > .001, 1 + weights, around / (around.sum(1, keepdims=True) + .001))
+    cols = np.argsort(-rank, axis=1)[:, :4]
     base = np.take_along_axis(weights, cols, axis=1)
-    free = soft[points, None] & (base[:, 1:] > .0001)
+    free = soft[points, None] & (np.take_along_axis(rank, cols[:, 1:], axis=1) > .0001)
     patches = list(_patches(P, T, weights, S, cols, free))
     if not patches:
         return 0
-    delta = _minimize(base, patches)
+    delta = _minimize(base, patches, drape)
     moved = (np.abs(delta) > 1e-7).any(axis=1)
     W[points[moved, None], cols[moved]] = base[moved] + delta[moved]
     return int(moved.sum())

@@ -1448,6 +1448,8 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
         if not only_near and len(Vw) <= 60000:
             seams.fasten(Vw, Tw, W, rig, names, piece, height, ~plated & ~gown, max_influences, parts, inv)
             hinges.shoulders(W, rig, names, Vw, piece)
+        if gown.any():
+            drape(W, Vw, Tw, piece, rig, names, height, gown, ~stiff & ~plated, max_influences)
     _trace("clean", W)
 
     # 6. Write each object's vertex groups. Without modifiers that change the vertex count the
@@ -2249,11 +2251,12 @@ def _contacts(P, piece, mask, height):
     return np.array(pairs, np.int64).reshape(-1, 2)
 
 
+SKIRT_ROLES = ("skirt_front_01", "skirt_front_02", "skirt_back_01", "skirt_back_02",
+               "skirt_side_01.L", "skirt_side_02.L", "skirt_side_01.R", "skirt_side_02.R")
+
+
 def _gown_blend(W, V, T, piece, rig, names, height, stiff):
-    """Detect floor-length or knee-length tubular gowns/robes wrapping both legs as one unbroken
-    surface across the centerline (front and back), and replace skin-tight bone heat below the hips
-    with a smooth lateral + vertical skirt drape. Returns a boolean vertex mask of gown vertices so
-    `_limb_cores` leaves them loose instead of pinching a centerline split."""
+    """Reserve a tube around both legs for draping, or blend it directly on rigs without panels."""
     col = {n: j for j, n in enumerate(names)}
     need = ("pelvis", "thigh.L", "thigh.R", "shin.L", "shin.R")
     if not all(k in col for k in need):
@@ -2318,61 +2321,17 @@ def _gown_blend(W, V, T, piece, rig, names, height, stiff):
 
     if not gown.any():
         return gown
-    skirt_roles = ("skirt_front_01", "skirt_front_02", "skirt_back_01", "skirt_back_02",
-                   "skirt_side_01.L", "skirt_side_02.L", "skirt_side_01.R", "skirt_side_02.R")
-    has_skirt_bones = all(r in col for r in skirt_roles)
-    # Require either verified closed-loop skirt helper bones or a real tubular skirt (>= 60 verts)
-    # so coarse 25-35 vert capes/shorts (kk_skeleton_rogue, kenney_male_a) are never mis-blended.
-    if not has_skirt_bones and int(gown.sum()) < 60:
+    if all(r in col for r in SKIRT_ROLES):
+        arms = [i for i, name in enumerate(names) if name.partition(".")[0].split("_0")[0] in ARM_BONES]
+        ids = np.flatnonzero(gown)
+        gown[ids[W[np.ix_(ids, arms)].sum(1) > .5]] = False
+        return gown
+    if int(gown.sum()) < 60:
         return np.zeros(len(V), bool)
 
     gi = np.flatnonzero(gown)
     Pg = V[gi]
-    # Smooth fade-in below hip_z + 0.03 * H so the waistband transitions cleanly into the bodice.
     fade_top = _smooth((hip_z + 0.03 * height - Pg[:, 2]) / max(0.08 * height, 1e-6))
-    if has_skirt_bones:
-        # Dedicated 4-panel x 2-segment addon-free skirt helper ring:
-        # Each vertex blends smoothly across at most 2 adjacent azimuth panels (C1 sin^2/cos^2) and
-        # 2 vertical segments (pelvis + _01 above knee, _01 + _02 below knee) -> strictly <= 4 bones.
-        sf1, sf2 = col["skirt_front_01"], col["skirt_front_02"]
-        sb1, sb2 = col["skirt_back_01"], col["skirt_back_02"]
-        sl1, sl2 = col["skirt_side_01.L"], col["skirt_side_02.L"]
-        sr1, sr2 = col["skirt_side_01.R"], col["skirt_side_02.R"]
-        leg_cols = [p_pelv, p_tl, p_tr, p_sl, p_sr, sf1, sf2, sb1, sb2, sl1, sl2, sr1, sr2]
-        mass = W[gi][:, leg_cols].sum(1)
-        # Azimuth angle: 0 = front (-Y), +pi/2 = left (+X), -pi/2 = right (-X), +/-pi = back (+Y)
-        theta = np.arctan2(Pg[:, 0] - cx, -(Pg[:, 1] - cy))
-        # Panel weights: at most 2 adjacent panels nonzero at any angle
-        w_f = np.where(np.abs(theta) < 0.5 * np.pi, np.cos(theta) ** 2, 0.0)
-        w_b = np.where(np.abs(theta) > 0.5 * np.pi, np.cos(theta) ** 2, 0.0)
-        w_l = np.where(theta > 0.0, np.sin(theta) ** 2, 0.0)
-        w_r = np.where(theta < 0.0, np.sin(theta) ** 2, 0.0)
-        pan_sum = np.maximum(w_f + w_b + w_l + w_r, 1e-12)
-        w_f, w_b, w_l, w_r = w_f / pan_sum, w_b / pan_sum, w_l / pan_sum, w_r / pan_sum
-        # Vertical blend: taper pelvis off by mid-thigh so the front skirt clears lifted thighs/knees
-        # cleanly in sit and twist while keeping a smooth transition into the waistband; lower segment
-        # _02 bends smoothly downward below knee_z so the hem drapes vertically over the shins.
-        t_pelv = _smooth((Pg[:, 2] - knee_z) / max(hip_z + 0.03 * height - knee_z, 1e-6))
-        low_top = knee_z + 0.15 * (hip_z - knee_z)
-        t_low = _smooth((low_top - Pg[:, 2]) / max(low_top - ankle_z, 1e-6)) * 0.80
-        t_up = np.maximum(1.0 - t_pelv - t_low, 0.0)
-        new_w = {
-            p_pelv: t_pelv,
-            p_tl: np.zeros(len(gi)), p_tr: np.zeros(len(gi)),
-            p_sl: np.zeros(len(gi)), p_sr: np.zeros(len(gi)),
-            sf1: t_up * w_f, sf2: t_low * w_f,
-            sb1: t_up * w_b, sb2: t_low * w_b,
-            sl1: t_up * w_l, sl2: t_low * w_l,
-            sr1: t_up * w_r, sr2: t_low * w_r,
-        }
-        for col_j in leg_cols:
-            W[gi, col_j] = (1.0 - fade_top) * W[gi, col_j] + fade_top * (mass * new_w[col_j])
-        Tg = T[gown[T].any(1)]
-        if len(Tg):
-            _relax(W, Tg, gown, 10, 0.5)
-        return gown
-
-    # Fallback when no skirt helpers exist: smooth lateral + vertical drape on pelvis/thigh/shin.
     front = _smooth((cy - Pg[:, 1]) / max(0.08 * height, 1e-6))
     half_span = (1.65 - 0.45 * front) * hip_hw
     u_lr = _smooth((Pg[:, 0] - (cx - half_span)) / np.maximum(2.0 * half_span, 1e-6))
@@ -2393,6 +2352,49 @@ def _gown_blend(W, V, T, piece, rig, names, height, stiff):
     if len(Tg):
         _relax(W, Tg, gown, 6, 0.5)
     return gown
+
+
+def drape(W, V, T, piece, rig, names, height, gown, movable, limit):
+    """Fit a continuous hem to the current hips and knees after the ordinary limb solve."""
+    from . import folds
+
+    col = {n: i for i, n in enumerate(names)}
+    if not all(r in col for r in SKIRT_ROLES):
+        return
+
+    def center(bone):
+        return np.mean([rig.matrix_world @ rig.data.bones[bone + s].head_local for s in (".L", ".R")], axis=0)
+
+    hip = center("thigh")
+    depth = max(hip[2] - center("shin")[2], 1e-6)
+    waist = movable & (V[:, 2] >= hip[2]) & (V[:, 2] <= hip[2] + .10 * height)
+    legs = [col[n] for n in ("thigh.L", "thigh.R", "shin.L", "shin.R")]
+    belt = waist | (gown & movable)
+    attached = np.isin(piece, np.unique(piece[gown]))
+    low_edge = np.full(piece.max() + 1, np.inf)
+    np.minimum.at(low_edge, piece, V[:, 2])
+    belt &= attached | (low_edge[piece] >= hip[2])
+    W[belt, col["pelvis"]] += W[np.ix_(belt, legs)].sum(1)
+    W[np.ix_(belt, legs)] = 0
+    # Each ring blends two adjacent panels. The wider back covers a tucked heel.
+    gi = np.flatnonzero(gown & movable)
+    x, y, z = (V[gi] - hip).T
+    peak = y**2 / (x**2 + y**2 + 1e-12 * height**2)
+    peak = np.where(y > 0, 1 - (1 - peak)**1.5, peak)
+    panels = np.column_stack((peak * (y < 0), peak * (y >= 0),
+                              (1 - peak) * (x > 0), (1 - peak) * (x <= 0)))
+    d = -z / depth
+    pelvis = 1 - _smooth((d + .16) / .9)
+    low = _smooth((d - .75) / .45)
+    target = np.zeros((len(gi), len(names)))
+    target[:, col["pelvis"]] = pelvis
+    target[:, [col[k] for k in SKIRT_ROLES[::2]]] = panels * (1 - pelvis - low)[:, None]
+    target[:, [col[k] for k in SKIRT_ROLES[1::2]]] = panels * low[:, None]
+    W[gi] += _smooth((d + .06) / .21)[:, None] * (target - W[gi])
+    patch = belt & attached
+    W[patch] = clean(W[patch], limit, 0.)
+    folds.ease(V, T, W, rig, names, height, patch, drape=True)
+    W[patch] = clean(W[patch], limit, 0.)
 
 
 def _crotch(W, V, T, names, height, piece=None):

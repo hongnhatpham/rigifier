@@ -1087,14 +1087,8 @@ def _auto_shoulder(rig, pb, bones, copy, switch, put):
 
 
 def _skirt_helpers(rig, pb):
-    """Addon-free simple-expression drivers for tubular-gown skirt helper bones.
-
-    All 8 skirt helpers point downward (-Z) with roll target 'front' (-Y), sharing the exact local
-    axes of thigh.L/thigh.R (+ROT_X = forward swing, +ROT_Z/.L and -ROT_Z/.R = outward swing).
-    Upper segments follow the leading thigh outward/forward so knees never poke through; lower
-    segments counter-rotate back toward vertical so the hem drapes smoothly downward in sit/squat
-    instead of flipping inside-out. Zero rotation at rest -> exact 0.000 mm rest drift."""
-    if "thigh.L" not in pb or "thigh.R" not in pb:
+    """Follow the leading thigh at the front and the tucked heel at the back."""
+    if "skirt_front_01" not in pb or not all(b + s in pb for b in ("thigh.", "shin.") for s in SIDES):
         return
 
     def _tx_drv(bone_name, axis, expr, vars_spec):
@@ -1120,34 +1114,30 @@ def _skirt_helpers(rig, pb):
                 pb[bn].driver_remove("rotation_euler", ax)
             pb[bn].rotation_euler = (0.0, 0.0, 0.0)
 
-    if "skirt_front_01" in pb:
-        _tx_drv("skirt_front_01", 0, "max(max(lx, rx), 0.0) * 1.00",
-                [("lx", "thigh.L", "ROT_X"), ("rx", "thigh.R", "ROT_X")])
-        _tx_drv("skirt_front_01", 2, "(max(lz, 0.0) + min(rz, 0.0)) * 0.25",
-                [("lz", "thigh.L", "ROT_Z"), ("rz", "thigh.R", "ROT_Z")])
-    if "skirt_front_02" in pb and "skirt_front_01" in pb:
-        _tx_drv("skirt_front_02", 0, "-px * 0.88", [("px", "skirt_front_01", "ROT_X")])
-    if "skirt_back_01" in pb:
-        _tx_drv("skirt_back_01", 0, "max(max(lx, rx), 0.0) * 0.35 + min(min(lx, rx), 0.0) * 0.90",
-                [("lx", "thigh.L", "ROT_X"), ("rx", "thigh.R", "ROT_X")])
-        _tx_drv("skirt_back_01", 2, "(max(lz, 0.0) + min(rz, 0.0)) * 0.25",
-                [("lz", "thigh.L", "ROT_Z"), ("rz", "thigh.R", "ROT_Z")])
-    if "skirt_back_02" in pb and "skirt_back_01" in pb:
-        _tx_drv("skirt_back_02", 0, "-px * 0.65", [("px", "skirt_back_01", "ROT_X")])
-    if "skirt_side_01.L" in pb:
-        _tx_drv("skirt_side_01.L", 0, "max(max(lx, 0.0) * 0.92, max(rx, 0.0) * 0.44)",
-                [("lx", "thigh.L", "ROT_X"), ("rx", "thigh.R", "ROT_X")])
-        _tx_drv("skirt_side_01.L", 2, "max(lz, 0.0) * 0.94", [("lz", "thigh.L", "ROT_Z")])
-    if "skirt_side_02.L" in pb and "skirt_side_01.L" in pb:
-        _tx_drv("skirt_side_02.L", 0, "-px * 0.85", [("px", "skirt_side_01.L", "ROT_X")])
-        _tx_drv("skirt_side_02.L", 2, "-pz * 0.20", [("pz", "skirt_side_01.L", "ROT_Z")])
-    if "skirt_side_01.R" in pb:
-        _tx_drv("skirt_side_01.R", 0, "max(max(rx, 0.0) * 0.92, max(lx, 0.0) * 0.44)",
-                [("rx", "thigh.R", "ROT_X"), ("lx", "thigh.L", "ROT_X")])
-        _tx_drv("skirt_side_01.R", 2, "min(rz, 0.0) * 0.94", [("rz", "thigh.R", "ROT_Z")])
-    if "skirt_side_02.R" in pb and "skirt_side_01.R" in pb:
-        _tx_drv("skirt_side_02.R", 0, "-px * 0.85", [("px", "skirt_side_01.R", "ROT_X")])
-        _tx_drv("skirt_side_02.R", 2, "-pz * 0.20", [("pz", "skirt_side_01.R", "ROT_Z")])
+    thighs = [("lx", "thigh.L", "ROT_X"), ("rx", "thigh.R", "ROT_X")]
+    knees = [("sx", "shin.L", "ROT_X"), ("sy", "shin.R", "ROT_X")]
+    spread = [("lz", "thigh.L", "ROT_Z"), ("rz", "thigh.R", "ROT_Z")]
+    for panel in ("skirt_front_01", "skirt_back_01"):
+        _tx_drv(panel, 2, ".4 * (max(lz, 0) + min(rz, 0))", spread)
+    _tx_drv("skirt_front_01", 0, "max(lx, rx, 0)", thighs)
+    _tx_drv("skirt_front_02", 0, "max(-1.9*px, .55*min(0, sx, sy) - .3*px)",
+            [("px", "skirt_front_01", "ROT_X")] + knees)
+    _tx_drv("skirt_back_01", 0, ".35*max(0, min(lx, rx)) + min(0, lx+.75*sx, rx+.75*sy)", thighs + knees)
+    _tx_drv("skirt_back_02", 0, "-.65*max(px, 0) + .65*min(0, lx+sx-px, rx+sy-px)",
+            [("px", "skirt_back_01", "ROT_X")] + thighs + knees)
+    for side, outward, sign in (("L", "max", "+"), ("R", "min", "-")):
+        panel = "skirt_side_01." + side
+        thigh = "thigh." + side
+        knee = ("sx", "shin." + side, "ROT_X")
+        tx, z = ("lx", "lz") if side == "L" else ("rx", "rz")
+        _tx_drv(panel, 0, f"max({tx}, .6*{tx}) + .05*max(lx, rx, 0) + .35*min(0, max(0, {tx}) + .65*sx)",
+                thighs + [knee])
+        _tx_drv(panel, 2, f"1.2*{outward}({z}, 0) {sign} (.15*max(0, lz, -rz) + max(.23*tx, -.3*sx-.25*tx, 0))",
+                spread + [("tx", thigh, "ROT_X"), knee])
+        if panel in pb:
+            pb[panel].rotation_mode = "ZYX"
+        _tx_drv("skirt_side_02." + side, 0, "max(-1.9*max(px, .7), .75*min(0, sx) - .25*max(0, px))",
+                [("px", panel, "ROT_X"), knee])
 
 
 def _average(fc, rig, path):
