@@ -56,7 +56,7 @@ def _before_switch(context, rig, owner, prop):
         return motion.capture_pose(rig, controls_only=True)
 
 
-def _hold_before(context, rig, before, names, owner, extras):
+def _hold_before(context, rig, before, names, owner, props):
     """Sample the previous frame without discarding unkeyed edits on the current one."""
     scene = context.scene
     frame, sub = scene.frame_current, scene.frame_subframe
@@ -65,7 +65,7 @@ def _hold_before(context, rig, before, names, owner, extras):
         motion.restore_pose(rig, before)
         scene.frame_set(frame - 1, subframe=sub)
         _key_controls(rig, names, frame + sub - 1)
-        for prop in extras:
+        for prop in props:
             rig.pose.bones[owner].keyframe_insert(f'["{prop}"]', frame=frame + sub - 1)
     finally:
         scene.frame_set(frame, subframe=sub)
@@ -73,19 +73,14 @@ def _hold_before(context, rig, before, names, owner, extras):
         _update(context, rig)
 
 
-def _key(context, rig, names, prop_owner, prop, old_value, before=None, extras=()):
+def _key(context, rig, names, prop_owner, prop, before, extras=()):
     """Step the switch and key the controls it moves."""
     path = f'pose.bones["{prop_owner}"]["{prop}"]'
-    if before is None and not _keying(context, rig, prop_owner, prop):
+    if before is None:
         return
-    if before is not None and names:
-        _hold_before(context, rig, before, names, prop_owner, extras)
+    _hold_before(context, rig, before, names, prop_owner, (prop, *extras))
     frame = context.scene.frame_current + context.scene.frame_subframe
     owner = rig.pose.bones[prop_owner]
-    new_value = owner[prop]
-    owner[prop] = old_value
-    owner.keyframe_insert(f'["{prop}"]', frame=frame - 1)
-    owner[prop] = new_value
     owner.keyframe_insert(f'["{prop}"]', frame=frame)
     fc = _fcurve(rig, path)
     if fc:
@@ -169,7 +164,6 @@ def snap_limb(context, rig, limb, side, to_ik):
     _update(context)
     before = _before_switch(context, rig, ctl, "ik")
     pose = {n: pb[n].matrix.copy() for n in deform}
-    old = pb[ctl]["ik"]
     clavicle = f"c_clavicle.{side}"
     auto = pb.get(f"mch_clavicle_auto.{side}") if limb == "arm" else None
     shoulder = auto.matrix.to_quaternion() if auto and pb[clavicle].get("follow") else None
@@ -211,7 +205,7 @@ def snap_limb(context, rig, limb, side, to_ik):
             if bone == upper:
                 match()
             changed.append(name)
-    _key(context, rig, changed, ctl, "ik", old, before, extras)
+    _key(context, rig, changed, ctl, "ik", before, extras)
     _show(rig, limb, to_ik)
 
 
@@ -221,7 +215,6 @@ def switch_space(context, rig, ctl, value):
     before = _before_switch(context, rig, ctl, "space")
     _update(context)
     m = pb.matrix.copy()
-    old = pb["space"]
     pb["space"] = int(value)
     _update(context, rig)
     # Setting the control can move what it hangs from (an FK arm moves the automatic shoulder it
@@ -231,7 +224,7 @@ def switch_space(context, rig, ctl, value):
         _update(context, rig)
         if all(abs(a - b) < 1e-7 for ra, rb in zip(pb.matrix, m) for a, b in zip(ra, rb)):
             break
-    _key(context, rig, [ctl], ctl, "space", old, before)
+    _key(context, rig, [ctl], ctl, "space", before)
 
 
 def is_ik(rig, limb, side):
@@ -246,12 +239,12 @@ def snap_module(context, rig, mod_or_key, to_ik):
     if m is None:
         return False
     ctl = modules.primary_control(rig, m)
-    old = rig.pose.bones[ctl].get("ik", 1.0) if (ctl and ctl in rig.pose.bones) else (0.0 if to_ik else 1.0)
+    before = _before_switch(context, rig, ctl, "ik") if ctl else None
     ok = modules.snap_module(context, rig, m, to_ik)
     if ok and ctl and ctl in rig.pose.bones:
         changed = [n for n in rig.pose.bones.keys() if rig.data.bones[n].get(modules.MOD_TAG) == modules.mod_key(m)
                    and n.startswith("c_")]
-        _key(context, rig, changed, ctl, "ik", old)
+        _key(context, rig, changed, ctl, "ik", before)
     return ok
 
 

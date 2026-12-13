@@ -37,6 +37,69 @@ class TestControls(unittest.TestCase):
         return np.array([[p.head, p.tail, p.head + p.x_axis * p.length] for p in
                          (self.pb[f"{n}.{side}"] for n in ("clavicle", "upperarm", "forearm", "hand"))])
 
+    def test_keep_clips(self):
+        ctx = bpy.context
+        hand = self.pb["c_hand_ik.L"]
+        hand.keyframe_insert("location", frame=1)
+        hand.location.x = .2
+        hand.keyframe_insert("location", frame=12)
+        original = self.rig.animation_data.action.name
+        motion.start(ctx, self.rig)
+        self.rig.animation_data.action.name = "Study"
+        motion.stop(ctx, self.rig)
+        bpy.ops.wm.save_as_mainfile(filepath=str(self.path / "study.blend"))
+        self.open("study.blend")
+        self.assertEqual(self.rig.animation_data.action.name, "Study")
+        self.assertIn(original, bpy.data.actions)
+        self.assertEqual(tuple(bpy.data.actions[original].frame_range), (1., 12.))
+        motion.start(ctx, self.rig)
+        self.rig.animation_data.action = bpy.data.actions[original]
+        motion.stop(ctx, self.rig)
+        self.assertGreater(bpy.data.actions["Study"].users, 0)
+
+    def test_revise_switch(self):
+        scene = bpy.context.scene
+        self.pb["c_spine_03"].rotation_quaternion = Quaternion((0, 0, 1), .65)
+        hand = self.pb["c_hand_ik.L"]
+        self.update()
+        m = hand.matrix.copy()
+        m.translation = self.pb["upperarm.L"].head + Vector((.12, -.18, .22)) * self.h
+        hand.matrix = m
+        self.update()
+        scene.frame_set(9)
+        before = self.arm()
+        scene.frame_set(10)
+        scene.tool_settings.use_keyframe_insert_auto = True
+        for space in (1, 2):
+            bpy.ops.rigifier.space(bone="c_arm_pole.L", value=space)
+        scene.frame_set(9)
+        self.assertEqual(self.pb["c_arm_pole.L"]["space"], 0)
+        np.testing.assert_allclose(self.arm(), before, atol=.0001 * self.h)
+
+    def test_feet_in_squat(self):
+        ctx = bpy.context
+        for s in "LR":
+            self.pb[f"c_foot_ik.{s}"]["space"] = 1
+            self.pb[f"c_knee_pole.{s}"]["space"] = 2
+        self.update()
+        for play in (False, True):
+            with self.subTest(play=play):
+                if play:
+                    motion.start(ctx, self.rig)
+                    ctx.scene.frame_set(motion.KEYS[motion.POSES.index("squat")])
+                else:
+                    motion.hold(ctx, self.rig, "squat")
+                try:
+                    for s in "LR":
+                        foot = self.pb[f"foot.{s}"]
+                        self.assertLess((foot.head - foot.bone.head_local).length, .0001 * self.h)
+                        leg = self.pb[f"shin.{s}"]
+                        self.assertGreater((leg.head - leg.bone.head_local).length, .05 * self.h)
+                finally:
+                    motion.stop(ctx, self.rig)
+                self.assertEqual(self.pb["c_foot_ik.L"]["space"], 1)
+                self.assertEqual(self.pb["c_knee_pole.R"]["space"], 2)
+
     def test_reach_predictions(self):
         ctx, rig = bpy.context, self.rig
         sk = fit.Skeleton(rig)

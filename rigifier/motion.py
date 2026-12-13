@@ -182,7 +182,11 @@ def _set_pose(rig, kind, values):
     _clear_pose(rig)
     for name in rig[STATE]["props"]:
         p = rig.pose.bones.get(name)
-        if p is None or not name.startswith(("c_hand_ik.", "c_foot_ik.")):
+        if p is None:
+            continue
+        if "space" in p:
+            p["space"] = 0
+        if not name.startswith(("c_hand_ik.", "c_foot_ik.")):
             continue
         if "ik" in p:
             p["ik"] = float(name.startswith("c_foot_ik.") and kind not in ("sit", "step"))
@@ -315,9 +319,10 @@ def stop(context, rig):
         return
     ad = rig.animation_data or rig.animation_data_create()
     clip = state.get("clip")
+    original = state.get("action")
     restore = ad.action is None or (ad.action == clip and is_test_action(clip))
     if restore:
-        ad.action = state.get("action")
+        ad.action = original
         if ad.action:
             slot = next((s for s in ad.action.slots if s.handle == state["slot"]), None)
             ad.action_slot = slot
@@ -340,10 +345,14 @@ def stop(context, rig):
         if name in rig.data.collections_all:
             rig.data.collections_all[name].is_solo = True
     del rig[STATE]
+    if original and not original.users:
+        original.use_fake_user = True
     if is_test_action(clip) and not clip.users:
         bpy.data.actions.remove(clip)
     elif clip is not None and not is_test_action(clip) and STATE in clip:
         del clip[STATE]
+        if not clip.users:
+            clip.use_fake_user = True
     rig.update_tag()
     if not restore:
         scene.frame_set(scene.frame_current, subframe=scene.frame_subframe)
