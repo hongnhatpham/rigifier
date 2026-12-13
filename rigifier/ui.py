@@ -174,12 +174,34 @@ class RIGIFIER_OT_edit_joints(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class RIGIFIER_OT_pose(bpy.types.Operator):
+    """Switch between posing the rig and Object Mode"""
+
+    bl_idname = "rigifier.pose"
+    bl_label = "Pose"
+    bl_options = {"UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode in {"OBJECT", "POSE"} and _active_rig(context) is not None
+
+    def execute(self, context):
+        if context.mode == "POSE":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        else:
+            pipeline.activate(context, _active_rig(context))
+            bpy.ops.object.mode_set(mode="POSE")
+        return {"FINISHED"}
+
+
 class RIGIFIER_OT_apply_joints(bpy.types.Operator):
     """Rebuild the controls and skin from the joints as you placed them"""
 
     bl_idname = "rigifier.apply_joints"
     bl_label = "Apply Joints"
     bl_options = {"REGISTER", "UNDO"}
+
+    pose_after: BoolProperty(name="Enter Pose Mode", default=False, options={"SKIP_SAVE"})
 
     @classmethod
     def poll(cls, context):
@@ -189,6 +211,9 @@ class RIGIFIER_OT_apply_joints(bpy.types.Operator):
         rig = _active_rig(context)
         try:
             lines = pipeline.apply_joints(context, rig, _settings(context).max_influences)
+            if self.pose_after:
+                pipeline.activate(context, rig)
+                bpy.ops.object.mode_set(mode="POSE")
         except Exception as e:  # noqa: BLE001
             return _failed(self, "Applying joints", e)
         self.report({"INFO"}, lines[-1] if lines else "Joints applied")
@@ -835,65 +860,58 @@ class VIEW3D_PT_rigifier(bpy.types.Panel):
             return
         editing = context.mode == "EDIT_ARMATURE"
         playing = bool(rig and motion.is_playing(rig))
-        if not rig or not (playing or editing):
-            box = layout.box()
-            box.label(text="Rig", icon="ARMATURE_DATA")
-            is_creature = bool(rig and rig.get("rf_kind"))
-            if not is_creature:
-                col = box.column(align=True)
-                col.scale_y = 1.5
-                col.operator("rigifier.rig", text="Re-rig Humanoid" if rig else "Rig Character", icon="PLAY")
-                if not rig:
-                    sub = box.column(align=True)
-                    sub.prop(s, "rig_preset", text="")
-                    sub.operator("rigifier.new_custom_rig", text="Create Creature / Custom Rig", icon="ADD")
-                row = box.row(align=True)
-                row.prop(s, "fingers", toggle=True)
-                row.prop(s, "max_influences")
-            else:
-                kind_lbl = dict((k, lbl) for k, lbl, _ in parts.presets_mod.PRESETS).get(
-                    str(rig.get("rf_kind")), str(rig.get("rf_kind")).capitalize()
-                )
-                box.label(text=f"Creature: {kind_lbl}", icon="OUTLINER_OB_ARMATURE")
-                row = box.row(align=True)
-                row.operator("rigifier.apply_joints", text="Rebuild Controls", icon="FILE_REFRESH")
-                row.prop(s, "max_influences")
-            if not rig:
-                n = len(pipeline.character_meshes(context))
-                box.label(text=(f"{n} meshes to rig" if n > 1 else "1 mesh to rig") if n else "Select your character",
-                          icon="INFO")
-            else:
-                col = box.column(align=True)
-                for line in rig.get("rf_summary", "").split("\n"):
-                    warn = line.startswith("! ")
-                    col.label(text=line[2:] if warn else line, icon="ERROR" if warn else "NONE")
-
         if not rig:
+            box = layout.box()
+            row = box.row()
+            row.scale_y = 1.5
+            row.operator("rigifier.rig", icon="PLAY")
+            row = box.row(align=True)
+            row.prop(s, "fingers", toggle=True)
+            row.prop(s, "max_influences")
+            n = len(pipeline.character_meshes(context))
+            box.label(text=(f"{n} meshes to rig" if n > 1 else "1 mesh to rig") if n else "Select your character",
+                      icon="INFO")
+            box = layout.box()
+            box.prop(s, "rig_preset", text="")
+            box.operator("rigifier.new_custom_rig", icon="ADD")
             return
+
         box = layout.box()
+        humanoid = not rig.get("rf_kind")
         if editing:
-            box.label(text="Adjust Joints", icon="BONE_DATA")
-            if not rig.get("rf_kind"):
+            header = box.row(align=True)
+            header.label(text="Adjust Joints", icon="BONE_DATA")
+            if humanoid:
+                header.operator("rigifier.reset_pins", text="Reset Pins", icon="LOOP_BACK")
                 row = box.row(align=True)
-                row.prop(s, "joint_pins", toggle=True, icon="PIVOT_CURSOR")
+                row.prop(s, "joint_pins", toggle=True, text="Pins", icon="PIVOT_CURSOR")
                 row.prop(rig.data, "use_mirror_x", text="Mirror X", toggle=True, icon="MOD_MIRROR")
+                row = box.row(align=True)
+                row.operator_context = "EXEC_REGION_WIN"
+                row.operator("view3d.view_axis", text="Front").type = "FRONT"
+                row.operator("view3d.view_axis", text="Side").type = "RIGHT"
+            row = box.row()
+            row.scale_y = 1.5
+            row.operator("rigifier.apply_joints", icon="CHECKMARK").pose_after = humanoid
+        elif not playing:
+            if context.mode != "POSE":
+                for line in rig.get("rf_summary", "").splitlines():
+                    if line.startswith("! "):
+                        box.label(text=line[2:], icon="ERROR")
+            row = box.row(align=True)
+            row.scale_y = 1.5
+            row.operator("rigifier.edit_joints", icon="BONE_DATA")
+            posing = context.mode == "POSE"
+            row.operator("rigifier.pose", text="Done" if posing else "Pose",
+                         icon="CHECKMARK" if posing else "POSE_HLT", depress=posing)
         if "thigh.L" in rig.data.bones and not editing:
             row = box.row(align=True)
-            row.scale_y = 1.25
             if playing:
                 row.operator("rigifier.test_motion", text="Stop Test Motion", icon="PAUSE", depress=True)
             else:
                 row.operator("rigifier.test_motion", text="Test Motion", icon="PLAY")
             row.operator("rigifier.check_skin", icon="VIEWZOOM")
 
-        if not playing:
-            row = box.row(align=True)
-            if editing:
-                row.scale_y = 1.35
-                row.operator("rigifier.apply_joints", icon="CHECKMARK")
-            else:
-                row.operator("rigifier.edit_joints", icon="BONE_DATA")
-                row.operator("rigifier.reskin", icon="MOD_VERTEX_WEIGHT")
         if editing:
             row = box.row(align=True)
             pending = False
@@ -941,6 +959,22 @@ class VIEW3D_PT_rigifier(bpy.types.Panel):
 
         if editing:
             return
+        if not playing:
+            header, sub = layout.panel("rigifier_rebuild", default_closed=True)
+            header.label(text="Rebuild", icon="FILE_REFRESH")
+            if sub:
+                for line in rig.get("rf_summary", "").splitlines():
+                    if not line.startswith("! "):
+                        sub.label(text=line)
+                row = sub.row(align=True)
+                if humanoid:
+                    row.prop(s, "fingers", toggle=True)
+                row.prop(s, "max_influences")
+                if humanoid:
+                    sub.operator("rigifier.rig", text="Re-rig Humanoid", icon="ARMATURE_DATA")
+                else:
+                    sub.operator("rigifier.apply_joints", text="Rebuild Controls", icon="FILE_REFRESH")
+                sub.operator("rigifier.reskin", icon="MOD_VERTEX_WEIGHT")
         box = layout.box()
         box.label(text="Export", icon="EXPORT")
         box.row().prop(s, "engine", expand=True)
@@ -982,6 +1016,8 @@ CLASSES = (
     RIGIFIER_OT_rig,
     RIGIFIER_OT_new_custom_rig,
     joint_view.RIGIFIER_OT_move_joint,
+    joint_view.RIGIFIER_OT_reset_pins,
+    RIGIFIER_OT_pose,
     joint_view.RIGIFIER_GT_joints,
     joint_view.RIGIFIER_GGT_joints,
     RIGIFIER_OT_edit_joints,

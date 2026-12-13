@@ -39,6 +39,33 @@ class TestEditing(unittest.TestCase):
     def setUp(self):
         bpy.ops.wm.open_mainfile(filepath=self.file, load_ui=False)
 
+    def test_adjust_and_pose(self):
+        rig, body = character()
+        bpy.context.view_layer.objects.active = body
+        bpy.ops.rigifier.pose()
+        self.assertEqual(bpy.context.active_object, rig)
+        self.assertEqual(rig.mode, "POSE")
+        bpy.ops.rigifier.edit_joints()
+        bones = rig.data.edit_bones
+        start = bones["shin.L"].head.copy()
+        target = start + Vector((0, -.01, .02))
+        bones["shin.L"].head = target
+        bpy.ops.rigifier.reset_pins()
+        self.assertLess((bones["shin.L"].head - start).length, 1e-6)
+        self.assertLess((bones["thigh.L"].tail - start).length, 1e-6)
+        bones["shin.L"].head = target
+        bpy.ops.rigifier.apply_joints(pose_after=True)
+        self.assertEqual(rig.mode, "POSE")
+        self.assertLess((rig.data.bones["thigh.L"].tail_local - target).length, 1e-6)
+        bpy.ops.rigifier.edit_joints()
+        bones = rig.data.edit_bones
+        bones["shin.L"].head = start
+        bpy.ops.rigifier.reset_pins()
+        self.assertLess((bones["shin.L"].head - target).length, 1e-6)
+        bpy.ops.rigifier.apply_joints(pose_after=True)
+        bpy.ops.rigifier.pose()
+        self.assertEqual(rig.mode, "OBJECT")
+
     def test_repin(self):
         rig, body = character()
         names = [b.name for b in rig.data.bones if b.use_deform]

@@ -333,9 +333,7 @@ def _remove_rig(rig, keep_objects):
         bpy.data.armatures.remove(arm)
 
 
-def edit_joints(context, rig):
-    """Show only the deform bones in edit mode, mirrored, for the user to move joints."""
-    motion.stop(context, rig)
+def activate(context, rig):
     if context.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
     for o in context.selected_objects:
@@ -343,6 +341,12 @@ def edit_joints(context, rig):
     rig.hide_set(False)
     rig.select_set(True)
     context.view_layer.objects.active = rig
+
+
+def edit_joints(context, rig):
+    """Show only the deform bones in edit mode, mirrored, for the user to move joints."""
+    motion.stop(context, rig)
+    activate(context, rig)
     vis = {c.name: c.is_visible for c in rig.data.collections}
     rig["rf_vis"] = vis
     for c in rig.data.collections:

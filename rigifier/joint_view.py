@@ -24,6 +24,28 @@ def select_head(rig, name):
         bone.parent.select_tail = True
 
 
+class RIGIFIER_OT_reset_pins(bpy.types.Operator):
+    """Return the limb pins to their last applied positions"""
+
+    bl_idname = "rigifier.reset_pins"
+    bl_label = "Reset Pins"
+    bl_options = {"UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        rig = context.active_object
+        return (context.mode == "EDIT_ARMATURE" and pipeline.is_rig(rig) and not rig.get("rf_kind")
+                and "rf_jpos" in rig)
+
+    def execute(self, context):
+        rig = context.active_object
+        for name in PINS:
+            b = rig.data.edit_bones.get(name)
+            if b and name in rig["rf_jpos"]:
+                b.head = rig["rf_jpos"][name][:3]
+        return {"FINISHED"}
+
+
 class RIGIFIER_OT_move_joint(bpy.types.Operator):
     """Drag a joint or press X, Y or Z to move it along one axis"""
 
@@ -53,8 +75,8 @@ class RIGIFIER_GT_joints(bpy.types.Gizmo):
 
     def test_select(self, context, location):
         x, y = location
-        d, self.hover = min((((p.x - x) ** 2 + (p.y - y) ** 2, i) for i, p in self.dots.items()),
-                            default=(float("inf"), -1))
+        d, self.hover = min((((p.x - x) ** 2 + (p.y - y) ** 2, i) for i, p in reversed(self.dots.items())),
+                            key=lambda pair: pair[0], default=(float("inf"), -1))
         return self.hover if d < (self.radius * 1.5) ** 2 else -1
 
     def draw(self, context):
@@ -102,13 +124,15 @@ class RIGIFIER_GGT_joints(bpy.types.GizmoGroup):
 
     def draw_prepare(self, context):
         rig = context.active_object
-        dots = {}
+        dots = []
+        view = context.region_data
         for i, name in enumerate(PINS):
             b = rig.data.edit_bones.get(name)
             if b is None or b.hide or b.get("rf_stub"):
                 continue
-            p = location_3d_to_region_2d(context.region, context.region_data, rig.matrix_world @ b.head)
+            world = rig.matrix_world @ b.head
+            p = location_3d_to_region_2d(context.region, view, world)
             if p is not None:
-                dots[i] = p
-        self.gz.dots = dots
+                dots.append(((view.view_matrix @ world).z, i, p))
+        self.gz.dots = {i: p for _, i, p in sorted(dots)}
         self.gz.radius = 7.5 * context.preferences.system.ui_scale

@@ -9,6 +9,7 @@ import blf
 import bpy
 import gpu
 import numpy as np
+from bpy_extras.view3d_utils import location_3d_to_region_2d
 from gpu_extras.batch import batch_for_shader
 
 from . import picker, pipeline
@@ -177,17 +178,19 @@ class Part:
 class View:
     """Where everything goes this redraw, in region pixels, and what each part does."""
 
-    def __init__(self, context, rig):
+    def __init__(self, context, rig, dock_left=None):
         self.rig = rig
         st = context.window_manager.rigifier_picker
         s = context.preferences.system.ui_scale
         self.s = s
         region = context.region
-        right = region.width
+        left, right = 0, region.width
         if context.preferences.system.use_region_overlap:
             for r in context.area.regions:
                 if r.type == "UI" and r.width > 1:
                     right -= r.width
+                elif r.type == "TOOLS" and r.width > 1:
+                    left += r.width
         maps = picker.maps(rig, view_mode=st.view_mode, show_all=st.show_all)
         tab = st.tab if maps.get(st.tab) is not None else "BODY"
         self.tab, self.folded = tab, st.folded
@@ -198,16 +201,27 @@ class View:
         self.show_creature_bar = (not self.has_hand) and bool(rig.get("rf_kind") or self.map.is_top or self.map.dense)
         area_h = maps["BODY"].h  # every tab keeps the body's height, so the panel does not jump
         m = 10 * s
+        w = picker.WIDTH * s
+        h = (picker.HEAD + area_h + picker.FOOT + 2 * picker.PAD) * s
+        if dock_left is None:
+            # Pick a corner once. The picker must stay put while the character moves.
+            def covered(x):
+                return sum(x - m < p.x < x + w + m and 0 < p.y < h + 2 * m for p in dots)
+
+            dots = [p for bone in rig.data.bones if bone.name.startswith("c_")
+                    if (p := location_3d_to_region_2d(region, context.region_data,
+                                                    rig.matrix_world @ bone.head_local)) is not None]
+            dock_left = covered(left + m) < covered(right - m - w)
+        self.dock_left = dock_left
+        y0 = 4 * m if dock_left else m  # Blender's last-operation panel occupies the lower left.
         self.parts = [Part("rigifier.picker_still", {}, None)]  # 0: the background
         if self.folded:
             w, h = 74 * s, 22 * s
-            self.box = (right - m - w, m, w, h)
+            self.box = (left + m if dock_left else right - m - w, y0, w, h)
             self.parts[0].box = self.box
             self.parts.append(Part("rigifier.picker_fold", {}, self.box, label="Picker"))
             return
-        w = picker.WIDTH * s
-        h = (picker.HEAD + area_h + picker.FOOT + 2 * picker.PAD) * s
-        x0, y0 = right - m - w, m
+        x0 = left + m if dock_left else right - m - w
         self.box = (x0, y0, w, h)
         self.parts[0].box = self.box
         top = y0 + h - picker.PAD * s
@@ -565,7 +579,9 @@ class RIGIFIER_GGT_picker(bpy.types.GizmoGroup):
 
     def draw_prepare(self, context):
         try:
-            view = View(context, context.active_object)
+            prev = self.gz.view
+            dock = prev.dock_left if prev and prev.rig == context.active_object else None
+            view = View(context, context.active_object, dock)
         except Exception:  # noqa: BLE001 - a broken picker must never break the viewport
             import traceback
             traceback.print_exc()
