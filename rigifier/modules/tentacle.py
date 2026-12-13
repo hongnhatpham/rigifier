@@ -155,7 +155,7 @@ def _build_spline_curve(scene, rig, mod: dict, joints: list[Vector], cv_names: l
         hm.object = rig
         hm.subtarget = cv
         # The parented curve and its control points share the armature's local space.
-        hm.matrix_inverse = rig.pose.bones[cv].matrix.inverted_safe()
+        hm.matrix_inverse = rig.data.bones[cv].matrix_local.inverted_safe()
         hm.vertex_indices_set([3 * i, 3 * i + 1, 3 * i + 2])
 
     return cob
@@ -382,12 +382,6 @@ class _TentacleHandler:
                     t.weight = w
             if ctx.put is not None:
                 ctx.put(cvname, "Mechanism")
-
-        # Evaluate CV poses before binding HOOK modifiers so each hook's matrix_inverse
-        # matches the exact ARMATURE-evaluated CV matrix (0.000 mm rest drift).
-        rig.update_tag()
-        if ctx.scene and ctx.scene.view_layers:
-            ctx.scene.view_layers[0].update()
 
         cob = _build_spline_curve(ctx.scene, rig, m, joints, cvs)
 

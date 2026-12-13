@@ -254,6 +254,21 @@ class TestEditing(unittest.TestCase):
                 p = rig.pose.bones[f"tail_{i:02d}"]
                 self.assertLess((p.tail - p.bone.tail_local).length, .0001)
             rig.location.x += .4
+        ctx = bpy.context
+        for name, value in (("c_hips", (0, -.3, -.25)), ("c_tail_ik_03", (.2, .15, .25))):
+            p = rig.pose.bones[name]
+            p.location = value
+            p.keyframe_insert("location", frame=1)
+        ctx.scene.frame_set(1)
+        knee(rig, rig.data.bones["shin.L"].head_local + Vector((0, 0, .02)))
+        rig.animation_data.action = None
+        for p in rig.pose.bones:
+            p.matrix_basis = Matrix.Identity(4)
+        rig.update_tag()
+        ctx.view_layer.update()
+        for i in range(1, 6):
+            p = rig.pose.bones[f"tail_{i:02d}"]
+            self.assertLess((p.tail - p.bone.tail_local).length, .0001)
 
     def test_cape_is_not_part_of_the_body_collider(self):
         rig, _ = character()
