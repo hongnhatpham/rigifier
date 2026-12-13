@@ -80,6 +80,30 @@ class TestLandmarks(unittest.TestCase):
                 pipeline.apply_joints(bpy.context, rig)
                 np.testing.assert_array_equal(skin._read(pad, names)[:, names.index("thigh.L")], 1.)
 
+    def test_wrist_cuff(self):
+        reference, _ = pipeline.rig_character(bpy.context, open_character())
+        h = reference["rf_height"]
+        hand = reference.data.bones["hand.L"]
+        wrist = reference.matrix_world @ hand.head_local
+        toward = (hand.tail_local - hand.head_local).normalized()
+        forearm = reference.data.bones["forearm.L"]
+        away = (forearm.head_local - forearm.tail_local).normalized()
+        for review in (False, True):
+            for axis, offset, shift, bones in ((toward, .016, .04, ("forearm.L", "forearm_twist.L")),
+                                               (away, .02, .045, ("hand.L",))):
+                with self.subTest(review=review, bones=bones):
+                    meshes = open_character()
+                    center = wrist + h * (axis * offset + Vector((0, .028, 0)))
+                    bpy.ops.mesh.primitive_cube_add(size=.015 * h, location=center)
+                    cuff = bpy.context.active_object
+                    rig, _ = pipeline.rig_character(bpy.context, meshes + [cuff], review=review)
+                    if not review:
+                        pipeline.edit_joints(bpy.context, rig)
+                    rig.data.use_mirror_x = False
+                    rig.data.edit_bones["hand.L"].head += axis * (shift * h)
+                    pipeline.apply_joints(bpy.context, rig)
+                    np.testing.assert_allclose(skin._read(cuff, bones).sum(1), 1., atol=.001)
+
     def test_cancel(self):
         meshes = open_character()
         for ob in meshes:

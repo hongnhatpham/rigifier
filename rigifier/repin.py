@@ -25,20 +25,31 @@ def _joint_axis(a_p, a_c):
     return ax / n if n > 0.25 else a_c
 
 
-def _attachments(W, V, T, piece, stiff, pivots, protected, parts, inv):
+def _carriers(rig, names):
+    """Twist and swing divide a limb's weights but belong to the same side of its joints."""
+    by_role = {rig.data.bones[name].get(ROLE, name): i for i, name in enumerate(names)}
+    carrier = np.arange(len(names))
+    for role, i in by_role.items():
+        part, _, side = role.partition(".")
+        if part in ("forearm_twist", "upperarm_swing", "upperarm_twist"):
+            carrier[i] = by_role.get(part.partition("_")[0] + "." + side, i)
+    return carrier
+
+
+def _attachments(W, V, T, piece, stiff, pivots, protected, parts, inv, carrier, owners):
     """Refit an accessory when the joint crosses it and the underlying skin changes sides."""
     if not pivots or not stiff.any():
         return
     groups = piece.copy()
     for _, off, count in parts:
         rows = inv[off:off + count]
-        if stiff[rows].all() and np.ptp(W[rows].argmax(1)) == 0:
+        if len(rows) and stiff[rows].all() and np.ptp(owners[rows]) == 0:
             groups[rows] = groups[rows[0]]  # Treat a chain carried by one bone as a single object.
     free = stiff & ~np.isin(groups, groups[protected])
     picks = []
     for group in np.unique(groups[free]):
         rows = np.flatnonzero(groups == group)
-        owner = W[rows[0]].argmax()
+        owner = owners[rows[0]]
         for a, b, h0, t0, h1, t1 in pivots:
             if owner not in (a, b):
                 continue
@@ -55,9 +66,10 @@ def _attachments(W, V, T, piece, stiff, pivots, protected, parts, inv):
     support = skin.transfer(V, surface, W, points)
     start = 0
     for rows, bone in picks:
-        if support[start:start + len(rows)].sum(0).argmax() == bone:
+        weights = support[start:start + len(rows)].sum(0)
+        if weights.any() and np.bincount(carrier, weights).argmax() == bone:
             W[rows] = 0.
-            W[rows, bone] = 1.
+            W[rows, np.argmax(weights * (carrier == bone))] = 1.
         start += len(rows)
 
 
@@ -319,10 +331,13 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
                 write(ob, W[inv[off:off + count]])
             return finish(["Rigid panels attached to the adjusted skeleton"])
     stiff = np.zeros(len(Vw), dtype=bool)
+    carrier = _carriers(rig, names)
+    columns = [np.flatnonzero(carrier == j).tolist() or [j] for j in range(len(names))]
+    owners = carrier[W.argmax(axis=1)]
     for pc in np.unique(piece):
-        rows = piece == pc
-        owners = W[rows].argmax(axis=1)
-        if np.all(owners == owners[0]) and W[rows, owners[0]].min() > 0.985:
+        rows = np.flatnonzero(piece == pc)
+        owner = owners[rows[0]]
+        if np.all(owners[rows] == owner) and W[np.ix_(rows, columns[owner])].sum(1).min() > .985:
             stiff[rows] = True
 
     layer_mask = np.zeros(len(Vw), dtype=bool)
@@ -360,29 +375,12 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
         is_hip = cname.startswith("thigh.")
         is_shoulder = cname.startswith("upperarm.")
         side_sign = 1 if cname.endswith(".L") else (-1 if cname.endswith(".R") else 0)
-        p_cols = [pi]
-        c_cols = [ci]
+        p_cols = columns[pi].copy()
+        c_cols = columns[ci]
         if is_shoulder:
-            s = cname.partition(".")[2]
             for sp in ("spine_03", "spine_02"):
                 if sp in idx and idx[sp] not in p_cols:
                     p_cols.append(idx[sp])
-            for hp in (f"upperarm_swing.{s}", f"upperarm_twist.{s}"):
-                if hp in idx and idx[hp] not in c_cols:
-                    c_cols.append(idx[hp])
-        elif cname.startswith("forearm."):
-            s = cname.partition(".")[2]
-            for hp in (f"upperarm_swing.{s}", f"upperarm_twist.{s}"):
-                if hp in idx and idx[hp] not in p_cols:
-                    p_cols.append(idx[hp])
-            ft = idx.get(f"forearm_twist.{s}")
-            if ft is not None:
-                c_cols.append(ft)
-        elif cname.startswith("hand."):
-            s = cname.partition(".")[2]
-            ft = idx.get(f"forearm_twist.{s}")
-            if ft is not None and ft not in p_cols:
-                p_cols.append(ft)
 
         did, band = _pullback_joint(
             W, Vw, edges, active_mask, pi, p_cols, ci, c_cols,
@@ -610,7 +608,7 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
 
         if gown.any():
             skin.drape(W, Vw, Tw, piece, rig, names, H, gown, ~stiff, max_influences)
-        _attachments(W, Vw, Tw, piece, stiff, pivots, protected, parts_list, inv)
+        _attachments(W, Vw, Tw, piece, stiff, pivots, protected, parts_list, inv, carrier, owners)
 
     moved = (W != W_base_w).any(1)
     for ob, off, count in parts_list:
