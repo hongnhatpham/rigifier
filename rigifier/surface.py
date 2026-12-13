@@ -81,6 +81,58 @@ def _trousers(W, V, rig, names, movable):
     W[band, right] -= change
 
 
+def waistband(W, V, T, rig, names, piece, movable, layers):
+    """Use the top and inseam of loose shorts to locate the transition off the pelvis."""
+    if not rig.get("rf_trousers") or len(np.unique(piece)) < 2:
+        return
+    thighs = [names.index("thigh." + s) for s in "LR"]
+    shins = [names.index("shin." + s) for s in "LR"]
+    pelvis = names.index("pelvis")
+    joints = np.array([rig.matrix_world @ rig.data.bones[names[j]].head_local for j in thighs + shins])
+    x, _, hip = joints[:2].mean(0)
+    length = hip - joints[2:, 2].mean()
+    if length <= 0:
+        return
+    lo = np.full((piece.max() + 1, 3), np.inf)
+    hi = -lo.copy()
+    np.minimum.at(lo, piece, V)
+    np.maximum.at(hi, piece, V)
+    across = (lo[:, 0] < x - .2 * length) & (hi[:, 0] > x + .2 * length)
+    candidate = across & (lo[:, 2] < hip - .6 * length) & (hi[:, 2] > hip) & (hi[:, 2] < hip + .5 * length)
+    z = V[:, 2]
+    for k in np.flatnonzero(candidate):
+        shorts = (piece == k) & movable
+        if not shorts.any() or W[shorts][:, thighs].mean(0).min() < .15:
+            continue
+        faces = T[piece[T[:, 0]] == k]
+        side = V[faces, 0] > x
+        middle = faces[side.any(1) & ~side.all(1)]
+        if not len(middle):
+            continue
+        top, crotch = hi[k, 2], z[middle].min()
+        if not .2 * length < top - crotch < length:
+            continue
+        bottom = max(crotch, hip - .25 * length)
+        band = max(top - .1 * length, bottom + .05 * length)
+        anchor = np.zeros(len(V))
+        anchor[shorts] = skin._smooth((z[shorts] - bottom) / (band - bottom))
+        tucked = across & (lo[:, 2] > top - .17 * length) & (lo[:, 2] < top + .04 * length)
+        trim = tucked[piece] & movable
+        anchor[trim] = skin._smooth((top + .27 * length - z[trim]) / (.25 * length))
+        if k not in layers:
+            # No continuous leg under the cloth to copy. Let the open cuffs bend at their own knee.
+            for j in range(2):
+                rows = shorts & ((V[:, 0] > x) == (j == 0)) & (z < crotch)
+                mix = skin._smooth((crotch - z[rows]) / (.25 * length))
+                thigh = skin._smooth(.5 + (z[rows] - joints[2 + j, 2]) / (.5 * length))
+                W[rows] *= 1 - mix[:, None]
+                W[rows, thighs[j]] += mix * thigh
+                W[rows, shins[j]] += mix * (1 - thigh)
+        take = np.maximum(anchor - W[:, pelvis], 0.) / np.maximum(1 - W[:, pelvis], 1e-8)
+        W *= 1 - take[:, None]
+        W[:, pelvis] += take
+
+
 def _accessories(W, V, names, plan, height, rig):
     """Keep the links of a compact chain together when they straddle several bones."""
     inv, piece = plan["inv"], plan["piece"]
@@ -113,6 +165,7 @@ def finish(W, rig, names, plan, movable, height, limit):
     _accessories(W, V, names, plan, height, rig)
     _shoulders(W, V, T, rig, names, movable, height)
     _trousers(W, V, rig, names, movable)
+    waistband(W, V, T, rig, names, plan["piece"], movable, plan["layers"])
     W[:] = fit._cap_influences(W, limit)
     return fit.untear(V, T, W, rig, names, movable, tear=2.82, min_len=0.0036 * height,
                       max_influences=limit, allow_collapse=True, final=True)

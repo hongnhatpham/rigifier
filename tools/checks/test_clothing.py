@@ -52,15 +52,21 @@ class TestClothing(unittest.TestCase):
         pipeline.apply_joints(ctx, rig)
         body = bpy.data.objects["tnc"]
         shirt = bpy.data.objects["tnc_tank_top"]
+        shorts = bpy.data.objects["tnc_shorts"]
+        belt = bpy.data.objects["tnc_belt"]
         z = skin._original_verts(body)[:, 2] / h
         cut = rim(body) & (z > .64) & (z < .78)
+        waist = rim(shorts) & (skin._original_verts(shorts)[:, 2] > .5 * h)
         self.assertTrue(cut.any())
+        self.assertTrue(waist.any())
         try:
             motion.hold(ctx, rig, "rest")
             chest = separation(ctx, body, shirt, cut)
+            waistband = separation(ctx, shorts, belt, waist)
             for pose in motion.TEST_POSES:
                 with self.subTest(pose=pose):
                     motion.hold(ctx, rig, pose)
                     self.assertLess((separation(ctx, body, shirt, cut) - chest).max(), .004 * h)
+                    self.assertLess((separation(ctx, shorts, belt, waist) - waistband).max(), .004 * h)
         finally:
             motion.stop(ctx, rig)

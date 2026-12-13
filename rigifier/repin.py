@@ -7,7 +7,7 @@ import time
 
 import numpy as np
 
-from . import bind, fit, folds, seams, skin
+from . import bind, fit, folds, seams, skin, surface
 from .skeleton import ROLE, helper
 
 STRUCTURAL_MOVE = 0.12
@@ -528,6 +528,11 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
                     limit()
 
     if is_humanoid:
+        if rig.get("rf_trousers") and any(n.startswith("thigh.") and (
+                not np.array_equal(new_h[i], old_h[i]) or not np.array_equal(new_t[i], old_t[i]))
+                for n, i in idx.items()):
+            surface.waistband(W, Vw, Tw, rig, names, piece, ~stiff, np.unique(piece[layer_mask]))
+            limit()
         changed = np.abs(W - W_base_w).sum(1) > 1e-5
         if changed.any():
             zone = skin._rings(Tw, changed, 6, edges) & ~stiff
