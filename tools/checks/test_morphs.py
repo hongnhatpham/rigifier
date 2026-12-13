@@ -33,12 +33,89 @@ def tracks(owner):
                                            for s in tr.strips]) for tr in ad.nla_tracks])
 
 
+def follow_root(rig, block):
+    driver = block.driver_add("value").driver
+    var = driver.variables.new()
+    var.type = "TRANSFORMS"
+    target = var.targets[0]
+    target.id = rig
+    target.bone_target = "c_root"
+    target.transform_type = "LOC_X"
+    target.transform_space = "LOCAL_SPACE"
+    driver.expression = f"5*{var.name}"
+
+
 def curves(actions, path, frames):
     return {a.name.split("|")[-1]: tuple(round(fc.evaluate(f), 4) for f in frames)
             for a in actions for fc in export._action_fcurves(a) if fc.data_path == path and fc.array_index == 0}
 
 
 class TestExport(unittest.TestCase):
+    def test_nested_corrective(self):
+        ctx = bpy.context
+        rig = next(o for o in ctx.scene.objects if pipeline.is_rig(o))
+        with tempfile.TemporaryDirectory() as folder:
+            original = str(Path(folder) / "base.blend")
+            bpy.ops.wm.save_as_mainfile(filepath=original)
+            try:
+                band = half_mesh(rig, "Band", False)
+                band.location.x = .15
+                band.rotation_euler.z = .35
+                band.scale.y = .8
+                pad = half_mesh(rig, "Pad", True)
+                pad.parent = band
+                pad.matrix_parent_inverse.translation.y = .13
+                pad.location.z = .05
+                lift = pad.data.shape_keys.key_blocks["Lift"]
+                follow_root(rig, lift)
+                root = rig.pose.bones["c_root"]
+                ad = rig.animation_data
+                for name, blend in (("NlaTrack", "REPLACE"), ("Extra", "ADD")):
+                    for frame, x in ((1, 0.), (7, .1), (13, 0.)):
+                        root.location.x = x
+                        root.keyframe_insert("location", frame=frame)
+                    track = ad.nla_tracks.new()
+                    track.name = name
+                    strip = track.strips.new(name, 1, ad.action)
+                    strip.action_slot = ad.action_slot
+                    strip.blend_type = blend
+                    ad.action = None
+                ctx.scene.frame_set(4)
+                state = pad.matrix_parent_inverse.copy(), pad.matrix_basis.copy(), pad.matrix_world.copy()
+                expected = state[2] @ lift.data[2].co
+                path = str(Path(folder) / "nested.glb")
+                ids = (bpy.data.objects, bpy.data.actions, bpy.data.meshes, bpy.data.shape_keys)
+                before = tuple(map(set, ids))
+                clips = tracks(rig)
+                Path(path).mkdir()
+                with self.assertRaises((OSError, RuntimeError)):
+                    export.export(ctx, rig, "GODOT", path)
+                Path(path).rmdir()
+                self.assertEqual(tuple(map(set, ids)), before)
+                self.assertEqual(tracks(rig), clips)
+                self.assertEqual(ctx.scene.frame_current, 4)
+                self.assertAlmostEqual(lift.value, .5, places=4)
+                report = export.export(ctx, rig, "GODOT", path)
+                self.assertIn("1 clip(s)", report[1])
+                self.assertEqual(tuple(map(set, ids)), before)
+                self.assertEqual(tracks(rig), clips)
+                self.assertEqual(pad.parent, band)
+                self.assertEqual((pad.matrix_parent_inverse, pad.matrix_basis, pad.matrix_world), state)
+                self.assertAlmostEqual(lift.value, .5, places=4)
+                bpy.ops.import_scene.gltf(filepath=path)
+                result = next(o for o in set(bpy.data.objects) - before[0]
+                              if o.type == "MESH" and o.name.startswith("Pad"))
+                self.assertEqual(result.data.shape_keys.animation_data.action.name, "NlaTrack")
+                for frame, value in ((1, 0.), (4, .5), (7, 1.), (13, 0.)):
+                    ctx.scene.frame_set(frame)
+                    self.assertAlmostEqual(result.data.shape_keys.key_blocks["Lift"].value, value, places=4)
+                ctx.scene.frame_set(7)
+                posed = result.evaluated_get(ctx.evaluated_depsgraph_get())
+                expected.x += .2
+                self.assertLess(min((posed.matrix_world @ v.co - expected).length for v in posed.data.vertices), .0001)
+            finally:
+                bpy.ops.wm.open_mainfile(filepath=original, load_ui=False)
+
     def test_animated_shapes(self):
         context = bpy.context
         with tempfile.TemporaryDirectory() as folder:
@@ -125,9 +202,14 @@ class TestExport(unittest.TestCase):
                 for body in (True, False):
                     bpy.ops.wm.open_mainfile(filepath=original, load_ui=False)
                     rig = next(o for o in ctx.scene.objects if pipeline.is_rig(o))
-                    keys = half_mesh(rig, "Brow", True).data.shape_keys
+                    brow = half_mesh(rig, "Brow", True)
+                    keys = brow.data.shape_keys
                     lift = keys.key_blocks["Lift"]
                     root = rig.pose.bones["c_root"]
+                    if body:
+                        corrective = brow.shape_key_add(name="Follow", from_mix=False)
+                        corrective.data[1].co.y += .05
+                        follow_root(rig, corrective)
                     for name, first in (("Jump", 0.), ("Duck", 1.)):
                         for frame, value in ((1, first), (12, 1. - first)):
                             lift.value = value
@@ -135,6 +217,9 @@ class TestExport(unittest.TestCase):
                             if body:
                                 root.location.x = .2 * value
                                 root.keyframe_insert("location", frame=frame)
+                        if body:
+                            lift.value = .25
+                            lift.keyframe_insert("value", frame=16)
                         for obj in ([rig, keys] if body else [keys]):
                             ad = obj.animation_data
                             tr = ad.nla_tracks.new()
@@ -165,6 +250,9 @@ class TestExport(unittest.TestCase):
                             face = curves(imported, 'key_blocks["Lift"].value', (1, 12))
                             self.assertEqual(face, {"Jump": (0., 1.), "Duck": (1., 0.)})
                             if body:
+                                self.assertEqual(curves(imported, 'key_blocks["Follow"].value', (1, 12)), face)
+                                self.assertEqual(curves(imported, 'key_blocks["Lift"].value', (16,)),
+                                                 {"Jump": (.25,), "Duck": (.25,)})
                                 root_path = f'pose.bones["{engine_name("root", engine)}"].location'
                                 self.assertEqual(curves(imported, root_path, (1, 12)),
                                                  {"Jump": (0., .2), "Duck": (.2, 0.)})
@@ -173,6 +261,9 @@ class TestExport(unittest.TestCase):
                 bpy.ops.wm.open_mainfile(filepath=original, load_ui=False)
 
     def test_morphs(self):
+        original = str(Path(self.enterContext(tempfile.TemporaryDirectory())) / "base.blend")
+        bpy.ops.wm.save_as_mainfile(filepath=original)
+        self.addCleanup(bpy.ops.wm.open_mainfile, filepath=original, load_ui=False)
         context = bpy.context
         rig = next(o for o in context.scene.objects if pipeline.is_rig(o))
         body = max(pipeline.skinned_meshes(rig), key=lambda ob: len(ob.data.vertices))

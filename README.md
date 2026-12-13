@@ -53,7 +53,7 @@ The skin solver joins matching texture seams for the calculation. It uses bone h
 
 Pick the engine and press **Export for Unity**, **Export for Unreal** or **Export for Godot**. Leave the file field empty to save next to the `.blend`. **Auto** selects Humanoid for people and Generic for creature and custom rigs. Cloth and hair simulations warm up from cache start before baking. Exports bake the controls into the deform bones and exclude the temporary test motion. In the Humanoid profile, Unity and Godot redistribute the arm helpers’ weights to the main bones. Unreal keeps the helpers.
 
-Give matching body and facial NLA tracks the same name to export them together. Muted tracks stay out of the export. If a facial expression continues past the last body key, the clip includes the rest of the expression.
+Give matching body and facial NLA tracks the same name to export them together. Muted tracks stay out of the export. If a facial expression continues past the last body key, the clip includes the rest of the expression. Godot exports bake bone-driven shape keys into each clip, including on accessories parented to another mesh. The exported animation plays the corrections from that clip. New poses in the engine need their own corrections.
 
 FBX and GLB keep shape keys, including mirrored geometry. Check the export report for skipped modifiers. On keyed meshes, Rigifier bakes Mirror into each shape and skips other modeling modifiers to preserve vertex correspondence. With shape keys in the character, the Godot export also skips subdivision, multiresolution and Geometry Nodes on other meshes.
 
