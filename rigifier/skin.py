@@ -1359,6 +1359,8 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
         # where splitting a low-poly rigid arm tube mid-segment creases in forward swings.
         if not coarse:
             _upperarm_twist(W, Vw, rig, names, ~stiff, max_influences)
+            if len(Vb) > LIGHT and max_influences == 4:
+                _shoulder_budget(W, names, body & ~stiff & ~plated)
         _trace("upper arm twist", W)
         _face_lite_weights(W, Vw, rig, names, stiff, height, Tw)
         _trace("face lite", W)
@@ -3270,6 +3272,44 @@ def _face_lite_weights(W, P, rig, names, stiff, height, T=None):
                 take_l = base * w_lo[m]
                 W[m, lo_j] += take_l
                 W[m, head_j] -= take_l
+
+
+def _shoulder_budget(W, names, mask):
+    """Fit the transferred shoulder blend into chest, clavicle, swing and twist."""
+    col = {n: j for j, n in enumerate(names)}
+    torso = ("pelvis", "spine_01", "spine_02", "neck", "head")
+    arm = ("clavicle", "upperarm", "upperarm_twist", "upperarm_swing")
+    if "spine_03" not in col or not all(n in col for n in torso):
+        return
+    chest = col["spine_03"]
+    for side, other in (("L", "R"), ("R", "L")):
+        if not all(f"{n}.{side}" in col for n in arm):
+            continue
+        clav, upper, twist, swing = (col[f"{n}.{side}"] for n in arm)
+        mass = W[:, upper] + W[:, twist] + W[:, swing]
+        rows = np.flatnonzero(mask & (mass > 0) & (W[:, clav] + W[:, chest] + W[:, swing] > 0))
+        if not len(rows):
+            continue
+        w = W[rows]
+        opposite = [col[f"{n}.{other}"] for n in arm if f"{n}.{other}" in col]
+        fade = _smooth(mass[rows] / .055) * _smooth((.25 - w[:, opposite].sum(1)) / .22)
+        fade *= _smooth((mass[rows] + w[:, clav]) / .55)
+        fade *= _smooth((.22 - w[:, col["neck"]] - w[:, col["head"]]) / .17)
+        remote = [col[n] for n in torso] + opposite
+        take = w[:, remote] * fade[:, None]
+        w[:, chest] += take.sum(1)
+        w[:, remote] -= take
+        roll = w[:, upper] * _smooth((w[:, chest] + w[:, clav] + w[:, swing]) / .18)
+        w[:, twist] += roll
+        w[:, upper] -= roll
+        # Equal shares from arm and clavicle preserve the bend angle on the half-swing helper.
+        reach = w[:, upper] + w[:, twist]
+        half = .5 * w[:, swing]
+        share = np.maximum(0, (reach + half) * (w[:, clav] + half) - half)
+        w[:, swing] += 2 * share
+        w[:, clav] -= share
+        w[:, [upper, twist]] *= (1 - share / np.maximum(reach, 1e-12))[:, None]
+        W[rows] = w
 
 
 def _upperarm_twist(W, P, rig, names, mask, max_influences=4):
