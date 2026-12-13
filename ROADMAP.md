@@ -62,7 +62,7 @@ From the council's 0.3 review (Claude Opus 5.5/10, GPT 6.0 Astra 6/10), each gua
 
 - **Joint placement.** Review the proposed joints before binding or adjust a finished rig. Drag mirrored pins in front and side views. Keep pending edits in the Blender file, cancel placement or build straight into Pose Mode. Hip detection distinguishes wide hems from the seat and keeps the pelvis pivot at the hip line.
 - **Skin after edits.** Carry the original bind and hand-painted vertices across edits, renames and file reloads. Fit blends on the surface, keep clothing seams together and check both legs for clearance under a gown. The [rig report](evals/rig/README.md) now shows the edited rig’s own result alongside the initial rig and the comparison between them.
-- **Pose inspection.** Check six poses for stretched edges, gaps, arms crossing the head or chest and local clipping between pieces. Adjust the suggested joint or return to the original pose and animation.
+- **Pose inspection.** Check six poses and their in-betweens for stretched edges, gaps, arms crossing the head or chest and local clipping between pieces. Adjust the suggested joint or return to the original pose and animation.
 - **Animation and export.** Switch pole spaces, adjust arm stretch and retain unkeyed poses and control settings through joint edits. Check animation slots, preview cleanup, shape keys and mirrored meshes in FBX and GLB exports. Verify workflows with `python tools/agent.py verify all`.
 
 ## Next

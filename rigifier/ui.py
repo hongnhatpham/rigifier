@@ -281,9 +281,11 @@ class RIGIFIER_OT_check_skin(bpy.types.Operator):
     bl_label = "Check Skin"
     bl_options = {"UNDO"}
 
-    pose: EnumProperty(items=[("scan", "Check Skin", "Check all poses")] +
+    pose: EnumProperty(items=[("scan", "Check Skin", "Check all poses"),
+                              ("bends", "Check In-Betweens", "Inspect each bend at 25%, 50%, 75% and 100%")] +
                        [(k, label, f"Hold the {label.lower()} pose") for k, label in motion.TEST_POSES.items()],
                        default="scan", options={"SKIP_SAVE"})
+    percent: IntProperty(min=0, max=100, default=0, options={"SKIP_SAVE"})
 
     @classmethod
     def poll(cls, context):
@@ -295,10 +297,13 @@ class RIGIFIER_OT_check_skin(bpy.types.Operator):
         if context.screen and context.screen.is_animation_playing:
             bpy.ops.screen.animation_cancel(restore_frame=False)
         try:
-            if self.pose == "scan" or not skin_check.current(rig):
-                skin_check.scan(context, rig)
-            if self.pose != "scan":
-                motion.hold(context, rig, self.pose)
+            scan = self.pose in ("scan", "bends")
+            if scan or not skin_check.current(rig):
+                skin_check.scan(context, rig, bends=self.pose == "bends")
+            if not scan:
+                steps = skin_check.samples(rig[motion.STATE], self.pose)
+                percent = self.percent if self.percent in steps else skin_check.peak(steps)
+                motion.hold(context, rig, self.pose, percent)
         except Exception as e:
             return _failed(self, "Checking skin", e)
         return {"FINISHED"}
@@ -861,18 +866,31 @@ def _ik_row(layout, rig, limb, label):
 
 
 def _check_box(layout, rig):
+    def icon(result):
+        if result["span"] > 0:
+            return "ERROR"
+        return "INFO" if result["skipped"] else "NONE"
+
     state = rig[motion.STATE]
     box = layout.box()
     row = box.row(align=True)
     row.label(text="Skin Check", icon="VIEWZOOM")
     row.operator("rigifier.test_motion", text="Done", icon="CHECKMARK")
+    kind = state["pose_name"]
     grid = box.grid_flow(columns=2, even_columns=True, align=True)
     for key, label in motion.TEST_POSES.items():
-        result = state["checks"][key]
-        flagged = result["count"] or result.get("gaps") or result.get("overlap") or result.get("clip")
-        icon = "ERROR" if flagged else ("INFO" if result["skipped"] else "NONE")
-        grid.operator("rigifier.check_skin", text=label, icon=icon,
-                      depress=state["pose_name"] == key).pose = key
+        steps = skin_check.samples(state, key)
+        grid.operator("rigifier.check_skin", text=label, icon=icon(steps[skin_check.peak(steps)]),
+                      depress=kind == key).pose = key
+    steps = skin_check.samples(state, kind)
+    if len(steps) == 1:
+        box.operator("rigifier.check_skin", text="Check In-Betweens", icon="TIME").pose = "bends"
+    else:
+        row = box.row(align=True)
+        for percent in sorted(steps):
+            op = row.operator("rigifier.check_skin", text=f"{percent}%", icon=icon(steps[percent]),
+                              depress=state["percent"] == percent)
+            op.pose, op.percent = kind, percent
     hit = skin_check.current(rig)
     if not hit.get("checked", 1):
         box.label(text="No matching edges to check", icon="INFO")

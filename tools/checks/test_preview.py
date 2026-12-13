@@ -87,6 +87,28 @@ class TestPreview(unittest.TestCase):
             pieces[-1].hide_set(True)
             skin_check.scan(ctx, rig)
             self.assertFalse(any(hit.get("clip") for hit in rig[motion.STATE]["checks"].values()))
+            motion.stop(ctx, rig)
+
+            # The moving pad passes through a buckle halfway into the sit, then clears it.
+            pieces[-1].hide_set(False)
+            start = thigh.head_local.lerp(thigh.tail_local, .45)
+            mid = thigh.head_local + Matrix.Rotation(-np.pi / 4, 3, "X") @ (start - thigh.head_local)
+            pieces[0].data.transform(Matrix.Translation(mid - tip))
+            pieces[-1].data.transform(Matrix.Translation(.15 * (thigh.tail_local - thigh.head_local)))
+            pieces[1].hide_set(True)
+            ctx.view_layer.update()
+            bpy.ops.rigifier.check_skin()
+            self.assertFalse(rig[motion.STATE]["checks"]["sit"].get("clip"))
+            bpy.ops.rigifier.check_skin(pose="bends")
+            bpy.ops.rigifier.check_skin(pose="sit")
+            self.assertGreater(skin_check.current(rig)["clip"], .01)
+            self.assertEqual(skin_check.current(rig)["joint"], "thigh.L")
+            leg = rig.pose.bones["thigh.L"]
+            self.assertLess((leg.head.lerp(leg.tail, .45) - mid).length, 1e-5)
+            bpy.ops.rigifier.check_skin(pose="sit", percent=100)
+            self.assertFalse(skin_check.current(rig).get("clip"))
+            bpy.ops.rigifier.check_skin(pose="sit", percent=50)
+            self.assertGreater(skin_check.current(rig)["clip"], .01)
         finally:
             motion.stop(ctx, rig)
             for ob in hidden:
@@ -230,11 +252,11 @@ class TestPreview(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             filename = str(Path(folder) / "preview.blend")
-            for check in (False, True):
+            for check in (None, "scan", "bends"):
                 if check:
-                    bpy.ops.rigifier.check_skin()
+                    bpy.ops.rigifier.check_skin(pose=check)
                     for key in motion.TEST_POSES:
-                        bpy.ops.rigifier.check_skin(pose=key)
+                        bpy.ops.rigifier.check_skin(pose=key, percent=50 if check == "bends" else 100)
                         self.assertIsNotNone(skin_check.current(rig))
                         self.assertEqual(ctx.scene.frame_current, 37)
                 else:
@@ -246,6 +268,9 @@ class TestPreview(unittest.TestCase):
                 bpy.ops.wm.save_as_mainfile(filepath=filename)
                 bpy.ops.wm.open_mainfile(filepath=filename, load_ui=False)
                 rig = bpy.data.objects["Renamed"]
+                if check == "bends":
+                    self.assertEqual(rig[motion.STATE]["percent"], 50)
+                    self.assertIsNotNone(skin_check.current(rig))
                 bpy.ops.rigifier.test_motion()
                 restored()
 

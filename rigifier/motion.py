@@ -315,14 +315,20 @@ def start(context, rig):
     return KEYS, POSES
 
 
-def hold(context, rig, kind):
+def hold(context, rig, kind, percent=100):
     """Hold a test pose without keying it or moving the playhead."""
     if not is_playing(rig) or "clip" in rig[STATE]:
         _begin(context, rig)
     try:
         state = rig[STATE]
         state["pose_name"] = kind
-        _set_pose(rig, kind, _pose(rig, kind))
+        state["percent"] = percent
+        values = _pose(rig, kind)
+        if percent != 100:
+            t = percent / 100
+            values = {n: (channel, v * t if channel == "loc" else Quaternion().slerp(v, t))
+                      for n, (channel, v) in values.items()}
+        _set_pose(rig, kind, values)
         context.view_layer.update()
     except Exception:
         stop(context, rig)

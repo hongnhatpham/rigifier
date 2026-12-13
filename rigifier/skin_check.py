@@ -190,12 +190,25 @@ def joint_label(name):
     return ({"L": "Left ", "R": "Right "}.get(side, "") + label).capitalize()
 
 
-def scan(context, rig):
-    """Compare the same edges and contacts in each pose. Leave the worst pose on screen."""
+def samples(state, kind):
+    end = state["checks"][kind]
+    return {100: end, **{int(p): hit for p, hit in end.get("between", {}).items()}}
+
+
+def peak(steps):
+    return max(steps, key=lambda p: (steps[p]["span"], steps[p]["checked"]))
+
+
+def scan(context, rig, *, bends=False):
+    """Compare the same edges and contacts from rest to each pose."""
     meshes = [ob for ob in pipeline.skinned_meshes(rig) if ob.visible_get()]
     if not meshes:
         raise RuntimeError("Show the character's meshes to check their skin")
     motion.hold(context, rig, "rest")
+    amounts = (100, 25, 50, 75) if bends else (100,)
+    targets = [(kind, p) for kind in motion.TEST_POSES for p in amounts]
+    wm = context.window_manager
+    wm.progress_begin(0, len(targets))
     try:
         dg = context.evaluated_depsgraph_get()
         inv = rig.matrix_world.inverted_safe()
@@ -221,8 +234,9 @@ def scan(context, rig):
         centres = motion.rest_faces(context, rig, meshes)
         surface = np.empty_like(origin)
         results = {}
-        for kind in motion.TEST_POSES:
-            motion.hold(context, rig, kind)
+        for index, (kind, percent) in enumerate(targets):
+            wm.progress_update(index)
+            motion.hold(context, rig, kind, percent)
             worst, span, count, skipped = 0.0, 0.0, 0, 0
             joint, lines = "", []
             for ob, (points, edges, lengths, rows) in rest.items():
@@ -284,18 +298,33 @@ def scan(context, rig):
                         hit["span"] = max(hit["span"], (a - b).length)
             if lines:
                 hit["lines"] = np.array([v for _, v in sorted(lines, key=lambda x: -x[0])[:MAX_LINES]]).ravel().tolist()
-            results[kind] = hit
-        first = max(results, key=lambda k: (results[k]["span"], results[k]["checked"]))
-        rig[motion.STATE]["checks"] = results
-        motion.hold(context, rig, first)
+            if percent == 100:
+                results[kind] = hit
+            else:
+                results[kind].setdefault("between", {})[str(percent)] = hit
+        state = rig[motion.STATE]
+        state["checks"] = results
+
+        def priority(kind):
+            steps = samples(state, kind)
+            worst = steps[peak(steps)]
+            missed = worst["span"] > 0 and steps[100]["span"] == 0
+            return missed, worst["span"], worst["checked"]
+
+        first = max(results, key=priority)
+        motion.hold(context, rig, first, peak(samples(state, first)))
     except Exception:
         motion.stop(context, rig)
         raise
+    finally:
+        wm.progress_end()
 
 
 def current(rig):
     state = rig.get(motion.STATE, {})
-    return state.get("checks", {}).get(state.get("pose_name", ""))
+    kind = state.get("pose_name", "")
+    if kind in state.get("checks", {}):
+        return samples(state, kind).get(state.get("percent", 100))
 
 
 def _draw():
