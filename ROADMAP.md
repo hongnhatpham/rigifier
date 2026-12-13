@@ -1,8 +1,6 @@
 # Roadmap
 
-From the design council of 2026-10-29 (GPT 6.1 Sol and Claude Opus 5.5, a proposal round and a critique round). The bar is in [DECISIONS.md](DECISIONS.md): one click, Unity/Unreal/Godot export, free with no local model, custom rigs easier than CloudRig and Rigify, better than Auto-Rig Pro and Adaptive Auto Skinning.
-
-Order: humanoid quality first, because students rig humanoids first; then one custom-part path end to end; then wider bodies. Each step is done when its check passes in `tools/dev.py`.
+The first goal is an animation-ready rig after the artist has placed the joints. Rigifier proposes the landmarks and keeps a one-click path. See [DECISIONS.md](DECISIONS.md) for the product direction and [README.md](README.md#fit-a-humanoid) for the workflow.
 
 ## Done in 0.2
 
@@ -60,10 +58,18 @@ From the council's 0.3 review (Claude Opus 5.5/10, GPT 6.0 Astra 6/10), each gua
 - **Picker**: quad + corner-fan panel drawing (zero diagonal seams), sleek collarbone clavicle widgets, zoomed `Face` tab with clear non-overlapping `"Up"`/`"Eye"`/`"Lo"` micro-labels and interactive `Wink R` / `Blink` / `Wink L` macro toggle pills, clamped hover tooltips, true non-mirrored top-down projection for sprawling creatures (`.L` on screen-left, `.R` on screen-right) with `Front` / `Top` and `All` toggles, verified with simulated clicks and undo/redo (`20/20`).
 - **Release hygiene, CI & Blender 5.2 LTS**: verbatim GPL-3.0 `LICENSE` at repo root and bundled inside `dist/rigifier-0.6.0.zip`, `.github/workflows/ci.yml` (`py_compile`, GLB unit tests, `test_families.py`, manifest/license parity checks), unified `tools/product_bench.py` Suite A running `evals/rig/run.judge` (`all_ok: true` across Suites A–G), targets Blender 5.2 LTS+ (`blender_version_min = "5.2.0"`), verified addon-free with `--disable-autoexec` (simple drivers only, `0` dependency cycles).
 
+## In 0.7
+
+- **Joint placement.** Review the proposed joints before binding or adjust a finished rig. Drag mirrored pins in front and side views. Keep pending edits in the Blender file, cancel placement or build straight into Pose Mode. Hip detection distinguishes wide hems from the seat and keeps the pelvis pivot at the hip line.
+- **Skin after edits.** Carry the original bind and hand-painted vertices across edits, renames and file reloads. Fit blends on the surface, keep clothing seams together and check both legs for clearance under a gown. The [rig report](evals/rig/README.md) now shows the edited rig’s own result alongside the initial rig and the comparison between them.
+- **Pose inspection.** Check six poses for stretched edges, gaps, arms crossing the head or chest and local clipping between pieces. Adjust the suggested joint or return to the original pose and animation.
+- **Animation and export.** Switch pole spaces, adjust arm stretch and retain unkeyed poses and control settings through joint edits. Check animation slots, preview cleanup, shape keys and mirrored meshes in FBX and GLB exports. Verify workflows with `python tools/agent.py verify all`.
+
 ## Next
 
-- **Remaining 70-character & repin climbs**: close remaining full-suite edge cases (`tnc_*`, `brain_stem`, `oga_knight_mid_arms70`, `kk_skeleton_rogue_arms45`, `male_realistic_legs_together`) and push repin clean rate further on multi-part KayKit minis and tubular gowns.
-- **Release hardening**: macOS and Linux verification, live Unity & Unreal editor import tests, and posing tests against Auto-Rig Pro and Rigify.
+- **Motion after adjustment.** Reduce clipping between rigid pieces near a joint and keep low inseams and belt accessories clear of the moving thighs. Inspect turns, squats and reaches in motion as well as at their extremes.
+- **Iteration speed.** Reduce the time between dragging a pin on a dense sculpt and posing the result.
+- **Release checks.** Test in the Unity and Unreal editors and on macOS. Compare the same posing tasks with Auto-Rig Pro and Rigify.
 
 ## Later or cut
 
