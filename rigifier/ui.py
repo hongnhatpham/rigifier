@@ -275,7 +275,7 @@ class RIGIFIER_OT_reskin(bpy.types.Operator):
 
 
 class RIGIFIER_OT_check_skin(bpy.types.Operator):
-    """Check visible skin in six poses and highlight edges that stretch over three times their length"""
+    """Check six poses for gaps between touching surfaces and edges that stretch over three times their length"""
 
     bl_idname = "rigifier.check_skin"
     bl_label = "Check Skin"
@@ -869,7 +869,7 @@ def _check_box(layout, rig):
     grid = box.grid_flow(columns=2, even_columns=True, align=True)
     for key, label in motion.TEST_POSES.items():
         result = state["checks"][key]
-        icon = "ERROR" if result["count"] else ("INFO" if result["skipped"] else "NONE")
+        icon = "ERROR" if result["count"] or result.get("gaps") else ("INFO" if result["skipped"] else "NONE")
         grid.operator("rigifier.check_skin", text=label, icon=icon,
                       depress=state["pose_name"] == key).pose = key
     hit = skin_check.current(rig)
@@ -878,11 +878,16 @@ def _check_box(layout, rig):
         return
     if hit["skipped"]:
         box.label(text=f'{hit["checked"]} meshes checked, {hit["skipped"]} skipped', icon="INFO")
-    if hit["count"]:
+    if hit.get("primary_gap"):
+        box.label(text=f'{skin_check.joint_label(hit["joint"])}   Possible gap', icon="ERROR")
+    elif hit["count"]:
         box.label(text=f'{skin_check.joint_label(hit["joint"])}   {hit["ratio"]:.1f}× stretch', icon="ERROR")
+    elif hit["checked"]:
+        box.label(text="No gaps or overstretch flagged", icon="CHECKMARK")
+    if hit.get("gaps"):
+        box.label(text=f'Gap opens by {hit["gap"]:.1%} of height')
+    if hit["count"]:
         box.label(text=f'{hit["count"]} stretched edge' + ("s" if hit["count"] != 1 else ""))
-    else:
-        box.label(text=f"No visible edges over {skin_check.STRETCH:g}×", icon="CHECKMARK")
     box.operator("rigifier.edit_joints", icon="BONE_DATA")
 
 

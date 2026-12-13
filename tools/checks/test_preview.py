@@ -24,6 +24,51 @@ def snapshot(rig):
 
 
 class TestPreview(unittest.TestCase):
+    def test_sliding_cuff(self):
+        points = np.array([[x * .006, y, 0.] for y in (0., .0005) for x in range(4)])
+        edges = np.array([(i, i + 1) for i in (0, 1, 2, 4, 5, 6)])
+        contacts = skin_check._contacts(points, edges, 1.)
+        at_rest = skin_check._distances(points, *contacts)
+        points[4:, 0] += .006
+        slid = skin_check._distances(points, *contacts)
+        np.testing.assert_allclose((slid - at_rest).min(1), 0., atol=1e-8)
+        points[4:, 1] += .01
+        lifted = skin_check._distances(points, *contacts)
+        np.testing.assert_allclose((lifted - at_rest).min(1), np.full(4, .01), atol=1e-8)
+
+    def test_split_seam(self):
+        ctx = bpy.context
+        rig = next(o for o in ctx.scene.objects if pipeline.is_rig(o))
+        arm = rig.data.bones["upperarm.L"]
+        a = arm.head_local.lerp(arm.tail_local, .7)
+        b = a + arm.x_axis * .01
+        c = a + arm.y_axis * .01
+        pieces = []
+        try:
+            for name, tip in [("pelvis", c), ("upperarm.L", 2 * a - c)]:
+                me = bpy.data.meshes.new("Cuff")
+                me.from_pydata([a, b, tip], [], [(0, 1, 2)])
+                ob = bpy.data.objects.new("Cuff", me)
+                ctx.scene.collection.objects.link(ob)
+                pieces.append(ob)
+                ob.matrix_world = rig.matrix_world
+                ob.vertex_groups.new(name=name).add([0, 1, 2], 1., "REPLACE")
+                ob.modifiers.new("Rig", "ARMATURE").object = rig
+            ctx.view_layer.update()
+            skin_check.scan(ctx, rig)
+            report = rig[motion.STATE]["checks"]["arms_up"]
+            self.assertGreaterEqual(report["gaps"], 2)
+            self.assertGreater(report["gap"], .05)
+            self.assertGreaterEqual(len(report["lines"]), 12)
+            motion.stop(ctx, rig)
+            pieces[0].hide_set(True)
+            skin_check.scan(ctx, rig)
+            self.assertEqual(rig[motion.STATE]["checks"]["arms_up"]["gaps"], 0)
+        finally:
+            motion.stop(ctx, rig)
+            for ob in pieces:
+                bpy.data.meshes.remove(ob.data, do_unlink=True)
+
     def test_preview(self):
         ctx = bpy.context
         rig = next(o for o in ctx.scene.objects if pipeline.is_rig(o))

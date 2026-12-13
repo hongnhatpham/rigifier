@@ -1,12 +1,13 @@
-"""Spot stretched skin on the actual evaluated character in held test poses."""
+"""Spot stretched edges and opening seams on the evaluated character."""
 
 from __future__ import annotations
 
 import bpy
 import numpy as np
 from mathutils import Vector
+from mathutils.kdtree import KDTree
 
-from . import motion, pipeline, skeleton
+from . import motion, pipeline, skeleton, skin
 
 MAX_LINES = 256
 STRETCH = 3.0
@@ -29,6 +30,43 @@ def _lengths(points, edges):
     return np.linalg.norm(points[edges[:, 0]] - points[edges[:, 1]], axis=1)
 
 
+def _contacts(points, edges, height):
+    """Match split vertices exactly. For loose layers, allow sliding along either surface."""
+    if not len(points):
+        return np.empty((0, 2), int), np.empty((0, 3), int)
+    grid = np.rint((points - points.min(0)) / (1e-5 * height)).astype(np.int64)
+    order = np.lexsort(grid.T)
+    same = np.flatnonzero((grid[order[1:]] == grid[order[:-1]]).all(1))
+    twins = np.column_stack((order[same], order[same + 1]))
+    piece = skin._groups(len(points), np.vstack((edges, twins))).ravel()
+    pairs, nearby = [], []
+    if piece.min() != piece.max():
+        sites = np.delete(order, same + 1)
+        tree = KDTree(len(sites))
+        for i in sites:
+            tree.insert(points[i], int(i))
+        tree.balance()
+        largest = np.bincount(piece).argmax()
+        for i in sites[piece[sites] != largest]:
+            matches = [(d, j) for _, j, d in tree.find_n(points[i], 12)
+                       if d < .001 * height and piece[j] != piece[i] and (piece[j] == largest or j > i)]
+            if not matches:
+                continue
+            _, j = min(matches)
+            idx = 2 * (len(twins) + len(pairs))
+            pairs.append((i, j))
+            for side, (a, b) in enumerate(((i, j), (j, i))):
+                nearby.extend((idx + side, a, k) for _, k, d in tree.find_n(points[a], 24)
+                              if d < .012 * height and piece[k] == piece[b] and k != b)
+    return np.vstack((twins, np.array(pairs, int).reshape(-1, 2))), np.array(nearby, int).reshape(-1, 3)
+
+
+def _distances(points, pairs, nearby):
+    widths = np.repeat(_lengths(points, pairs), 2)
+    np.minimum.at(widths, nearby[:, 0], _lengths(points, nearby[:, 1:]))
+    return widths.reshape(-1, 2)
+
+
 def _joint(rig, point):
     bones = (b for b in rig.data.bones if b.use_deform and b.get(skeleton.ROLE) != "root"
              and not skeleton.helper(str(b.get(skeleton.ROLE, ""))))
@@ -44,7 +82,7 @@ def joint_label(name):
 
 
 def scan(context, rig):
-    """Compare the same edges at rest and in each pose. Leave the worst pose on screen."""
+    """Compare the same edges and contacts in each pose. Leave the worst pose on screen."""
     meshes = [ob for ob in pipeline.skinned_meshes(rig) if ob.visible_get()]
     if not meshes:
         raise RuntimeError("Show the character's meshes to check their skin")
@@ -53,20 +91,28 @@ def scan(context, rig):
         dg = context.evaluated_depsgraph_get()
         inv = rig.matrix_world.inverted_safe()
         height = float(rig["rf_height"])
-        rest = {}
+        rest, all_edges, offset = {}, [], 0
         for ob in meshes:
             points, edges = _surface(ob, dg, inv)
-            rest[ob] = (points, edges, _lengths(points, edges))
+            rest[ob] = (points, edges, _lengths(points, edges), slice(offset, offset + len(points)))
+            all_edges.append(edges + offset)
+            offset += len(points)
+        origin = np.vstack([row[0] for row in rest.values()])
+        pairs, nearby = _contacts(origin, np.vstack(all_edges), height)
+        initial = _distances(origin, pairs, nearby)
+        surface = np.empty_like(origin)
         results = {}
         for kind in motion.TEST_POSES:
             motion.hold(context, rig, kind)
             worst, span, count, skipped = 0.0, 0.0, 0, 0
             joint, lines = "", []
-            for ob, (points, edges, lengths) in rest.items():
+            for ob, (points, edges, lengths, rows) in rest.items():
                 posed, now = _surface(ob, dg, inv)
                 if not len(edges) or len(points) != len(posed) or not np.array_equal(edges, now):
                     skipped += 1
+                    surface[rows] = np.nan
                     continue
+                surface[rows] = posed
                 size = _lengths(posed, edges)
                 bad = np.flatnonzero((size > MIN_SPAN * height) & (size > STRETCH * lengths)
                                      & (lengths > 1e-7 * height))
@@ -79,7 +125,18 @@ def scan(context, rig):
                 if size[i] > span:
                     span, worst = float(size[i]), float(size[i] / lengths[i])
                     joint = _joint(rig, Vector(points[edges[i]].mean(axis=0)))
-            hit = {"count": count, "ratio": worst, "joint": joint, "skipped": skipped, "span": span,
+            opened = (_distances(surface, pairs, nearby) - initial).min(1)
+            gaps = np.flatnonzero(opened > MIN_SPAN * height)
+            width = 0.
+            if len(gaps):
+                pick = gaps[np.argsort(-opened[gaps])[:MAX_LINES]]
+                lines.extend((float(opened[i]), surface[pairs[i]]) for i in pick)
+                width = float(opened[pick[0]])
+                if width > span:
+                    joint = _joint(rig, Vector(origin[pairs[pick[0]]].mean(axis=0)))
+            hit = {"count": count, "ratio": worst, "joint": joint, "skipped": skipped,
+                   "gaps": len(gaps), "gap": width / height, "span": max(width, span),
+                   "primary_gap": width > span,
                    "checked": len(rest) - skipped}
             if lines:
                 hit["lines"] = np.array([v for _, v in sorted(lines, key=lambda x: -x[0])[:MAX_LINES]]).ravel().tolist()
@@ -105,7 +162,7 @@ def _draw():
     if rig is None or not rig.visible_get() or not bpy.context.space_data.overlay.show_overlays:
         return
     result = current(rig)
-    if not result or not result.get("count"):
+    if not result or "lines" not in result:
         return
     vertices = np.array(result["lines"], dtype=np.float32).reshape(-1, 3)
     shader = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR")
