@@ -7,7 +7,7 @@ import time
 
 import numpy as np
 
-from . import bind, fit, skin
+from . import bind, fit, folds, skin
 from .skeleton import ROLE, helper
 
 STRUCTURAL_MOVE = 0.12
@@ -529,6 +529,12 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
             fit.untear(Vw, Tw, W, rig, names, zone, tear=2.82, min_len=0.0036 * H,
                        max_influences=max_influences, allow_collapse=True, final=True)
             limit()
+            if len(Vw) <= 60000:
+                patch = skin._rings(Tw, changed, 3, edges) & ~stiff
+                protected = np.concatenate([edit.paint[ob.name] for ob, _, _ in parts_list])
+                patch[inv[protected]] = False
+                folds.ease(Vw, Tw, W, rig, names, H, patch)
+                limit()
 
     moved = (W != W_base_w).any(1)
     for ob, off, count in parts_list:

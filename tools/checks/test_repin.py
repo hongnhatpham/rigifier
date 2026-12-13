@@ -10,7 +10,7 @@ import numpy as np
 from mathutils import Vector
 
 from dev import DATA
-from rigifier import parts, pipeline, skin
+from rigifier import folds, parts, pipeline, skin
 
 
 def character():
@@ -38,6 +38,18 @@ class TestEditing(unittest.TestCase):
 
     def setUp(self):
         bpy.ops.wm.open_mainfile(filepath=self.file, load_ui=False)
+
+    def test_crease_and_area_gradients(self):
+        points = np.array([[0., 0., 0.], [1., 1., .5], [.3, .8, .9], [.2, -.4, .1]])
+        for measure, count in ((folds._area, 3), (folds._bend, 4)):
+            indices = np.arange(count)[None]
+            _, gradient = measure(points, indices, gradient=True)
+            for i in range(count):
+                for axis in range(3):
+                    step = np.zeros_like(points)
+                    step[i, axis] = 1e-6
+                    slope = (measure(points + step, indices) - measure(points - step, indices)) / 2e-6
+                    self.assertAlmostEqual(gradient[0, i, axis], slope[0], places=6)
 
     def test_adjust_and_pose(self):
         rig, body = character()

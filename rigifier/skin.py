@@ -1004,7 +1004,8 @@ def skin(context, rig, objects, max_influences=4, only_near=None, frozen_plan=No
         raise RuntimeError("Nothing to skin: the selected meshes have no faces.")
     from . import bind
     paint = edit.paint if edit else bind.module_paint(rig, objects, names) if modules else {}
-    result = solve(context, rig, plan, names, height, is_humanoid, skinless, max_influences, only_near, rep, paint)
+    result = solve(context, rig, plan, names, height, is_humanoid, skinless, max_influences, only_near, rep,
+                   paint, edit)
     if edit is None:
         if plan.get("hinged"):
             rig["rf_plate_bind"] = True
@@ -1014,7 +1015,8 @@ def skin(context, rig, objects, max_influences=4, only_near=None, frozen_plan=No
     return result
 
 
-def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influences, only_near, rep, paint=None):
+def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influences, only_near, rep,
+          paint=None, edit=None):
     """Step 3-6 of the unified skinner: solve smooth bone weights, helper blends, practice-pose fit,
     garment following, rigid plates, tear easing, and write vertex groups."""
     parts = plan["parts"]
@@ -1425,6 +1427,19 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
         eased = surface.finish(W, rig, names, plan, ~stiff & ~plated & ~gown, height, max_influences)
         if eased:
             rep.add(f"{eased} points eased in combined bends")
+        if edit is not None:
+            from . import folds
+            patch = np.zeros(len(Vw), bool)
+            protected = np.zeros(len(Vw), bool)
+            for ob, off, count in parts:
+                rows = inv[off:off + count]
+                base = edit.base[ob.name]
+                if len(base) == count:
+                    patch[rows[np.abs(W[rows] - base).sum(1) > 1e-4]] = True
+                    protected[rows[edit.paint[ob.name]]] = True
+                else:
+                    patch[rows] = True
+            folds.ease(Vw, Tw, W, rig, names, height, _rings(Tw, patch, 3) & ~protected & ~stiff & ~plated)
     _trace("clean", W)
 
     # 6. Write each object's vertex groups. Without modifiers that change the vertex count the
