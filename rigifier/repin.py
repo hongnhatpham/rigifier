@@ -228,7 +228,7 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
             W = W.copy()
             W[over] = skin.clean(W[over], max_influences, floor=0.)
         keep = edit.paint[ob.name] | (W == current[ob.name]).all(1)
-        skin._write(ob, W, names, keep, max_influences, rig)
+        skin._write(ob, W, names, keep, max_influences, rig, saved=old_W[ob.name])
         skin._hook(ob, rig)
 
     old_h = np.zeros((len(names), 3), dtype=np.float64)

@@ -10,7 +10,7 @@ import numpy as np
 from mathutils import Matrix, Vector
 
 from dev import DATA
-from rigifier import folds, parts, pipeline, skin, snap
+from rigifier import bind, folds, parts, pipeline, skin, snap
 from rigifier.modules import base, sim
 
 
@@ -153,7 +153,7 @@ class TestEditing(unittest.TestCase):
         points = skin._original_verts(body)
         self.assertFalse(delta[points[:, 2] > rig.data.bones["pelvis"].tail_local.z].any())
         self.assertFalse(delta[W[:, names.index("shin.R")] > 0].any())
-        self.assertTrue((moved.sum(1) > 0).all())
+        np.testing.assert_array_equal(moved.sum(1), 1.)
         self.assertLessEqual((moved > 0).sum(1).max(), 4)
 
         rig.name, body.name = "Character", "Suit"
@@ -183,6 +183,35 @@ class TestEditing(unittest.TestCase):
             locked = skin._read(body, names)[:, b]
             knee(rig, start - shift)
             np.testing.assert_array_equal(skin._read(body, names)[:, b], locked)
+
+    def test_normalize_then_adjust(self):
+        rig, body = character()
+        names, _ = skin.deform_columns(rig)
+        start = rig.data.bones["shin.L"].head_local.copy()
+        for offset in (0., .02):
+            if offset:
+                knee(rig, start + Vector((0, 0, offset * rig["rf_height"])))
+            pipeline.activate(bpy.context, body)
+            weights = skin._read(body, names)
+            bpy.ops.object.vertex_group_normalize_all(group_select_mode="BONE_DEFORM", lock_active=False)
+            np.testing.assert_array_equal(skin._read(body, names), weights)
+            np.testing.assert_array_equal(weights.sum(1), 1.)
+
+    def test_restore_older_bind(self):
+        rig, body = character()
+        names, _ = skin.deform_columns(rig)
+        start = rig.data.bones["shin.L"].head_local.copy()
+        weights = skin._read(body, names)
+        band = (weights[:, names.index("shin.L")] > 0) & (weights[:, names.index("thigh.L")] > 0)
+        for i in np.flatnonzero(band):
+            for j in np.flatnonzero(weights[i]):
+                body.vertex_groups[names[j]].add([int(i)], round(float(weights[i, j]), 3), "REPLACE")
+        bind.remember(rig, pipeline.skinned_meshes(rig), names)
+        before = skin._read(body, names)
+        knee(rig, start + Vector((0, 0, .02 * rig["rf_height"])))
+        self.assertFalse(np.array_equal(skin._read(body, names)[band], before[band]))
+        knee(rig, start)
+        np.testing.assert_array_equal(skin._read(body, names), before)
 
     def test_changed_accessory(self):
         rig, body = character()
@@ -322,13 +351,14 @@ class TestEditing(unittest.TestCase):
         rig, body = character()
         names, _ = skin.deform_columns(rig)
         W = skin._read(body, names)
-        i = int(np.flatnonzero(W[:, names.index("shin.L")] == 1)[0])
+        i, j = map(int, np.flatnonzero(W[:, names.index("shin.L")] == 1)[:2])
         group = body.vertex_groups["shin.L"]
         group.remove([i])
+        group.add([j], .31123, "REPLACE")
         group.lock_weight = True
         before = skin._read(body, names)[:, names.index("shin.L")]
         pipeline.reskin(bpy.context, rig)
         after = skin._read(body, names)
         np.testing.assert_array_equal(after[:, names.index("shin.L")], before)
-        self.assertTrue(after.any(1).all())
+        np.testing.assert_allclose(after.sum(1), 1., atol=1e-7)
         self.assertLessEqual((after > 0).sum(1).max(), 4)

@@ -35,6 +35,7 @@ METHOD = "heat"  # "heat": Blender's bone heat; "voxel": distance through the bo
 SMOOTH = 4  # weight smoothing passes over a body of typical density (edges ~0.8% of its height)
 EDGE = 0.0077  # that typical edge length, as a share of height
 LIGHT = 30000  # bodies with more points are solved on a decimated copy this size
+WEIGHT_STEPS = 4096  # A power of two keeps normalized vertex groups exact in Blender's floats.
 JUMP = 0.5  # weight change across one edge of a loose piece past which it is eased
 LAYER_JUMP = 0.25  # and of a garment (eased with two rings round it)
 TRACE = None  # a list to record (step, arrays) in after each skinning step (tools/dev.py repeat)
@@ -3547,19 +3548,23 @@ def _read(ob, names):
     return W
 
 
-def _write(ob, W, names, keep_rows=None, max_influences=4, rig=None):
+def _write(ob, W, names, keep_rows=None, max_influences=4, rig=None, saved=None):
     """Replace ob's weights for `names` with W. Locked vertex groups keep their weights (the rest
     of each vertex shares what is left, within the weight limit), and rows in keep_rows keep all
     their old weights."""
     locked = {vg.name for vg in ob.vertex_groups if vg.name in names and vg.lock_weight}
     if keep_rows is not None and keep_rows.all():
         return
+    ids = np.flatnonzero(~keep_rows) if keep_rows is not None else np.arange(len(W))
+    restore = (W == saved).all(1) if saved is not None else None
     if locked:
         W = W.copy()
         old = _read(ob, names)
         lk = np.array([n in locked for n in names])
         if lk.all():
             return
+        if restore is not None:
+            restore &= (old[:, lk] == saved[:, lk]).all(1)
         n_locked = (old[:, lk] > 0).sum(1)
         free = np.maximum(1.0 - old[:, lk].sum(1, keepdims=True), 0.0)
         rest = W[:, ~lk]
@@ -3575,10 +3580,11 @@ def _write(ob, W, names, keep_rows=None, max_influences=4, rig=None):
             if rows.any():
                 rest[rows] = clean(rest[rows], max_influences - k, 0.0)
         rest[n_locked >= max_influences] = 0.0
-        W[:, ~lk] = rest * free
-    # Keep existing groups and skip protected rows entirely. Even rounding and writing
-    # their original values would erase fine paint and change locked weights.
-    ids = np.flatnonzero(~keep_rows) if keep_rows is not None else np.arange(len(W))
+        W[:, ~lk] = rest
+        free = free[ids, 0]
+    if restore is not None:
+        restore = np.flatnonzero(restore[ids])
+    carry = np.zeros(len(ids))
     made = set()
     replace = ids.tolist()
     for j, n in enumerate(names):
@@ -3588,7 +3594,15 @@ def _write(ob, W, names, keep_rows=None, max_influences=4, rig=None):
             if n in locked:
                 continue
             vg.remove(replace)
-        q = np.rint(W[ids, j] * 1000).astype(np.int32)
+        # Carry rounding error to the next influence so Normalize All leaves automatic rows alone.
+        carry += W[ids, j] * WEIGHT_STEPS
+        q = np.rint(carry)
+        carry -= q
+        q /= WEIGHT_STEPS
+        if locked:
+            q *= free
+        if restore is not None:
+            q[restore] = saved[ids[restore], j]
         rows = np.flatnonzero(q)
         if not len(rows):
             continue
@@ -3598,7 +3612,7 @@ def _write(ob, W, names, keep_rows=None, max_influences=4, rig=None):
         rows = rows[np.argsort(q[rows], kind="stable")]
         values, starts = np.unique(q[rows], return_index=True)
         for value, group in zip(values, np.split(ids[rows], starts[1:])):
-            vg.add(group.tolist(), float(value) / 1000.0, "REPLACE")
+            vg.add(group.tolist(), float(value), "REPLACE")
     if any(m.type == "MIRROR" and m.use_mirror_vertex_groups for m in ob.modifiers):
         # A Mirror modifier hands its copy the other side's group only when that group exists: a
         # knight's armour, modelled as its left half, had no upperarm.R, so its right half followed
