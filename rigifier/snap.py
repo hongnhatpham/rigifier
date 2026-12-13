@@ -31,10 +31,8 @@ def _fcurve(rig, path):
     act = ad.action if ad else None
     if act is None:
         return None
-    try:
-        curves = [fc for layer in act.layers for st in layer.strips for bag in st.channelbags for fc in bag.fcurves]
-    except AttributeError:  # Blender before slotted actions
-        curves = list(getattr(act, "fcurves", []))
+    curves = (fc for layer in act.layers for st in layer.strips for bag in st.channelbags
+              if bag.slot_handle == ad.action_slot_handle for fc in bag.fcurves)
     return next((fc for fc in curves if fc.data_path == path), None)
 
 

@@ -1,0 +1,81 @@
+"""Protect slotted and unkeyed animation while looking at the skin."""
+
+from pathlib import Path
+import tempfile
+import unittest
+
+import bpy
+import numpy as np
+
+from rigifier import export, motion, pipeline, skin_check
+
+
+def snapshot(rig):
+    ad = rig.animation_data
+    scene = bpy.context.scene
+    animation = (ad.action.name, ad.action_slot_handle, ad.use_nla,
+                 scene.frame_start, scene.frame_end, scene.frame_current, scene.frame_subframe,
+                 scene.use_preview_range, scene.frame_preview_start, scene.frame_preview_end)
+    visible = tuple(c.name for c in rig.data.collections if c.is_visible)
+    channels = [x for p in rig.pose.bones if p.name.startswith("c_")
+                for k in ("location", "rotation_quaternion", "rotation_euler", "scale") for x in getattr(p, k)]
+    return (animation, visible), channels + [rig.pose.bones["c_hand_ik.L"]["ik"], rig.pose.bones["c_foot_ik.L"]["roll"]]
+
+
+class TestPreview(unittest.TestCase):
+    def test_preview(self):
+        ctx = bpy.context
+        rig = next(o for o in ctx.scene.objects if pipeline.is_rig(o))
+        ad = rig.animation_data
+        scene = ctx.scene
+        scene.frame_start, scene.frame_end = 10, 127
+        scene.frame_set(37, subframe=.75)
+        scene.frame_preview_start, scene.frame_preview_end = 23, 88
+        scene.use_preview_range = True
+        ad.action = bpy.data.actions.new("RF_TestMotion")
+        ad.action.slots.new("OBJECT", "A different character")
+        ad.action_slot = ad.action.slots.new("OBJECT", rig.name)
+        hand = rig.pose.bones["c_hand_ik.L"]
+        hand.location.x = .052
+        hand.keyframe_insert("location", frame=37)
+        hand["ik"] = .43
+        rig.pose.bones["c_foot_ik.L"]["roll"] = .34
+        rig.pose.bones["c_head"].rotation_quaternion = (.9, .2, .1, .05)
+        ctx.view_layer.update()
+        state, controls = snapshot(rig)
+
+        def restored():
+            after, values = snapshot(rig)
+            self.assertEqual(after, state)
+            np.testing.assert_allclose(values, controls, atol=1e-6)
+            self.assertFalse(any(motion.is_test_action(a) for a in bpy.data.actions))
+            self.assertIn(rig.animation_data.action, export.rig_actions(rig))
+
+        with tempfile.TemporaryDirectory() as folder:
+            filename = str(Path(folder) / "preview.blend")
+            for check in (False, True):
+                if check:
+                    bpy.ops.rigifier.check_skin()
+                    for key in motion.TEST_POSES:
+                        bpy.ops.rigifier.check_skin(pose=key)
+                        self.assertIsNotNone(skin_check.current(rig))
+                        self.assertEqual(ctx.scene.frame_current, 37)
+                else:
+                    bpy.ops.rigifier.test_motion()
+                    scene.frame_set(23)
+                self.assertTrue(motion.is_playing(rig))
+                rig.name = "Renamed"
+                bpy.ops.wm.save_as_mainfile(filepath=filename)
+                bpy.ops.wm.open_mainfile(filepath=filename, load_ui=False)
+                rig = bpy.data.objects["Renamed"]
+                bpy.ops.rigifier.test_motion()
+                restored()
+
+        other = rig.copy()
+        other.data = rig.data.copy()
+        ctx.scene.collection.objects.link(other)
+        motion.start(ctx, rig)
+        motion.start(ctx, other)
+        self.assertFalse(motion.is_playing(rig))
+        motion.stop(ctx, other)
+        restored()

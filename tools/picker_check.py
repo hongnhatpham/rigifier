@@ -377,9 +377,52 @@ def foot_shot(ctx):
 def adjust(ctx):  # Adjust Joints: Apply Joints and the Knees / Elbows Bend Back toggles
     with bpy.context.temp_override(**ctx):
         bpy.ops.object.mode_set(mode="POSE")
-        bpy.ops.rigifier.edit_joints()
+        bpy.ops.rigifier.edit_joints("EXEC_DEFAULT", True)
+        rig().data.use_mirror_x = True
     for r in ctx["area"].regions:
         r.tag_redraw()
+
+
+@step_fn
+def hip_pin(ctx):
+    from bpy_extras.view3d_utils import location_3d_to_region_2d
+    bones = rig().data.edit_bones
+    state["heads"] = {b.name: b.head.copy() for b in bones}
+    region = ctx["region"]
+    p = location_3d_to_region_2d(region, ctx["area"].spaces.active.region_3d,
+                                 rig().matrix_world @ bones["thigh.L"].head)
+    move((region.x + round(p.x), region.y + round(p.y)))
+
+
+@step_fn
+def press_pin(ctx):
+    shot("picker_hip.png")
+    x, y = state["pos"]
+    ctx["window"].event_simulate(type="LEFTMOUSE", value="PRESS", x=x, y=y)
+
+
+@step_fn
+def drag_pin(ctx):
+    x, y = state["pos"]
+    move((x, y + 14))
+
+
+@step_fn
+def release_pin(ctx):
+    x, y = state["pos"]
+    ctx["window"].event_simulate(type="LEFTMOUSE", value="RELEASE", x=x, y=y)
+
+
+@step_fn
+def undo_pin(ctx):
+    delta = {b.name: b.head - state["heads"][b.name] for b in rig().data.edit_bones}
+    check("dragging the hip pin moves both hips and no other joints",
+          {n for n, v in delta.items() if v.length > 1e-5} == {"thigh.L", "thigh.R"}
+          and delta["thigh.L"].z > 0 and abs(delta["thigh.L"].z - delta["thigh.R"].z) < 1e-5)
+    with bpy.context.temp_override(**ctx):
+        bpy.ops.ed.undo()
+    check("undo restores the hips in Edit Mode", rig().mode == "EDIT"
+          and all((b.head - state["heads"][b.name]).length < 1e-5 for b in rig().data.edit_bones))
 
 
 @step_fn

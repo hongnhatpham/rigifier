@@ -1,0 +1,133 @@
+"""Spot stretched skin on the actual evaluated character in held test poses."""
+
+from __future__ import annotations
+
+import bpy
+import numpy as np
+from mathutils import Vector
+
+from . import motion, pipeline, skeleton
+
+MAX_LINES = 256
+STRETCH = 3.0
+MIN_SPAN = 0.004  # ignore sub-pixel edges at a typical full-body view
+_draw_handle = None
+
+
+def _surface(ob, depsgraph, inv):
+    ev = ob.evaluated_get(depsgraph)
+    mesh = ev.data
+    coords = np.empty((len(mesh.vertices), 3), np.float32)
+    edges = np.empty((len(mesh.edges), 2), np.int32)
+    mesh.vertices.foreach_get("co", coords.ravel())
+    mesh.edges.foreach_get("vertices", edges.ravel())
+    mat = np.array(inv @ ev.matrix_world, dtype=np.float32)
+    return coords @ mat[:3, :3].T + mat[:3, 3], edges
+
+
+def _lengths(points, edges):
+    return np.linalg.norm(points[edges[:, 0]] - points[edges[:, 1]], axis=1)
+
+
+def _joint(rig, point):
+    bones = (b for b in rig.data.bones if b.use_deform and b.get(skeleton.ROLE) != "root"
+             and not skeleton.helper(str(b.get(skeleton.ROLE, ""))))
+    bone = min(bones, key=lambda b: (b.head_local - point).length_squared, default=None)
+    return bone.name if bone else ""
+
+
+def joint_label(name):
+    base, _, side = name.partition(".")
+    label = {"upperarm": "shoulder", "forearm": "elbow", "hand": "wrist", "thigh": "hip",
+             "shin": "knee", "foot": "ankle"}.get(base, base.split("_0")[0].replace("_", " "))
+    return ({"L": "Left ", "R": "Right "}.get(side, "") + label).capitalize()
+
+
+def scan(context, rig):
+    """Compare the same edges at rest and in each pose. Leave the worst pose on screen."""
+    meshes = [ob for ob in pipeline.skinned_meshes(rig) if ob.visible_get()]
+    if not meshes:
+        raise RuntimeError("Show the character's meshes to check their skin")
+    motion.hold(context, rig, "rest")
+    try:
+        dg = context.evaluated_depsgraph_get()
+        inv = rig.matrix_world.inverted_safe()
+        height = float(rig["rf_height"])
+        rest = {}
+        for ob in meshes:
+            points, edges = _surface(ob, dg, inv)
+            rest[ob] = (points, edges, _lengths(points, edges))
+        results = {}
+        for kind in motion.TEST_POSES:
+            motion.hold(context, rig, kind)
+            worst, span, count, skipped = 0.0, 0.0, 0, 0
+            joint, lines = "", []
+            for ob, (points, edges, lengths) in rest.items():
+                posed, now = _surface(ob, dg, inv)
+                if not len(edges) or len(points) != len(posed) or not np.array_equal(edges, now):
+                    skipped += 1
+                    continue
+                size = _lengths(posed, edges)
+                bad = np.flatnonzero((size > MIN_SPAN * height) & (size > STRETCH * lengths)
+                                     & (lengths > 1e-7 * height))
+                if not len(bad):
+                    continue
+                count += len(bad)
+                pick = bad[np.argsort(-size[bad])[:MAX_LINES]]
+                lines.extend((float(size[i]), posed[edges[i]]) for i in pick)
+                i = pick[0]
+                if size[i] > span:
+                    span, worst = float(size[i]), float(size[i] / lengths[i])
+                    joint = _joint(rig, Vector(points[edges[i]].mean(axis=0)))
+            hit = {"count": count, "ratio": worst, "joint": joint, "skipped": skipped, "span": span,
+                   "checked": len(rest) - skipped}
+            if lines:
+                hit["lines"] = np.array([v for _, v in sorted(lines, key=lambda x: -x[0])[:MAX_LINES]]).ravel().tolist()
+            results[kind] = hit
+        first = max(results, key=lambda k: (results[k]["span"], results[k]["checked"]))
+        rig[motion.STATE]["checks"] = results
+        motion.hold(context, rig, first)
+    except Exception:
+        motion.stop(context, rig)
+        raise
+
+
+def current(rig):
+    state = rig.get(motion.STATE, {})
+    return state.get("checks", {}).get(state.get("pose_name", ""))
+
+
+def _draw():
+    from gpu_extras.batch import batch_for_shader
+    import gpu
+
+    rig = pipeline.rig_of(bpy.context.active_object)
+    if rig is None or not rig.visible_get() or not bpy.context.space_data.overlay.show_overlays:
+        return
+    result = current(rig)
+    if not result or not result.get("count"):
+        return
+    vertices = np.array(result["lines"], dtype=np.float32).reshape(-1, 3)
+    shader = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR")
+    batch = batch_for_shader(shader, "LINES", {"pos": vertices})
+    with gpu.matrix.push_pop():
+        gpu.matrix.multiply_matrix(rig.matrix_world)
+        shader.bind()
+        shader.uniform_float("viewportSize", gpu.state.viewport_get()[2:])
+        for width, color in ((5.0, (0.24, 0.02, 0.01, 1.0)), (2.5, (1.0, 0.22, 0.04, 1.0))):
+            shader.uniform_float("lineWidth", width)
+            shader.uniform_float("color", color)
+            batch.draw(shader)
+
+
+def register():
+    global _draw_handle
+    if not bpy.app.background:
+        _draw_handle = bpy.types.SpaceView3D.draw_handler_add(_draw, (), "WINDOW", "POST_VIEW")
+
+
+def unregister():
+    global _draw_handle
+    if _draw_handle is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(_draw_handle, "WINDOW")
+        _draw_handle = None

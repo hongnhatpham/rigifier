@@ -5,7 +5,7 @@ from __future__ import annotations
 import bpy
 from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 
-from . import controls, export, motion, parts, picker, pipeline, snap
+from . import controls, export, joint_view, motion, parts, picker, pipeline, skin_check, snap
 from .detect import DetectError
 
 ENGINE_ITEMS = (
@@ -52,6 +52,8 @@ class RigifierSettings(bpy.types.PropertyGroup):
         description="Where to save. Empty saves next to the .blend file",
     )
     animations: BoolProperty(name="Animations", default=True, description="Bake and export every action")
+    joint_pins: BoolProperty(name="Joint Pins", default=True,
+                             description="Drag a colored pin to move a shoulder, elbow, wrist, hip, knee or ankle")
     part_name: StringProperty(
         name="Name", default="",
         description="Name for the next module (tail, cape, spider_leg...). Empty guesses one",
@@ -164,9 +166,11 @@ class RIGIFIER_OT_edit_joints(bpy.types.Operator):
 
     def execute(self, context):
         rig = _active_rig(context)
-        if motion.is_playing(rig):
-            motion.stop(context, rig)
+        hit = skin_check.current(rig)
+        joint = hit.get("joint") if hit else None
         pipeline.edit_joints(context, rig)
+        if joint and joint in rig.data.edit_bones:
+            joint_view.select_head(rig, joint)
         return {"FINISHED"}
 
 
@@ -211,6 +215,36 @@ class RIGIFIER_OT_reskin(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class RIGIFIER_OT_check_skin(bpy.types.Operator):
+    """Check visible skin in six poses and highlight edges that stretch over three times their length"""
+
+    bl_idname = "rigifier.check_skin"
+    bl_label = "Check Skin"
+    bl_options = {"UNDO"}
+
+    pose: EnumProperty(items=[("scan", "Check Skin", "Check all poses")] +
+                       [(k, label, f"Hold the {label.lower()} pose") for k, label in motion.TEST_POSES.items()],
+                       default="scan", options={"SKIP_SAVE"})
+
+    @classmethod
+    def poll(cls, context):
+        rig = _active_rig(context)
+        return rig is not None and "thigh.L" in rig.data.bones and context.mode in {"OBJECT", "POSE"}
+
+    def execute(self, context):
+        rig = _active_rig(context)
+        if context.screen and context.screen.is_animation_playing:
+            bpy.ops.screen.animation_cancel(restore_frame=False)
+        try:
+            if self.pose == "scan" or not skin_check.current(rig):
+                skin_check.scan(context, rig)
+            if self.pose != "scan":
+                motion.hold(context, rig, self.pose)
+        except Exception as e:
+            return _failed(self, "Checking skin", e)
+        return {"FINISHED"}
+
+
 class RIGIFIER_OT_test_motion(bpy.types.Operator):
     """Play a short motion that bends every joint, or stop it"""
 
@@ -233,7 +267,10 @@ class RIGIFIER_OT_test_motion(bpy.types.Operator):
                 bpy.ops.screen.animation_cancel(restore_frame=False)
             motion.stop(context, rig)
         else:
-            motion.start(context, rig)
+            try:
+                motion.start(context, rig)
+            except Exception as e:
+                return _failed(self, "Starting test motion", e)
             if context.screen and not playing:
                 bpy.ops.screen.animation_play()
         return {"FINISHED"}
@@ -756,6 +793,32 @@ def _ik_row(layout, rig, limb, label):
     op.limb, op.value = limb, 1
 
 
+def _check_box(layout, rig):
+    state = rig[motion.STATE]
+    box = layout.box()
+    row = box.row(align=True)
+    row.label(text="Skin Check", icon="VIEWZOOM")
+    row.operator("rigifier.test_motion", text="Done", icon="CHECKMARK")
+    grid = box.grid_flow(columns=2, even_columns=True, align=True)
+    for key, label in motion.TEST_POSES.items():
+        result = state["checks"][key]
+        icon = "ERROR" if result["count"] else ("INFO" if result["skipped"] else "NONE")
+        grid.operator("rigifier.check_skin", text=label, icon=icon,
+                      depress=state["pose_name"] == key).pose = key
+    hit = skin_check.current(rig)
+    if not hit.get("checked", 1):
+        box.label(text="No matching edges to check", icon="INFO")
+        return
+    if hit["skipped"]:
+        box.label(text=f'{hit["checked"]} meshes checked, {hit["skipped"]} skipped', icon="INFO")
+    if hit["count"]:
+        box.label(text=f'{skin_check.joint_label(hit["joint"])}   {hit["ratio"]:.1f}× stretch', icon="ERROR")
+        box.label(text=f'{hit["count"]} stretched edge' + ("s" if hit["count"] != 1 else ""))
+    else:
+        box.label(text=f"No visible edges over {skin_check.STRETCH:g}×", icon="CHECKMARK")
+    box.operator("rigifier.edit_joints", icon="BONE_DATA")
+
+
 class VIEW3D_PT_rigifier(bpy.types.Panel):
     bl_label = "Rigifier"
     bl_space_type = "VIEW_3D"
@@ -767,79 +830,71 @@ class VIEW3D_PT_rigifier(bpy.types.Panel):
         s = _settings(context)
         rig = _active_rig(context)
 
-        box = layout.box()
-        box.label(text="1. Rig", icon="ARMATURE_DATA")
-        is_creature = bool(rig and rig.get("rf_kind"))
-        n = len(pipeline.character_meshes(context))
-        if not is_creature:
-            col = box.column(align=True)
-            col.scale_y = 1.5
-            col.operator("rigifier.rig", text="Re-rig Humanoid" if rig else "Rig Character", icon="PLAY")
+        if rig and skin_check.current(rig):
+            _check_box(layout, rig)
+            return
+        editing = context.mode == "EDIT_ARMATURE"
+        playing = bool(rig and motion.is_playing(rig))
+        if not rig or not (playing or editing):
+            box = layout.box()
+            box.label(text="Rig", icon="ARMATURE_DATA")
+            is_creature = bool(rig and rig.get("rf_kind"))
+            if not is_creature:
+                col = box.column(align=True)
+                col.scale_y = 1.5
+                col.operator("rigifier.rig", text="Re-rig Humanoid" if rig else "Rig Character", icon="PLAY")
+                if not rig:
+                    sub = box.column(align=True)
+                    sub.prop(s, "rig_preset", text="")
+                    sub.operator("rigifier.new_custom_rig", text="Create Creature / Custom Rig", icon="ADD")
+                row = box.row(align=True)
+                row.prop(s, "fingers", toggle=True)
+                row.prop(s, "max_influences")
+            else:
+                kind_lbl = dict((k, lbl) for k, lbl, _ in parts.presets_mod.PRESETS).get(
+                    str(rig.get("rf_kind")), str(rig.get("rf_kind")).capitalize()
+                )
+                box.label(text=f"Creature: {kind_lbl}", icon="OUTLINER_OB_ARMATURE")
+                row = box.row(align=True)
+                row.operator("rigifier.apply_joints", text="Rebuild Controls", icon="FILE_REFRESH")
+                row.prop(s, "max_influences")
             if not rig:
-                sub = box.column(align=True)
-                sub.prop(s, "rig_preset", text="")
-                sub.operator("rigifier.new_custom_rig", text="Create Creature / Custom Rig", icon="ADD")
-            row = box.row(align=True)
-            row.prop(s, "fingers", toggle=True)
-            row.prop(s, "max_influences")
-        else:
-            kind_lbl = dict((k, lbl) for k, lbl, _ in parts.presets_mod.PRESETS).get(
-                str(rig.get("rf_kind")), str(rig.get("rf_kind")).capitalize()
-            )
-            box.label(text=f"Creature: {kind_lbl}", icon="OUTLINER_OB_ARMATURE")
-            row = box.row(align=True)
-            row.operator("rigifier.apply_joints", text="Rebuild Controls", icon="FILE_REFRESH")
-            row.prop(s, "max_influences")
-        if not rig:
-            box.label(text=f"{n} mesh(es) will be rigged" if n else "Select your character",
-                      icon="INFO")
-        else:
-            col = box.column(align=True)
-            for line in rig.get("rf_summary", "").split("\n"):
-                warn = line.startswith("! ")
-                col.label(text=line[2:] if warn else line, icon="ERROR" if warn else "NONE")
+                n = len(pipeline.character_meshes(context))
+                box.label(text=(f"{n} meshes to rig" if n > 1 else "1 mesh to rig") if n else "Select your character",
+                          icon="INFO")
+            else:
+                col = box.column(align=True)
+                for line in rig.get("rf_summary", "").split("\n"):
+                    warn = line.startswith("! ")
+                    col.label(text=line[2:] if warn else line, icon="ERROR" if warn else "NONE")
 
         if not rig:
             return
         box = layout.box()
-        box.label(text="2. Controls & Custom Bones", icon="VIEWZOOM")
-        if "thigh.L" in rig.data.bones:
-            playing = motion.is_playing(rig)
-            box.operator("rigifier.test_motion", text="Stop Test Motion" if playing else "Play Test Motion",
-                         icon="PAUSE" if playing else "PLAY", depress=playing)
-            _ik_row(box, rig, "arm", "Arms")
-            _ik_row(box, rig, "leg", "Legs")
+        if editing:
+            box.label(text="Adjust Joints", icon="BONE_DATA")
+            if not rig.get("rf_kind"):
+                row = box.row(align=True)
+                row.prop(s, "joint_pins", toggle=True, icon="PIVOT_CURSOR")
+                row.prop(rig.data, "use_mirror_x", text="Mirror X", toggle=True, icon="MOD_MIRROR")
+        if "thigh.L" in rig.data.bones and not editing:
+            row = box.row(align=True)
+            row.scale_y = 1.25
+            if playing:
+                row.operator("rigifier.test_motion", text="Stop Test Motion", icon="PAUSE", depress=True)
+            else:
+                row.operator("rigifier.test_motion", text="Test Motion", icon="PLAY")
+            row.operator("rigifier.check_skin", icon="VIEWZOOM")
 
-        sub = box.box()
-        sub.label(text="Add Custom Bone Module", icon="BONE_DATA")
-        sub.prop(s, "part_kind", text="")
-        row = sub.row(align=True)
-        row.prop(s, "part_name", text="Name")
-        row.prop(s, "part_mirror", toggle=True)
-        if s.part_kind not in ("socket", "aim"):
-            row = sub.row(align=True)
-            row.prop(s, "part_auto_joints", toggle=True)
-            if not s.part_auto_joints:
-                row.prop(s, "part_segments")
-            if s.part_kind == "cloth":
-                row.prop(s, "part_grid_cols")
-        if s.part_kind == "limb":
-            sub.prop(s, "part_end_effector", text="End")
-        row = sub.row(align=True)
-        op = row.operator("rigifier.add_part", text="Trace", icon="CURSOR")
-        op.spawn = False
-        op = row.operator("rigifier.add_part", text="Spawn", icon="ADD")
-        op.spawn = True
-
-        _selected_box(box, context, rig)
-
-        row = box.row(align=True)
-        if context.mode == "EDIT_ARMATURE":
-            row.operator("rigifier.apply_joints", icon="CHECKMARK")
-        else:
-            row.operator("rigifier.edit_joints", icon="BONE_DATA")
-        row.operator("rigifier.reskin", icon="MOD_VERTEX_WEIGHT")
-        if context.mode == "EDIT_ARMATURE":  # which way humanoid IK folds, applied with the joints
+        if not playing:
+            row = box.row(align=True)
+            if editing:
+                row.scale_y = 1.35
+                row.operator("rigifier.apply_joints", icon="CHECKMARK")
+            else:
+                row.operator("rigifier.edit_joints", icon="BONE_DATA")
+                row.operator("rigifier.reskin", icon="MOD_VERTEX_WEIGHT")
+        if editing:
             row = box.row(align=True)
             pending = False
             for key, text in (("rf_knees_back", "Knees Bend Back"), ("rf_elbows_back", "Elbows Bend Back")):
@@ -854,8 +909,40 @@ class VIEW3D_PT_rigifier(bpy.types.Panel):
                     side = "Left" if sides[f"{limb}.L"] else "Right"
                     box.label(text=f"{side} {joint} bends back", icon="INFO")
 
+        if not playing:
+            if not editing:
+                box = layout.box()
+                box.label(text="Controls", icon="BONE_DATA")
+            if not editing and "thigh.L" in rig.data.bones:
+                _ik_row(box, rig, "arm", "Arms")
+                _ik_row(box, rig, "leg", "Legs")
+            _selected_box(box, context, rig)
+            header, sub = layout.panel("rigifier_modules", default_closed=True)
+            header.label(text="Add Custom Bone Module", icon="ADD")
+            if sub:
+                sub.prop(s, "part_kind", text="")
+                row = sub.row(align=True)
+                row.prop(s, "part_name", text="Name")
+                row.prop(s, "part_mirror", toggle=True)
+                if s.part_kind not in ("socket", "aim"):
+                    row = sub.row(align=True)
+                    row.prop(s, "part_auto_joints", toggle=True)
+                    if not s.part_auto_joints:
+                        row.prop(s, "part_segments")
+                    if s.part_kind == "cloth":
+                        row.prop(s, "part_grid_cols")
+                if s.part_kind == "limb":
+                    sub.prop(s, "part_end_effector", text="End")
+                row = sub.row(align=True)
+                op = row.operator("rigifier.add_part", text="Trace", icon="CURSOR")
+                op.spawn = False
+                op = row.operator("rigifier.add_part", text="Spawn", icon="ADD")
+                op.spawn = True
+
+        if editing:
+            return
         box = layout.box()
-        box.label(text="3. Export", icon="EXPORT")
+        box.label(text="Export", icon="EXPORT")
         box.row().prop(s, "engine", expand=True)
         box.row().prop(s, "export_profile", expand=True)
         box.prop(s, "export_path", text="File")
@@ -894,10 +981,14 @@ CLASSES = (
     RigifierSettings,
     RIGIFIER_OT_rig,
     RIGIFIER_OT_new_custom_rig,
+    joint_view.RIGIFIER_OT_move_joint,
+    joint_view.RIGIFIER_GT_joints,
+    joint_view.RIGIFIER_GGT_joints,
     RIGIFIER_OT_edit_joints,
     RIGIFIER_OT_apply_joints,
     RIGIFIER_OT_reskin,
     RIGIFIER_OT_test_motion,
+    RIGIFIER_OT_check_skin,
     RIGIFIER_OT_ik_fk,
     RIGIFIER_OT_module_ik_fk,
     RIGIFIER_OT_space,
@@ -921,9 +1012,11 @@ def register():
         bpy.utils.register_class(c)
     bpy.types.Scene.rigifier = bpy.props.PointerProperty(type=RigifierSettings)
     picker.register()
+    skin_check.register()
 
 
 def unregister():
+    skin_check.unregister()
     picker.unregister()
     del bpy.types.Scene.rigifier
     for c in reversed(CLASSES):

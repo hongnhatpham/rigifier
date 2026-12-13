@@ -23,7 +23,8 @@ def _local(rig, name, axis, angle):
 
 
 def _below_horizon(rig, name):
-    d = rig.data.bones[name].vector.normalized()
+    bone = rig.data.bones[name]
+    d = (bone.tail_local - bone.head_local).normalized()
     return math.asin(max(-1.0, min(1.0, -d.z)))
 
 
@@ -70,97 +71,55 @@ def _pose(rig, kind):
         out["c_foot_ik.L"] = ("loc", Vector((0, 0.35 * leg_len, 0.45 * leg_len)))
         out["c_foot_ik.R"] = ("rot", Quaternion((1, 0, 0), math.radians(20)))
         out["c_toe.L"] = ("rot", Quaternion((1, 0, 0), math.radians(30)))
+    elif kind == "sit":
+        for s, _ in SIDES:
+            for bone, angle in (("thigh", -90), ("shin", 90)):
+                out[f"c_{bone}_fk.{s}"] = ("rot", _local(rig, f"{bone}.{s}", (1, 0, 0), math.radians(angle)))
+    elif kind == "step":
+        out["c_thigh_fk.L"] = ("rot", _local(rig, "thigh.L", (0, 1, 0), math.radians(-60)))
     return out
 
 
-# What the test motion changes, kept per rig so Stop can put it back (not saved in the file).
-_saved: dict = {}
+STATE = "_rf_preview"
+CHANNELS = ("location", "rotation_quaternion", "rotation_euler", "rotation_axis_angle", "scale")
+TEST_POSES = {"arms_up": "Arms up", "reach": "Reach", "squat": "Squat", "twist": "Twist",
+              "sit": "Sit", "step": "Side lift"}
 
 
-def start(context, rig):
-    """Key the test motion into its own action and play it from the first frame."""
-    ad = rig.animation_data or rig.animation_data_create()
-    scene = context.scene
-    if rig.name not in _saved:
-        _saved[rig.name] = {
-            "range": (scene.frame_start, scene.frame_end, scene.frame_current),
-            "pose": {p.name: p.matrix_basis.copy() for p in rig.pose.bones},
-            "ik": {n: rig.pose.bones[n]["ik"] for n in ("c_hand_ik.L", "c_hand_ik.R", "c_foot_ik.L", "c_foot_ik.R")
-                   if n in rig.pose.bones},
-        }
-    for n, v in (("c_hand_ik", 0.0), ("c_foot_ik", 1.0)):  # its keys drive FK arms and IK legs
-        for s in ("L", "R"):
-            if f"{n}.{s}" in rig.pose.bones:
-                rig.pose.bones[f"{n}.{s}"]["ik"] = v
-    rig.update_tag()
-    if ad.action and ad.action.name != ACTION:
-        rig["rf_prev_action"] = ad.action.name
-        ad.action.use_fake_user = True
-    old = bpy.data.actions.get(ACTION)
-    if old:
-        bpy.data.actions.remove(old)
-    ad.action = bpy.data.actions.new(ACTION)
-    _clear_pose(rig)
-    names = set()
-    poses = [_pose(rig, k) for k in POSES]
-    for p in poses:
-        names |= set(p)
-    for frame, values in zip(KEYS, poses):
-        for n in names:
-            pbn = rig.pose.bones[n]
-            q, loc = Quaternion(), Vector()
-            if n in values:
-                kind, v = values[n]
-                if kind == "rot":
-                    q = v
-                else:
-                    loc = v
-            pbn.location = loc
-            if pbn.rotation_mode == "QUATERNION":
-                pbn.rotation_quaternion = q
-                pbn.keyframe_insert("rotation_quaternion", frame=frame)
-            else:
-                pbn.rotation_euler = q.to_euler(pbn.rotation_mode)
-                pbn.keyframe_insert("rotation_euler", frame=frame)
-            pbn.keyframe_insert("location", frame=frame)
-    scene = context.scene
-    scene.frame_start, scene.frame_end = KEYS[0], KEYS[-1]
-    scene.frame_set(KEYS[0])
-    return KEYS, POSES
-
-
-def stop(context, rig):
-    """Remove the test motion and put the rig back as it was."""
-    ad = rig.animation_data
-    act = bpy.data.actions.get(ACTION)
-    if ad and ad.action == act:
-        ad.action = None
-        prev = rig.get("rf_prev_action")
-        if prev and prev in bpy.data.actions:
-            ad.action = bpy.data.actions[prev]
-    if act:
-        bpy.data.actions.remove(act)
-    if "rf_prev_action" in rig:
-        del rig["rf_prev_action"]
-    _clear_pose(rig)
-    saved = _saved.pop(rig.name, None)
-    if saved:
-        scene = context.scene
-        scene.frame_start, scene.frame_end, frame = saved["range"]
-        scene.frame_set(frame)
-        for n, m in saved["pose"].items():
-            if n in rig.pose.bones:
-                rig.pose.bones[n].matrix_basis = m
-        for n, v in saved["ik"].items():
-            if n in rig.pose.bones:
-                rig.pose.bones[n]["ik"] = v
-        rig.update_tag()
-    context.view_layer.update()
+def is_test_action(action):
+    """A generated clip renamed by the artist becomes an ordinary action."""
+    return action is not None and action.get(STATE) == action.name
 
 
 def is_playing(rig):
-    ad = rig.animation_data
-    return bool(ad and ad.action and ad.action.name == ACTION)
+    return STATE in rig
+
+
+def _begin(context, rig):
+    scene = context.scene
+    ad = rig.animation_data or rig.animation_data_create()
+    if ad.use_tweak_mode:
+        raise RuntimeError("Exit NLA Tweak Mode before testing the rig")
+    # A scene has one timeline. Restore its previous preview before another rig borrows it.
+    for ob in scene.objects:
+        if ob.type == "ARMATURE" and is_playing(ob):
+            stop(context, ob)
+    state = {
+        "range": [scene.frame_start, scene.frame_end, scene.frame_current],
+        "subframe": scene.frame_subframe, "preview_range": scene.use_preview_range,
+        "nla": ad.use_nla, "blend": ad.action_blend_type, "influence": ad.action_influence,
+        "pose": {p.name: [v for key in CHANNELS for v in getattr(p, key)] for p in rig.pose.bones},
+        "props": {p.name: {k: p[k] for k in ("ik", "roll", "bank") if k in p}
+                  for p in rig.pose.bones if p.name.startswith(("c_hand_ik.", "c_foot_ik."))},
+    }
+    if ad.action:
+        state.update(action=ad.action, slot=ad.action_slot_handle)
+    # Blender ID references keep the exact action alive across renames, Undo and file reloads.
+    rig[STATE] = state
+    ad.action = None
+    ad.use_nla = False
+    ad.action_blend_type = "REPLACE"
+    ad.action_influence = 1.0
 
 
 def _clear_pose(rig):
@@ -168,4 +127,122 @@ def _clear_pose(rig):
         p.location = Vector()
         p.rotation_quaternion = Quaternion()
         p.rotation_euler = (0, 0, 0)
+        p.rotation_axis_angle = (0, 0, 1, 0)
         p.scale = Vector((1, 1, 1))
+
+
+def _set_pose(rig, kind, values):
+    _clear_pose(rig)
+    for name in rig[STATE]["props"]:
+        p = rig.pose.bones.get(name)
+        if p is None:
+            continue
+        if "ik" in p:
+            p["ik"] = float(name.startswith("c_foot_ik.") and kind not in ("sit", "step"))
+        for key in ("roll", "bank"):
+            if key in p:
+                p[key] = 0.0
+    for name, (what, v) in values.items():
+        p = rig.pose.bones[name]
+        if what == "loc":
+            p.location = v
+        elif p.rotation_mode == "QUATERNION":
+            p.rotation_quaternion = v
+        elif p.rotation_mode == "AXIS_ANGLE":
+            axis, angle = v.to_axis_angle()
+            p.rotation_axis_angle = (angle, *axis)
+        else:
+            p.rotation_euler = v.to_euler(p.rotation_mode)
+    rig.update_tag()
+
+
+def start(context, rig):
+    """Play a temporary action without modifying the artist's clips or their slots."""
+    poses = [_pose(rig, k) for k in POSES]
+    _begin(context, rig)
+    try:
+        clip = bpy.data.actions.new(ACTION)
+        clip[STATE] = clip.name
+        rig[STATE]["clip"] = clip
+        rig.animation_data.action = clip
+        names = sorted(set().union(*poses))
+        for frame, kind, values in zip(KEYS, POSES, poses):
+            _set_pose(rig, kind, values)
+            for name in names:
+                p = rig.pose.bones[name]
+                channel = {"QUATERNION": "rotation_quaternion", "AXIS_ANGLE": "rotation_axis_angle"}
+                p.keyframe_insert(channel.get(p.rotation_mode, "rotation_euler"), frame=frame)
+                p.keyframe_insert("location", frame=frame)
+        scene = context.scene
+        scene.use_preview_range = False
+        scene.frame_start, scene.frame_end = KEYS[0], KEYS[-1]
+        scene.frame_set(KEYS[0])
+    except Exception:
+        stop(context, rig)
+        raise
+    return KEYS, POSES
+
+
+def hold(context, rig, kind):
+    """Hold a test pose without keying it or moving the playhead."""
+    if not is_playing(rig) or "clip" in rig[STATE]:
+        _begin(context, rig)
+    try:
+        state = rig[STATE]
+        if "visibility" not in state:
+            state["visibility"] = {c.name: c.is_visible for c in rig.data.collections}
+            for c in rig.data.collections:
+                c.is_visible = False
+        state["pose_name"] = kind
+        _set_pose(rig, kind, _pose(rig, kind))
+        context.view_layer.update()
+    except Exception:
+        stop(context, rig)
+        raise
+
+
+def stop(context, rig):
+    """Return the timeline, action slot, controls and unkeyed pose to their original state."""
+    state = rig.get(STATE)
+    if state is None:
+        return
+    ad = rig.animation_data or rig.animation_data_create()
+    clip = state.get("clip")
+    restore = ad.action is None or (ad.action == clip and is_test_action(clip))
+    if restore:
+        ad.action = state.get("action")
+        if ad.action:
+            slot = next((s for s in ad.action.slots if s.handle == state["slot"]), None)
+            ad.action_slot = slot
+    ad.use_nla = state["nla"]
+    ad.action_blend_type = state["blend"]
+    ad.action_influence = state["influence"]
+    scene = context.scene
+    first, last, frame = state["range"]
+    scene.frame_start, scene.frame_end = first, last
+    scene.use_preview_range = state["preview_range"]
+    if restore:
+        scene.frame_set(frame, subframe=state["subframe"])
+    adopted = ad.action is not None and ad.action == clip and not restore
+    for name, values in (() if adopted else state["pose"].items()):
+        p = rig.pose.bones.get(name)
+        if p is not None:
+            i = 0
+            for key in CHANNELS:
+                end = i + len(getattr(p, key))
+                setattr(p, key, values[i:end])
+                i = end
+            for key, value in state["props"].get(name, {}).items():
+                p[key] = value
+    for name, visible in state.get("visibility", {}).items():
+        if name in rig.data.collections:
+            rig.data.collections[name].is_visible = visible
+    del rig[STATE]
+    if is_test_action(clip) and not clip.users:
+        bpy.data.actions.remove(clip)
+    elif clip is not None and not is_test_action(clip) and STATE in clip:
+        del clip[STATE]
+    rig.update_tag()
+    if not restore:
+        scene.frame_set(scene.frame_current, subframe=scene.frame_subframe)
+    context.view_layer.update()
