@@ -400,9 +400,16 @@ def _heat_parts(context, rig, V, T, names, height):
     return W
 
 
+def _seat(rig):
+    """The pelvis pivots at the hip line but its skin extends to the seat below it."""
+    h = rig.data.bones["pelvis"].head_local.copy()
+    h.z = min(h.z, rig.get("rf_seat_z", h.z))
+    return rig.matrix_world @ h
+
+
 def _legs_from_trunk(context, rig, V, T, names, height):
     """A copy of the rig's bones for bone heat with each thigh starting where its leg leaves the
-    trunk (the height of the pelvis bone's base), or None when the thighs start there already.
+    trunk, or None when the thighs start there already.
 
     A hip joint lies inside the trunk, well above the crotch, and bone heat gives skin to the bone
     nearest in sight: a thigh bone drawn from the joint took the belly's front and the seat (both
@@ -420,6 +427,7 @@ def _legs_from_trunk(context, rig, V, T, names, height):
     mw = rig.matrix_world
     heads = {n: np.array(mw @ rig.data.bones[n].head_local) for n in names}
     tails = {n: np.array(mw @ rig.data.bones[n].tail_local) for n in names}
+    heads["pelvis"] = np.array(_seat(rig))
     base, cut = heads["pelvis"][2], False
     for s in ("L", "R"):
         n = f"thigh.{s}"
@@ -1424,12 +1432,20 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
             if mechanical:
                 plan["hinged"] = True
                 rep.add("Panels attached to mechanical hinges")
+    if is_humanoid and edit is None and not plan.get("use_frozen") and not only_near:
+        from .controls import FOLLOW
+        for side in ("L", "R"):
+            ctl = rig.pose.bones.get("c_clavicle." + side)
+            if ctl is not None and "follow" in ctl:
+                arm = "upperarm." + side
+                rigid_arm = arm in names and (W[plated, names.index(arm)] > .5).any()
+                ctl["follow"] = 0. if coarse or rigid_arm or rig.get("rf_no_arms") else FOLLOW
+        rig.update_tag()
     if is_humanoid and not mechanical:
         from . import folds, hinges, seams, surface
-        if len(Vw) <= 60000:
-            eased = surface.finish(W, rig, names, plan, ~stiff & ~plated & ~gown, height, max_influences)
-            if eased:
-                rep.add(f"{eased} points eased in combined bends")
+        eased = surface.finish(W, rig, names, plan, ~stiff & ~plated & ~gown, height, max_influences)
+        if eased:
+            rep.add(f"{eased} points eased in combined bends")
         if edit is not None:
             patch = np.zeros(len(Vw), bool)
             protected = np.zeros(len(Vw), bool)
@@ -1475,22 +1491,6 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
                 ob.vertex_groups.remove(vg)
         _write(ob, Wo, names, keep, max_influences, rig)
         _hook(ob, rig)
-    # Set anatomy-driven default for manual-yielding auto-clavicle follow on first skinning:
-    # 0.25 for organic continuous-skin shoulders, 0.0 for coarse/armored/mech/no-arm rigs.
-    if is_humanoid and not plan.get("use_frozen") and not only_near:
-        pb = rig.pose.bones
-        col = {n: j for j, n in enumerate(names)}
-        for s in ("L", "R"):
-            ctl = pb.get(f"c_clavicle.{s}")
-            if ctl is None or "follow" not in ctl:
-                continue
-            ua_j = col.get(f"upperarm.{s}")
-            sh_plated = False
-            if ua_j is not None and plated.any():
-                sh_plated = bool((W[plated, ua_j] > 0.5).any())
-            default_follow = 0.0 if (coarse or rig.get("rf_no_arms") or sh_plated) else 0.25
-            ctl["follow"] = float(default_follow)
-        rig.update_tag()
     return rep.done()
 
 
@@ -1716,6 +1716,8 @@ def _body_heat(context, rig, V, T, names, height, rep, full, systems):
     area = lambda P: np.linalg.norm(np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]]), axis=1)  # noqa: E731
     flat = area(Vp) <= 1e-3 * area(V)
     tmp = _armature(context, heads, tails, swings)
+    if "rf_seat_z" in rig:
+        tmp["rf_seat_z"] = _seat(rig).z
     try:
         Wp = heat(context, tmp, Vp, T[~flat], names, height)
     finally:
@@ -2837,7 +2839,7 @@ def _hip_tops(W, P, rig, names, piece):
     thigh by HIP_FADE of the thigh's length above it, so the blend sits at the leg's root: on a
     coarse mesh bone heat left the buttock following the thigh, and a sat-down thigh swung it
     forward. The leg leaves the trunk at the hip joint or, when the joint lies higher inside the
-    trunk, at the height of the pelvis bone's base (as _legs_from_trunk has it for dense meshes):
+    trunk, at the seat (as _legs_from_trunk has it for dense meshes):
     measured from a joint found 5% of the height up, the thighs held 0.8 of the seat and belly
     between the two, and a low-poly woman's sit collapsed that skin. Only on a piece (label per
     point in `piece`) that runs on up the trunk: a leg piece pushed up into a trunk piece turns
@@ -2848,7 +2850,7 @@ def _hip_tops(W, P, rig, names, piece):
     torso = np.array([n.partition(".")[0].split("_0")[0] not in LEG_BONES + ARM_BONES for n in names])
     if not torso.any():
         return
-    base = (mw @ rig.data.bones["pelvis"].head_local)[2] if "pelvis" in rig.data.bones else None
+    base = _seat(rig).z if "pelvis" in rig.data.bones else None
     top = np.full(int(piece.max()) + 1, -np.inf)
     np.maximum.at(top, piece, P[:, 2])
     for s in ("L", "R"):

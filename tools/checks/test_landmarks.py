@@ -55,6 +55,9 @@ class TestLandmarks(unittest.TestCase):
         meshes = open_character()
         before = [list(o.vertex_groups.keys()) for o in meshes]
         bpy.ops.rigifier.rig(review=True)
+        bones = bpy.context.active_object.data.edit_bones
+        for side in "LR":
+            self.assertAlmostEqual(bones["pelvis"].head.z, bones["thigh." + side].head.z)
         self.assertEqual(before, [list(o.vertex_groups.keys()) for o in meshes])
         self.assertTrue(all(pipeline.rig_of(o) is None for o in meshes))
         adjust()

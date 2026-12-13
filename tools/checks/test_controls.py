@@ -37,6 +37,25 @@ class TestControls(unittest.TestCase):
         return np.array([[p.head, p.tail, p.head + p.x_axis * p.length] for p in
                          (self.pb[f"{n}.{side}"] for n in ("clavicle", "upperarm", "forearm", "hand"))])
 
+    def test_reach_predictions(self):
+        ctx, rig = bpy.context, self.rig
+        sk = fit.Skeleton(rig)
+        try:
+            for follow in (0., .25, 1.):
+                self.pb["c_clavicle.L"]["follow"] = follow
+                self.update()
+                reach = next(p for p in fit.compound_poses(sk, rig) if sk.index["hand.L"] in p)
+                posed = sk.posed(reach)
+                motion.hold(ctx, rig, "reach")
+                for side in "LR":
+                    for role in ("clavicle", "upperarm", "upperarm_swing", "upperarm_twist",
+                                 "forearm", "forearm_twist", "hand"):
+                        name = f"{role}.{side}"
+                        actual = np.array(rig.matrix_world @ self.pb[name].matrix)
+                        np.testing.assert_allclose(posed[sk.index[name]], actual, atol=1e-5, err_msg=name)
+        finally:
+            motion.stop(ctx, rig)
+
     def test_planted_leg_predictions(self):
         ctx, rig = bpy.context, self.rig
         pipeline.edit_joints(ctx, rig)

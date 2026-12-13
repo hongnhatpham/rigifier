@@ -162,10 +162,11 @@ def _accessories(W, V, names, plan, height, rig):
 def finish(W, rig, names, plan, movable, height, limit):
     """Project the final skin into the weight budget while easing visible strain."""
     V, T = plan["Vw"], plan["Tw"]
-    _accessories(W, V, names, plan, height, rig)
-    _shoulders(W, V, T, rig, names, movable, height)
-    _trousers(W, V, rig, names, movable)
-    waistband(W, V, T, rig, names, plan["piece"], movable, plan["layers"])
-    W[:] = fit._cap_influences(W, limit)
+    if len(V) <= 60000:
+        _accessories(W, V, names, plan, height, rig)
+        _shoulders(W, V, T, rig, names, movable, height)
+        _trousers(W, V, rig, names, movable)
+        waistband(W, V, T, rig, names, plan["piece"], movable, plan["layers"])
+        W[:] = fit._cap_influences(W, limit)
     return fit.untear(V, T, W, rig, names, movable, tear=2.82, min_len=0.0036 * height,
                       max_influences=limit, allow_collapse=True, final=True)

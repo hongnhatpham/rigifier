@@ -77,9 +77,12 @@ class Skeleton:
         self.order = order
         # Shoulder helpers (controls.py): an aim from the pole (skeleton.swing_pole) turns SWING of
         # the way toward the upper arm's tail; the helper points where it carries the halfway tip.
-        # Upper-arm twist helpers (controls.py) turn back their upper arm's roll about its own axis.
-        self.untwist = {i: self.role[f"upperarm.{r[-1]}"] for r, i in self.role.items()
-                        if r.startswith("upperarm_twist.") and f"upperarm.{r[-1]}" in self.role}
+        # The upper arm cancels roll. The forearm takes the hand's roll without its bend.
+        self.twist = {}
+        for side in "LR":
+            for helper, driver, sign in (("upperarm_twist.", "upperarm.", -1), ("forearm_twist.", "hand.", 1)):
+                if helper + side in self.role and driver + side in self.role:
+                    self.twist[self.role[helper + side]] = self.role[driver + side], sign
         self.swing = {}
         for r, i in self.role.items():
             if r.startswith("upperarm_swing.") and f"upperarm.{r[-1]}" in self.role:
@@ -139,8 +142,10 @@ class Skeleton:
                 R[:3, :3] = local[i]
             elif i in skirt_rot:
                 R[:3, :3] = skirt_rot[i]
-            elif i in self.untwist and self.untwist[i] in local:
-                R[:3, :3] = _rotation(1, -_twist(local[self.untwist[i]]))
+            elif i in self.twist:
+                driver, sign = self.twist[i]
+                if driver in local:
+                    R[:3, :3] = _rotation(1, sign * _twist(local[driver]))
             p = self.parent[i]
             base = self.rest[i] if p < 0 else out[p] @ self.inv_rest[p] @ self.rest[i]
             out[i] = base @ R
@@ -313,7 +318,7 @@ def checks(sk):
         poses.append(raise_low)
     reach = {}
     for s, sign in (("L", 1), ("R", -1)):
-        u, fa, ft, ha = r.get(f"upperarm.{s}"), r.get(f"forearm.{s}"), r.get(f"forearm_twist.{s}"), r.get(f"hand.{s}")
+        u, fa, ha = r.get(f"upperarm.{s}"), r.get(f"forearm.{s}"), r.get(f"hand.{s}")
         if u is not None:
             d = sk.tail[u] - sk.head[u]
             d = d / max(np.linalg.norm(d), 1e-12)
@@ -324,8 +329,6 @@ def checks(sk):
             reach[u] = swing @ lift
         if fa is not None:
             reach[fa] = _rotation(0, np.radians(-95))
-        if ft is not None:
-            reach[ft] = _rotation(1, np.radians(sign * 40))
         if ha is not None:
             reach[ha] = _rotation(1, np.radians(sign * 80)) @ _rotation(0, np.radians(30))
     if reach:
@@ -798,6 +801,37 @@ def _planted_leg(rig, side, values):
             np.array(foot.transposed() @ (reach @ bend).transposed() @ foot))
 
 
+def _follow_arm(sk, rig, pose, side):
+    """Follow the elbow with the clavicle, carrying the FK arm without rotating it."""
+    from mathutils import Matrix, Vector
+    from . import controls
+
+    ctrl = rig.pose.bones.get("c_clavicle." + side)
+    c, u = sk.role.get("clavicle." + side), sk.role.get("upperarm." + side)
+    if not ctrl or not ctrl.get("follow") or u not in pose or c is None:
+        return
+    manual = Matrix(pose.get(c, np.eye(3)))
+    x, _, z = manual.to_euler("XYZ")
+    weight = ctrl["follow"] * max(0., 1. - (abs(x) + abs(z)) / controls.FOLLOW_YIELD)
+    if not weight:
+        return
+    arm = rig.data.bones[sk.names[u]]
+    basis = arm.matrix_local.to_3x3()
+    rest = arm.tail_local - arm.head_local
+    elbow = basis @ Matrix(pose[u]) @ basis.transposed() @ rest
+    shift = Vector((0., controls.FOLLOW_FORWARD * (elbow.y - rest.y), max(0., elbow.z - max(0., rest.z))))
+    clav = ctrl.bone.tail_local - ctrl.bone.head_local
+    turn = clav.rotation_difference(clav + weight * shift).to_matrix()
+    frame = ctrl.bone.matrix_local.to_3x3()
+    rot = (frame.transposed() @ turn @ frame).to_euler("XYZ")
+    limit = controls.FOLLOW_LIMIT
+    rot.x, rot.z = np.clip([rot.x, rot.z], -limit, limit)
+    turn = rot.to_matrix()
+    pose[c] = np.array(manual @ turn)
+    change = frame.transposed() @ basis
+    pose[u] = np.array(change.transposed() @ turn.transposed() @ change @ Matrix(pose[u]))
+
+
 def compound_poses(sk, rig):
     """Play the inspection poses on the rest skeleton without touching the artist's timeline."""
     from . import motion
@@ -808,10 +842,8 @@ def compound_poses(sk, rig):
             name = control.removeprefix("c_").replace("_fk.", ".")
             if channel == "rot" and name in sk.index:
                 pose[sk.index[name]] = np.array(value.to_matrix())
-        for side, sign in motion.SIDES:
-            twist = sk.role.get(f"forearm_twist.{side}")
-            if kind == "reach" and twist is not None:
-                pose[twist] = _rotation(1, np.radians(sign * 40))
+        for side, _ in motion.SIDES:
+            _follow_arm(sk, rig, pose, side)
             if kind in ("squat", "twist"):
                 angles = _planted_leg(rig, side, values)
                 if angles is not None:

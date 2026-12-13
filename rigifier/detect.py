@@ -979,7 +979,7 @@ def detect(V, T, fingers=True):
     hinged = headless and not no_arms and hinges.locate(all_v, all_t, J, full_height)
 
     # Spine, from the hips to the base of the neck.
-    hip_z = float(np.mean([side_joints[s].get("_trunk_z", J["hip." + s][2]) for s in ("L", "R")]))
+    hip_z = float(J["hip.L"][2])
     spine = {"hips": 0.0, "spine1": 0.22, "spine2": 0.45, "spine3": 0.7, "neck": 1.0}
     lean = math.tan(math.radians(25))
     for name, f in spine.items():
@@ -1039,6 +1039,7 @@ def detect(V, T, fingers=True):
         "legs_apart": bool(legs_apart),
         "hinges": bool(hinged),
         "trousers": trouser_hip is not None,
+        "seat_z": float(np.mean([side_joints[s]["_trunk_z"] for s in ("L", "R")])),
         "facing_back": bool(facing_back),
         "facing": facing,
         "fingers": sorted({k.split("_")[0] for k in J if k.split("_")[0] in FINGERS}),
@@ -1776,9 +1777,7 @@ def _leg(b, side, sign, cx, c, crotch_k, legs_apart, join_z=None, trouser_hip=No
         top = _leg_piece_top(b, sign, cx, hip_x, crotch_z)
         if top is not None:
             hip_z = min(hip_z, top)
-    # The trunk's bones start where they did, under hips raised above pressed thighs: starting at
-    # the raised hips, the pelvis left the groin and seat to the thighs and every spine joint moved.
-    # The foot is looked for by the same measure too (a longer leg moved a clean ankle down its boot).
+    # The seat and boot follow the visible leg, even when the hip turns higher inside the torso.
     trunk_z = min(trunk_z, hip_z)
     leg_len = trunk_z - b.zmin
 

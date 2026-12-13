@@ -62,6 +62,8 @@ COLOR = {"L": "THEME04", "R": "THEME01", None: "THEME09"}
 # manually (>= 15 deg), preventing double-lift. Exposed as "Follow Arm" on c_clavicle.{L,R}.
 FOLLOW = 0.25
 FOLLOW_FORWARD = 0.20
+FOLLOW_LIMIT = math.radians(25)
+FOLLOW_YIELD = round(math.radians(15), 4)
 
 
 # --- widgets -----------------------------------------------------------------------------------
@@ -1041,8 +1043,8 @@ def _auto_shoulder(rig, pb, bones, copy, switch, put):
         lrot = _con(pb[auto], "LIMIT_ROTATION")
         lrot.owner_space = "LOCAL"
         lrot.use_limit_x = lrot.use_limit_z = True
-        lrot.min_x = lrot.min_z = -math.radians(25.0)
-        lrot.max_x = lrot.max_z = math.radians(25.0)
+        lrot.min_x = lrot.min_z = -FOLLOW_LIMIT
+        lrot.max_x = lrot.max_z = FOLLOW_LIMIT
         # Where the elbow is, from the animator's shoulder; below shoulder level counts as level.
         pb[fkref].rotation_mode = "QUATERNION"
         for i in range(4):
@@ -1080,7 +1082,7 @@ def _auto_shoulder(rig, pb, bones, copy, switch, put):
                 t = vt.targets[0]
                 t.id, t.bone_target = rig, ctl
                 t.transform_type, t.transform_space = tt, "LOCAL_SPACE"
-            drv.expression = f"follow * {scale} * clamp(1.0 - (abs(rx) + abs(rz)) / 0.2618, 0.0, 1.0)"
+            drv.expression = f"follow * {scale} * clamp(1.0 - (abs(rx) + abs(rz)) / {FOLLOW_YIELD}, 0.0, 1.0)"
         copy(f"mch_arm_fk_shift.{s}", auto, "COPY_LOCATION").head_tail = 1.0
         for n in (auto, target, elbow, fkref, ikref, foref, f"mch_arm_fk_shift.{s}"):
             put(n, "Mechanism")
