@@ -1,10 +1,13 @@
-"""Spot stretched edges, opening seams and arms hidden inside the head."""
+"""Spot stretched edges, opening seams and pieces crossing through each other."""
 
 from __future__ import annotations
 
+from heapq import nlargest
+
 import bpy
 import numpy as np
-from mathutils import Vector
+from mathutils import Vector, geometry
+from mathutils.bvhtree import BVHTree
 from mathutils.kdtree import KDTree
 
 from . import motion, pipeline, skeleton, skin
@@ -12,6 +15,8 @@ from . import motion, pipeline, skeleton, skin
 MAX_LINES = 256
 STRETCH = 3.0
 MIN_SPAN = 0.004  # ignore sub-pixel edges at a typical full-body view
+CLIP = .008
+NEIGHBOURHOOD = .15  # ignore distant body parts meeting in a test pose
 _draw_handle = None
 
 
@@ -30,10 +35,17 @@ def _lengths(points, edges):
     return np.linalg.norm(points[edges[:, 0]] - points[edges[:, 1]], axis=1)
 
 
+def _inside_box(points, lo, hi):
+    inside = np.ones(len(points), bool)
+    for axis in range(3):
+        inside &= (points[:, axis] >= lo[axis]) & (points[:, axis] <= hi[axis])
+    return inside
+
+
 def _contacts(points, edges, height):
     """Match split vertices exactly. For loose layers, allow sliding along either surface."""
     if not len(points):
-        return np.empty((0, 2), int), np.empty((0, 3), int)
+        return np.empty((0, 2), int), np.empty((0, 3), int), np.empty(0, int)
     grid = np.rint((points - points.min(0)) / (1e-5 * height)).astype(np.int64)
     order = np.lexsort(grid.T)
     same = np.flatnonzero((grid[order[1:]] == grid[order[:-1]]).all(1))
@@ -42,12 +54,17 @@ def _contacts(points, edges, height):
     pairs, nearby = [], []
     if piece.min() != piece.max():
         sites = np.delete(order, same + 1)
+        largest = np.bincount(piece).argmax()
+        other = sites[piece[sites] != largest]
+        if len(other) < len(sites) // 2:
+            p = points[other]
+            radius = .013 * height
+            sites = sites[_inside_box(points, p.min(0) - radius, p.max(0) + radius)[sites]]
         tree = KDTree(len(sites))
         for i in sites:
             tree.insert(points[i], int(i))
         tree.balance()
-        largest = np.bincount(piece).argmax()
-        for i in sites[piece[sites] != largest]:
+        for i in other:
             matches = [(d, j) for _, j, d in tree.find_n(points[i], 12)
                        if d < .001 * height and piece[j] != piece[i] and (piece[j] == largest or j > i)]
             if not matches:
@@ -58,7 +75,78 @@ def _contacts(points, edges, height):
             for side, (a, b) in enumerate(((i, j), (j, i))):
                 nearby.extend((idx + side, a, k) for _, k, d in tree.find_n(points[a], 24)
                               if d < .012 * height and piece[k] == piece[b] and k != b)
-    return np.vstack((twins, np.array(pairs, int).reshape(-1, 2))), np.array(nearby, int).reshape(-1, 3)
+    return np.vstack((twins, np.array(pairs, int).reshape(-1, 2))), np.array(nearby, int).reshape(-1, 3), piece
+
+
+def _shells(rest, triangles, piece, height):
+    if not len(triangles):
+        return
+    owner = piece[triangles[:, 0]]
+    order = owner.argsort(kind="stable")
+    for group in np.split(order, np.flatnonzero(np.diff(owner[order])) + 1):
+        k = owner[group[0]]
+        if len(group) > len(triangles) // 2:
+            # Keep only the part of a dense body that could meet another layer.
+            other = rest[piece != k]
+            pad = NEIGHBOURHOOD * height
+            near = _inside_box(rest, other.min(0) - pad, other.max(0) + pad)
+            group = group[near[triangles[group]].any(1)]
+        vertices, faces = np.unique(triangles[group], return_inverse=True)
+        if len(vertices) < 4 or np.linalg.norm(np.ptp(rest[vertices], axis=0)) < 4 * CLIP * height:
+            continue
+        yield k, vertices, faces.reshape(-1, 3), {}
+
+
+def _enclosed(tree, point):
+    """Ray exits agree on winding even when a mirrored mesh has inward normals."""
+    exits = 0
+    for axis in range(3):
+        for sign in (1, -1):
+            ray = Vector()
+            ray[axis] = sign
+            _, normal, _, _ = tree.ray_cast(point, ray)
+            if normal is not None:
+                exits += 1 if normal[axis] * sign > 0 else -1
+        if abs(exits) < 2 * axis + 1:
+            return False
+    return True
+
+
+def _clipping(rest, posed, piece, shells, height):
+    """Check local crossings, excluding linings and already intersecting parts."""
+    depth = CLIP * height
+    for k, vertices, faces, outside in shells:
+        points = posed[vertices]
+        lo, hi = points.min(0) + depth, points.max(0) - depth
+        candidates = np.flatnonzero((piece != k) & _inside_box(posed, lo, hi))
+        if not len(candidates):
+            continue
+        polygons = faces.tolist()
+        tree = BVHTree.FromPolygons(points.tolist(), polygons, all_triangles=True)
+        base = None
+        for i in candidates:
+            point = Vector(posed[i])
+            near, normal, face, dist = tree.find_nearest(point)
+            if near is None or dist < depth or not _enclosed(tree, point):
+                continue
+            original = Vector(rest[i])
+            tri = vertices[faces[face]]
+            a, b, c = map(Vector, rest[tri])
+            contact = geometry.barycentric_transform(near, *map(Vector, posed[tri]), a, b, c)
+            delta = original - contact
+            if delta.length > NEIGHBOURHOOD * height:
+                continue
+            side = (point - near).dot(normal)
+            if (abs(delta.length - dist) < MIN_SPAN * height
+                    and delta.dot(geometry.normal(a, b, c)) * side >= 0):
+                continue
+            if i not in outside:
+                if base is None:
+                    base = BVHTree.FromPolygons(rest[vertices].tolist(), polygons, all_triangles=True)
+                old, axis, _, _ = base.find_nearest(original)
+                outside[i] = (original - old).dot(axis) if old is not None and not _enclosed(base, original) else 0.
+            if outside[i] * side < 0:
+                yield dist, i, (point, near), tri
 
 
 def _distances(points, pairs, nearby):
@@ -67,11 +155,32 @@ def _distances(points, pairs, nearby):
     return widths.reshape(-1, 2)
 
 
-def _joint(rig, point):
+def _joint(rig, point, pins=()):
     bones = (b for b in rig.data.bones if b.use_deform and b.get(skeleton.ROLE) != "root"
-             and not skeleton.helper(str(b.get(skeleton.ROLE, ""))))
+             and not skeleton.helper(str(b.get(skeleton.ROLE, ""))) and not b.get("rf_stub")
+             and (not pins or b.name in pins))
     bone = min(bones, key=lambda b: (b.head_local - point).length_squared, default=None)
     return bone.name if bone else ""
+
+
+def _carrier(rig, rest, dg, index):
+    """Find the path from the strongest influence back to the root."""
+    for ob, (_, _, _, rows) in rest.items():
+        if index >= rows.stop:
+            continue
+        ev = ob.evaluated_get(dg)
+        weights = ev.data.vertices[int(index - rows.start)].groups
+        path = set()
+        for group in sorted(weights, key=lambda g: -g.weight):
+            if group.group >= len(ev.vertex_groups):
+                continue
+            bone = rig.data.bones.get(ev.vertex_groups[group.group].name)
+            if bone and bone.use_deform:
+                while bone:
+                    path.add(bone.name)
+                    bone = bone.parent
+                break
+        return ob.name, path
 
 
 def joint_label(name):
@@ -98,7 +207,16 @@ def scan(context, rig):
             all_edges.append(edges + offset)
             offset += len(points)
         origin = np.vstack([row[0] for row in rest.values()])
-        pairs, nearby = _contacts(origin, np.vstack(all_edges), height)
+        pairs, nearby, piece = _contacts(origin, np.vstack(all_edges), height)
+        shells = []
+        if len(piece) and piece.min() != piece.max():
+            faces = []
+            for ob, (_, _, _, rows) in rest.items():
+                mesh = ob.evaluated_get(dg).data
+                triangles = np.empty((len(mesh.loop_triangles), 3), np.int32)
+                mesh.loop_triangles.foreach_get("vertices", triangles.ravel())
+                faces.append(triangles + rows.start)
+            shells = list(_shells(origin, np.vstack(faces), piece, height))
         initial = _distances(origin, pairs, nearby)
         surface = np.empty_like(origin)
         results = {}
@@ -138,11 +256,26 @@ def scan(context, rig):
                    "gaps": len(gaps), "gap": width / height, "span": max(width, span),
                    "primary_gap": width > span,
                    "checked": len(rest) - skipped}
+            clips = nlargest(MAX_LINES, _clipping(origin, surface, piece, shells, height), key=lambda row: row[0])
+            if clips:
+                depth, i, (_, point), tri = clips[0]
+                j = tri[np.linalg.norm(surface[tri] - point, axis=1).argmin()]
+                source, a = _carrier(rig, rest, dg, i)
+                target, b = _carrier(rig, rest, dg, j)
+                hit["clip"] = depth / height
+                hit["clip_mesh"] = source
+                hit["clip_target"] = target
+                if depth > hit["span"]:
+                    hit["primary_clip"] = True
+                    pins = (a ^ b).intersection(skeleton.PINS) if a and b else ()
+                    hit["joint"] = _joint(rig, Vector(origin[i]), pins)
+                    hit["span"] = depth
+                lines.extend((d, line) for d, _, line, _ in clips)
             if kind == "arms_up":
                 overlap = motion.head_overlap(context, rig, meshes)
                 if overlap:
                     hit["overlap"] = "".join(sorted({name[-1] for name in overlap}))
-                    if not joint:
+                    if not hit["joint"]:
                         hit["joint"] = "upperarm." + hit["overlap"][0]
                     for a, b in overlap.values():
                         lines.append(((a - b).length, (a, b)))

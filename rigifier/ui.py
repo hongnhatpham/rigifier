@@ -275,7 +275,7 @@ class RIGIFIER_OT_reskin(bpy.types.Operator):
 
 
 class RIGIFIER_OT_check_skin(bpy.types.Operator):
-    """Check six poses for gaps, stretching over 3× and raised arms hidden inside the head"""
+    """Look for stretching, opening seams and new overlaps in six poses"""
 
     bl_idname = "rigifier.check_skin"
     bl_label = "Check Skin"
@@ -869,7 +869,7 @@ def _check_box(layout, rig):
     grid = box.grid_flow(columns=2, even_columns=True, align=True)
     for key, label in motion.TEST_POSES.items():
         result = state["checks"][key]
-        flagged = result["count"] or result.get("gaps") or result.get("overlap")
+        flagged = result["count"] or result.get("gaps") or result.get("overlap") or result.get("clip")
         icon = "ERROR" if flagged else ("INFO" if result["skipped"] else "NONE")
         grid.operator("rigifier.check_skin", text=label, icon=icon,
                       depress=state["pose_name"] == key).pose = key
@@ -882,7 +882,9 @@ def _check_box(layout, rig):
     if hit.get("overlap"):
         arm = {"L": "Left arm overlaps", "R": "Right arm overlaps", "LR": "Arms overlap"}[hit["overlap"]]
         box.label(text=f"{arm} the head", icon="ERROR")
-    if hit.get("primary_gap"):
+    if hit.get("primary_clip"):
+        box.label(text=f'{skin_check.joint_label(hit["joint"])}   Possible clipping', icon="ERROR")
+    elif hit.get("primary_gap"):
         box.label(text=f'{skin_check.joint_label(hit["joint"])}   Possible gap', icon="ERROR")
     elif hit["count"]:
         box.label(text=f'{skin_check.joint_label(hit["joint"])}   {hit["ratio"]:.1f}× stretch', icon="ERROR")
@@ -890,6 +892,11 @@ def _check_box(layout, rig):
         box.label(text="No issues flagged in this pose", icon="CHECKMARK")
     if hit.get("gaps"):
         box.label(text=f'Gap opens by {hit["gap"]:.1%} of height')
+    if hit.get("clip"):
+        box.label(text=hit["clip_mesh"], icon="MESH_DATA")
+        if hit["clip_target"] != hit["clip_mesh"]:
+            box.label(text=hit["clip_target"], icon="MESH_DATA")
+        box.label(text=f'Overlap depth {hit["clip"]:.1%} of height')
     if hit["count"]:
         box.label(text=f'{hit["count"]} stretched edge' + ("s" if hit["count"] != 1 else ""))
     box.operator("rigifier.edit_joints", icon="BONE_DATA")

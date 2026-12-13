@@ -9,6 +9,8 @@ from __future__ import annotations
 from mathutils import Vector
 
 ROLE = "rf_role"
+PINS = tuple(f"{bone}.{side}" for bone in ("thigh", "shin", "foot", "upperarm", "forearm", "hand")
+             for side in ("L", "R"))
 
 # Helper bones the rig drives from other bones (constraints, controls.py): they carry skin but get it
 # from a rule in skin.py, never from bone heat, and have no controls of their own.

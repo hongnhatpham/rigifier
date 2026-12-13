@@ -8,9 +8,7 @@ from bpy_extras.view3d_utils import location_3d_to_region_2d
 
 from . import picker, pipeline, skin_check
 from .picker_view import _circle, _fill, _round_rect, _text
-
-PINS = tuple(f"{bone}.{side}" for bone in ("thigh", "shin", "foot", "upperarm", "forearm", "hand")
-             for side in ("L", "R"))
+from .skeleton import PINS
 
 
 def _editable(context):

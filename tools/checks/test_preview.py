@@ -26,6 +26,57 @@ def snapshot(rig):
 
 
 class TestPreview(unittest.TestCase):
+    def test_clipping(self):
+        ctx = bpy.context
+        rig = next(o for o in ctx.scene.objects if pipeline.is_rig(o))
+        h = rig["rf_height"]
+        motion.hold(ctx, rig, "sit")
+        thigh = rig.pose.bones["thigh.L"]
+        tip = thigh.head.lerp(thigh.tail, .3)
+        knee = thigh.tail.copy()
+        motion.stop(ctx, rig)
+        thigh = rig.data.bones["thigh.L"]
+        pieces, hidden = [], []
+        try:
+            for name, center, width in (("pelvis", tip, .08), ("pelvis", tip, .02),
+                                        ("pelvis", knee, .12), ("thigh.L", thigh.tail_local, .025),
+                                        ("thigh.L", thigh.head_local.lerp(thigh.tail_local, .3), .025)):
+                mesh = bpy.data.meshes.new("Pad")
+                bm = bmesh.new()
+                bmesh.ops.create_cube(bm, size=width * h, matrix=Matrix.Translation(center))
+                bm.to_mesh(mesh)
+                bm.free()
+                ob = bpy.data.objects.new("Pad", mesh)
+                ctx.scene.collection.objects.link(ob)
+                pieces.append(ob)
+                ob.matrix_world = rig.matrix_world
+                ob.vertex_groups.new(name=name).add(list(range(8)), 1., "REPLACE")
+                ob.modifiers.new("Rig", "ARMATURE").object = rig
+            for ob in pipeline.skinned_meshes(rig):
+                if ob not in pieces and ob.visible_get():
+                    hidden.append(ob)
+                    ob.hide_set(True)
+            ctx.view_layer.update()
+            skin_check.scan(ctx, rig)
+            result = rig[motion.STATE]["checks"]
+            self.assertFalse(result["arms_up"].get("clip"))
+            self.assertGreater(result["sit"]["clip"], .02)
+            self.assertLess(result["sit"]["clip"], .04)
+            self.assertEqual(result["sit"]["joint"], "thigh.L")
+            self.assertEqual(result["sit"]["clip_mesh"], pieces[-1].name)
+            self.assertEqual(result["sit"]["clip_target"], pieces[0].name)
+            self.assertEqual(len(result["sit"]["lines"]), 8 * 6)
+            motion.stop(ctx, rig)
+            pieces[-1].hide_set(True)
+            skin_check.scan(ctx, rig)
+            self.assertFalse(any(hit.get("clip") for hit in rig[motion.STATE]["checks"].values()))
+        finally:
+            motion.stop(ctx, rig)
+            for ob in hidden:
+                ob.hide_set(False)
+            for ob in pieces:
+                bpy.data.meshes.remove(ob.data, do_unlink=True)
+
     def test_clear_headgear(self):
         ctx = bpy.context
         rig = next(o for o in ctx.scene.objects if pipeline.is_rig(o))
@@ -67,7 +118,7 @@ class TestPreview(unittest.TestCase):
     def test_sliding_cuff(self):
         points = np.array([[x * .006, y, 0.] for y in (0., .0005) for x in range(4)])
         edges = np.array([(i, i + 1) for i in (0, 1, 2, 4, 5, 6)])
-        contacts = skin_check._contacts(points, edges, 1.)
+        contacts = skin_check._contacts(points, edges, 1.)[:2]
         at_rest = skin_check._distances(points, *contacts)
         points[4:, 0] += .006
         slid = skin_check._distances(points, *contacts)
