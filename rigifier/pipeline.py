@@ -13,10 +13,22 @@ from mathutils import Matrix, Vector
 from . import bind, controls, detect, motion, parts, skeleton, skin
 
 MARK = "rigifier"
+REVIEW = "_rf_pins"
 
 
 def is_rig(ob):
     return ob is not None and ob.type == "ARMATURE" and MARK in ob
+
+
+def reviewing(ob):
+    return ob is not None and ob.type == "ARMATURE" and REVIEW in ob and MARK not in ob
+
+
+def review_for(context, objects):
+    """Find an unfinished set of pins by mesh, even after saving or renaming."""
+    meshes = set(objects)
+    return next((r for r in context.scene.objects if reviewing(r)
+                 and any(item.get("mesh") in meshes for item in r[REVIEW].values())), None)
 
 
 def rig_of(ob):
@@ -193,7 +205,7 @@ def _included(view_layer, coll):
     return any(walk(ch) for ch in view_layer.layer_collection.children)
 
 
-def rig_character(context, objects, fingers=True, max_influences=4):
+def rig_character(context, objects, fingers=True, max_influences=4, review=False):
     """Rig and skin `objects` as one humanoid. Returns (rig, summary lines)."""
     t0 = time.time()
     if context.mode != "OBJECT":
@@ -203,12 +215,17 @@ def rig_character(context, objects, fingers=True, max_influences=4):
         raise RuntimeError("The selection mixes meshes of different characters; select one character")
     # Re-rigging rebuilds the same rig object, so its animation and anything users added stay.
     reuse = next(iter(old)) if old else None
+    if review_for(context, objects):
+        raise RuntimeError("Select the existing pins to finish or cancel joint placement first")
+    if review and reuse:
+        raise RuntimeError("Choose Adjust Joints on the existing rig")
     if reuse is not None and reuse.get("rf_kind"):
         raise RuntimeError(
             "This is a creature/custom rig; use Adjust Joints or Re-skin instead of Re-rig Humanoid"
         )
     if reuse is not None:
         motion.stop(context, reuse)
+    original = {o: o.matrix_basis.copy() for o in objects if o.parent not in objects} if review else {}
     Vw, V, T, joints, info, notes = orient(context, objects, reuse, fingers)
     for r in old - {reuse}:
         _remove_rig(r, objects)
@@ -231,7 +248,8 @@ def rig_character(context, objects, fingers=True, max_influences=4):
         joints = {k: v if k.startswith("_") else v - offset for k, v in joints.items()}
         if info.get("regions"):
             info["regions"] = {k: v - offset for k, v in info["regions"].items()}
-    rig[MARK] = 1
+    if not review:
+        rig[MARK] = 1
     rig["rf_height"] = float(info["height"])
     rig["rf_floor"] = float(V[:, 2].min())
     rig["rf_hinges"] = info.get("hinges", False)
@@ -263,23 +281,23 @@ def rig_character(context, objects, fingers=True, max_influences=4):
     parts.build_deform(arm, parts.load(rig), info["height"])
     bpy.ops.object.mode_set(mode="OBJECT")
     forget_bends(rig)
-    controls.build(context, rig, Vw)
-    if user_parents:
-        bpy.ops.object.mode_set(mode="EDIT")
-        for name, parent in user_parents.items():
-            if name in arm.edit_bones and parent in arm.edit_bones:
-                arm.edit_bones[name].parent = arm.edit_bones[parent]
-        bpy.ops.object.mode_set(mode="OBJECT")
-    lines = skin.skin(context, rig, objects, max_influences=max_influences)
-    rig["rf_jpos"] = {b.name: list(b.head_local) + list(b.tail_local) for b in rig.data.bones if b.use_deform}
+    if review:
+        entries = {}
+        for i, ob in enumerate(objects):
+            entry = {"mesh": ob}
+            if ob in original and ob.matrix_basis != original[ob]:
+                entry["basis"] = [list(row) for row in original[ob]]
+            entries[str(i)] = entry
+        rig[REVIEW] = entries
+        rig.show_in_front = True
+        _save_jpos(rig)
+        lines = []
+    else:
+        lines = _bind_character(context, rig, Vw, objects, max_influences, user_parents)
 
-    for o in context.selected_objects:
-        o.select_set(False)
-    rig.select_set(True)
-    context.view_layer.objects.active = rig
     # Short lines for the panel ("! " marks a warning); the skinning details go to the console.
     found = info["fingers"]
-    summary = [f"Rigged in {time.time() - t0:.1f} s, {sum(1 for b in arm.bones if b.use_deform)} bones",
+    summary = [f"Joints found in {time.time() - t0:.1f} s" if review else _rig_summary(rig, t0),
                (f"Fingers: {len(found)}" if found else "Hands without fingers")
                + (", eyes" if info.get("eyes") else "")]
     summary += notes + ["! " + w for w in info["warnings"]]
@@ -289,7 +307,29 @@ def rig_character(context, objects, fingers=True, max_influences=4):
     for line in lines:
         print("[rigifier]", line)
     rig["rf_summary"] = "\n".join(summary)
+    if review:
+        edit_joints(context, rig)
     return rig, summary + lines
+
+
+def _rig_summary(rig, start):
+    count = sum(1 for b in rig.data.bones if b.use_deform)
+    return f"Rigged in {time.time() - start:.1f} s, {count} bones"
+
+
+def _bind_character(context, rig, verts, objects, max_influences, user_parents=None):
+    controls.build(context, rig, verts)
+    if user_parents:
+        bpy.ops.object.mode_set(mode="EDIT")
+        bones = rig.data.edit_bones
+        for name, parent in user_parents.items():
+            if name in bones and parent in bones:
+                bones[name].parent = bones[parent]
+        bpy.ops.object.mode_set(mode="OBJECT")
+    lines = skin.skin(context, rig, objects, max_influences=max_influences)
+    _save_jpos(rig)
+    activate(context, rig)
+    return lines
 
 
 def forget_bends(rig):
@@ -347,10 +387,10 @@ def edit_joints(context, rig):
     """Show only the deform bones in edit mode, mirrored, for the user to move joints."""
     motion.stop(context, rig)
     activate(context, rig)
-    vis = {c.name: c.is_visible for c in rig.data.collections}
-    rig["rf_vis"] = vis
-    for c in rig.data.collections:
-        c.is_visible = c.name == "Deform"
+    if not reviewing(rig):
+        rig["rf_vis"] = {c.name: c.is_visible for c in rig.data.collections}
+        for c in rig.data.collections:
+            c.is_visible = c.name == "Deform"
     pelvis = rig.data.bones.get("pelvis")
     rig.data.use_mirror_x = pelvis is None or abs(pelvis.head_local.x) < 0.00005 * rig["rf_height"]
     rig.data.display_type = "OCTAHEDRAL" if rig.get("rf_kind") else "STICK"
@@ -366,8 +406,74 @@ def _save_jpos(rig):
     rig["rf_jpos"] = {b.name: list(b.head_local) + list(b.tail_local) for b in rig.data.bones if b.use_deform}
 
 
+def cancel_review(context, rig):
+    """Remove just the temporary armature and undo any automatic reorientation."""
+    if not reviewing(rig):
+        raise RuntimeError("Select an unfinished set of pins")
+    activate(context, rig)
+    selected = []
+    for entry in rig[REVIEW].values():
+        ob = entry.get("mesh")
+        if ob is not None:
+            if "basis" in entry:
+                ob.matrix_basis = Matrix(entry["basis"])
+            if ob.name in context.view_layer.objects:
+                selected.append(ob)
+    arm = rig.data
+    bpy.data.objects.remove(rig, do_unlink=True)
+    if not arm.users:
+        bpy.data.armatures.remove(arm)
+    for ob in selected:
+        ob.select_set(True)
+    if selected:
+        context.view_layer.objects.active = selected[0]
+    context.view_layer.update()
+
+
+def _finish_review(context, rig, max_influences):
+    """Use the same bind and edit as Rig Character followed by Adjust Joints."""
+    t0 = time.time()
+    entries = rig[REVIEW]
+    meshes = [entries[str(i)].get("mesh") for i in range(len(entries))]
+    if any(o is None or o.name not in context.view_layer.objects or rig_of(o) for o in meshes):
+        raise RuntimeError("A source mesh is missing or already rigged. Restore it or cancel joint placement")
+    activate(context, rig)
+    bones, base = rig.data.bones, rig["rf_jpos"]
+    if any(n not in bones for n in base.keys()):
+        raise RuntimeError("A joint was removed. Undo that change or cancel joint placement")
+    edited = {n: [*bones[n].head_local, *bones[n].tail_local] for n in base.keys()}
+    changed = {n: p for n, p in edited.items() if p != list(base[n])}
+    rig.data.use_mirror_x = False
+
+    def place(positions):
+        if not changed:
+            return
+        bpy.ops.object.mode_set(mode="EDIT")
+        for n in changed:
+            b, p = rig.data.edit_bones[n], positions[n]
+            b.head, b.tail = p[:3], p[3:]
+            b.align_roll(Vector(b["rf_z"]))
+        bpy.ops.object.mode_set(mode="OBJECT")
+
+    verts, _ = _mesh_points(context, meshes)
+    place(base)
+    try:
+        lines = _bind_character(context, rig, verts, meshes, max_influences)
+    finally:
+        place(edited)
+    rig[MARK] = 1
+    del rig[REVIEW]
+    if changed:
+        lines += apply_joints(context, rig, max_influences)
+    summary = _rig_summary(rig, t0)
+    rig["rf_summary"] = "\n".join([summary, *rig["rf_summary"].splitlines()[1:]])
+    return lines + [summary]
+
+
 def apply_joints(context, rig, max_influences=4):
     """Rebuild controls and skin from the edited deform bones."""
+    if reviewing(rig):
+        return _finish_review(context, rig, max_influences)
     motion.stop(context, rig)
     if context.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")

@@ -13,6 +13,12 @@ PINS = tuple(f"{bone}.{side}" for bone in ("thigh", "shin", "foot", "upperarm", 
              for side in ("L", "R"))
 
 
+def _editable(context):
+    rig = context.active_object
+    return (context.mode == "EDIT_ARMATURE" and (pipeline.is_rig(rig) or pipeline.reviewing(rig))
+            and not rig.get("rf_kind") and "rf_jpos" in rig)
+
+
 def select_head(rig, name):
     bones = rig.data.edit_bones
     bpy.ops.armature.select_all(action="DESELECT")
@@ -33,9 +39,7 @@ class RIGIFIER_OT_reset_pins(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        rig = context.active_object
-        return (context.mode == "EDIT_ARMATURE" and pipeline.is_rig(rig) and not rig.get("rf_kind")
-                and "rf_jpos" in rig)
+        return _editable(context)
 
     def execute(self, context):
         rig = context.active_object
@@ -113,9 +117,7 @@ class RIGIFIER_GGT_joints(bpy.types.GizmoGroup):
 
     @classmethod
     def poll(cls, context):
-        rig = context.active_object
-        return (context.mode == "EDIT_ARMATURE" and pipeline.is_rig(rig) and not rig.get("rf_kind")
-                and context.scene.rigifier.joint_pins and context.space_data.overlay.show_overlays)
+        return _editable(context) and context.scene.rigifier.joint_pins and context.space_data.overlay.show_overlays
 
     def setup(self, context):
         self.gz = self.gizmos.new(RIGIFIER_GT_joints.bl_idname)

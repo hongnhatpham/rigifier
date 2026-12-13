@@ -105,12 +105,30 @@ def _active_rig(context):
     return pipeline.rig_of(context.active_object)
 
 
+def _joint_target(context):
+    ob = context.active_object
+    if pipeline.reviewing(ob):
+        return ob
+    rig = _active_rig(context)
+    if not rig and ob and ob.type == "MESH":
+        return pipeline.review_for(context, [ob])
+    return rig
+
+
 class RIGIFIER_OT_rig(bpy.types.Operator):
     """Find the joints, build the humanoid rig and skin the selected meshes (all visible ones if none)"""
 
     bl_idname = "rigifier.rig"
     bl_label = "Rig Character"
     bl_options = {"REGISTER", "UNDO"}
+
+    review: BoolProperty(name="Adjust Joints First", default=False, options={"SKIP_SAVE"})
+
+    @classmethod
+    def description(cls, context, properties):
+        if properties.review:
+            return "Find the joints now. Drag the pins before building the controls and skin"
+        return cls.__doc__
 
     def execute(self, context):
         s = _settings(context)
@@ -122,7 +140,7 @@ class RIGIFIER_OT_rig(bpy.types.Operator):
         wm.progress_begin(0, 1)
         try:
             rig, summary = pipeline.rig_character(context, meshes, fingers=s.fingers,
-                                                  max_influences=s.max_influences)
+                                                  max_influences=s.max_influences, review=self.review)
         except Exception as e:  # noqa: BLE001
             return _failed(self, "Rigging", e)
         finally:
@@ -162,15 +180,31 @@ class RIGIFIER_OT_edit_joints(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return _active_rig(context) is not None
+        return _joint_target(context) is not None
 
     def execute(self, context):
-        rig = _active_rig(context)
+        rig = _joint_target(context)
         hit = skin_check.current(rig)
         joint = hit.get("joint") if hit else None
         pipeline.edit_joints(context, rig)
         if joint and joint in rig.data.edit_bones:
             joint_view.select_head(rig, joint)
+        return {"FINISHED"}
+
+
+class RIGIFIER_OT_cancel_review(bpy.types.Operator):
+    """Discard these pins and return the character to its original orientation"""
+
+    bl_idname = "rigifier.cancel_review"
+    bl_label = "Cancel"
+    bl_options = {"UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        return pipeline.reviewing(_joint_target(context))
+
+    def execute(self, context):
+        pipeline.cancel_review(context, _joint_target(context))
         return {"FINISHED"}
 
 
@@ -205,10 +239,10 @@ class RIGIFIER_OT_apply_joints(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return _active_rig(context) is not None
+        return _joint_target(context) is not None
 
     def execute(self, context):
-        rig = _active_rig(context)
+        rig = _joint_target(context)
         try:
             lines = pipeline.apply_joints(context, rig, _settings(context).max_influences)
             if self.pose_after:
@@ -861,18 +895,20 @@ class VIEW3D_PT_rigifier(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         s = _settings(context)
-        rig = _active_rig(context)
+        rig = _joint_target(context)
+        review = pipeline.reviewing(rig)
 
         if rig and skin_check.current(rig):
             _check_box(layout, rig)
             return
-        editing = context.mode == "EDIT_ARMATURE"
+        editing = context.mode == "EDIT_ARMATURE" and context.active_object == rig
         playing = bool(rig and motion.is_playing(rig))
         if not rig:
             box = layout.box()
             row = box.row()
             row.scale_y = 1.5
             row.operator("rigifier.rig", icon="PLAY")
+            box.operator("rigifier.rig", text="Adjust Joints First", icon="BONE_DATA").review = True
             row = box.row(align=True)
             row.prop(s, "fingers", toggle=True)
             row.prop(s, "max_influences")
@@ -898,6 +934,15 @@ class VIEW3D_PT_rigifier(bpy.types.Panel):
                 row.operator_context = "EXEC_REGION_WIN"
                 row.operator("view3d.view_axis", text="Front").type = "FRONT"
                 row.operator("view3d.view_axis", text="Side").type = "RIGHT"
+        if review:
+            if not editing:
+                box.operator("rigifier.edit_joints", text="Resume Adjusting", icon="BONE_DATA")
+            row = box.row(align=True)
+            row.scale_y = 1.5
+            row.operator("rigifier.apply_joints", text="Build Rig", icon="CHECKMARK").pose_after = True
+            row.operator("rigifier.cancel_review")
+            return
+        if editing:
             row = box.row()
             row.scale_y = 1.5
             row.operator("rigifier.apply_joints", icon="CHECKMARK").pose_after = humanoid
@@ -1029,6 +1074,7 @@ CLASSES = (
     joint_view.RIGIFIER_GT_joints,
     joint_view.RIGIFIER_GGT_joints,
     RIGIFIER_OT_edit_joints,
+    RIGIFIER_OT_cancel_review,
     RIGIFIER_OT_apply_joints,
     RIGIFIER_OT_reskin,
     RIGIFIER_OT_test_motion,
