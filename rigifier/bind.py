@@ -65,6 +65,17 @@ def remember(rig, objects, names, paint=None):
     rig.pop("rf_w_digest", None)
 
 
+def unchanged(rig, objects, names, joints, limit):
+    """The last applied pose of the joints can be different from the original bind."""
+    if rig.get("rf_max_weights") != limit or rig.get(COLUMNS) != json.dumps(names):
+        return False
+    for name in names:
+        bone = rig.data.bones[name]
+        if name not in joints or [*bone.head_local, *bone.tail_local] != list(joints[name]):
+            return False
+    return all(ob.get(WEIGHTS, {}).get("key") == _key(ob, names) for ob in objects)
+
+
 def _snapshot(ob, names, W):
     data = ob.get(WEIGHTS)
     if data is None or data.get("key") != _key(ob, names):

@@ -183,6 +183,22 @@ class TestEditing(unittest.TestCase):
         knee(rig, start)
         np.testing.assert_array_equal(skin._read(body, names), W)
 
+    def test_apply_smaller_limit(self):
+        rig, body = character()
+        names, _ = skin.deform_columns(rig)
+        start = rig.data.bones["shin.L"].head_local.copy()
+        knee(rig, start + Vector((0, 0, .02 * rig["rf_height"])))
+        before = skin._read(body, names)
+        self.assertGreater((before > 0).sum(1).max(), 2)
+        for limit in (2, 4):
+            pipeline.edit_joints(bpy.context, rig)
+            pipeline.apply_joints(bpy.context, rig, limit)
+            weights = skin._read(body, names)
+            self.assertLessEqual((weights > 0).sum(1).max(), limit)
+            self.assertTrue((weights.sum(1) > 0).all())
+            self.assertEqual(rig["rf_max_weights"], limit)
+        np.testing.assert_array_equal(weights, before)
+
     def test_layer_names(self):
         path = Path(DATA) / "tnc" / "tnc_bk.blend"
         bpy.ops.wm.open_mainfile(filepath=str(path), load_ui=False)

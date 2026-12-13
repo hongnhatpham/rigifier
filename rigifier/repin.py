@@ -168,12 +168,17 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
 
     def finish(lines):
         edit.record(objects, names)
+        rig["rf_max_weights"] = int(max_influences)
         rig["rf_jpos"] = {b.name: [*b.head_local, *b.tail_local] for b in rig.data.bones if b.use_deform}
         if edit.kept:
             lines.append("Kept existing weights on " + ", ".join(edit.kept) + ". Use Re-skin to replace them.")
         return True, lines
 
     def write(ob, W):
+        over = np.count_nonzero(W, axis=1) > max_influences
+        if over.any():
+            W = W.copy()
+            W[over] = skin.clean(W[over], max_influences, floor=0.)
         keep = edit.paint[ob.name] | (W == current[ob.name]).all(1)
         skin._write(ob, W, names, keep, max_influences, rig)
         skin._hook(ob, rig)

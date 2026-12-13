@@ -489,10 +489,8 @@ def _rebuild_joints(context, rig, max_influences):
     context.view_layer.objects.active = rig
     rig.data.use_mirror_x = False
     was_no_arms = int(rig.get("rf_no_arms", 0))
-    meshes = skinned_meshes(rig)
     old_jpos = rig.get("rf_jpos")
     deform_names, _ = skin.deform_columns(rig)
-    old_W = _read_deform_weights(meshes, deform_names) if (old_jpos and meshes) else None
     bpy.ops.object.mode_set(mode="EDIT")
     # A real move of an arm bone, not a nudge: a clavicle moved, or a parent dragging the upper
     # arm's head a little, must not skin stub arms over a walker's hips.
@@ -533,10 +531,13 @@ def _rebuild_joints(context, rig, max_influences):
             if c.name in vis:
                 c.is_visible = bool(vis[c.name])
     handled = False
-    if old_W is not None and meshes and int(rig.get("rf_no_arms", 0)) == was_no_arms:
+    if old_jpos and meshes and int(rig.get("rf_no_arms", 0)) == was_no_arms:
         now_names, _ = skin.deform_columns(rig)
         if now_names == deform_names:
+            if bind.unchanged(rig, meshes, now_names, old_jpos, max_influences):
+                return ["Joints unchanged, weights kept"]
             from . import repin
+            old_W = _read_deform_weights(meshes, now_names)
             handled, lines = repin.repin_weights(context, rig, meshes, now_names, old_W, old_jpos, max_influences)
     if not handled:
         lines = skin.skin(context, rig, meshes, max_influences=max_influences) if meshes else []
