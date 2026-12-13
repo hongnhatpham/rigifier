@@ -7,7 +7,7 @@ import time
 
 import numpy as np
 
-from . import bind, fit, folds, skin
+from . import bind, fit, folds, seams, skin
 from .skeleton import ROLE, helper
 
 STRUCTURAL_MOVE = 0.12
@@ -430,7 +430,7 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
                 else:
                     grp = [ji]
                     bleed = np.array([n.partition(".")[0].split("_0")[0] in ("thigh", "pelvis") for n in names])
-                    trig, floor_cap = 0.25, 0.08
+                    trig, floor_cap = 1. - skin.CORE, 0.08
                 has_own = W[:, grp].sum(1) >= 0.05
                 u_core = (u > 0.35) & (u < 0.75)
                 core_chk = active_mask & ~gown & (nb_all == ji) & u_core & has_own
@@ -535,6 +535,7 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
                 patch[inv[protected]] = False
                 folds.ease(Vw, Tw, W, rig, names, H, patch)
                 limit()
+                seams.fasten(Vw, Tw, W, rig, names, piece, H, patch, max_influences, parts_list, inv)
 
     moved = (W != W_base_w).any(1)
     for ob, off, count in parts_list:
