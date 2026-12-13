@@ -40,6 +40,26 @@ class TestEditing(unittest.TestCase):
     def setUp(self):
         bpy.ops.wm.open_mainfile(filepath=self.file, load_ui=False)
 
+    def test_resculpt_and_reskin(self):
+        """An edit that keeps the same topology must give the same result as a fresh solve."""
+        rig, body = character()
+        points, faces = skin._evaluated(body, bpy.context.evaluated_depsgraph_get())
+        self.addCleanup(setattr, skin, "LIGHT", skin.LIGHT)
+        skin.LIGHT = len(points) // 3
+
+        def project():
+            mesh = skin._lighter(bpy.context, points, faces)
+            samples, _ = mesh["mesh"]
+            height = samples[:, 2] / rig["rf_height"]
+            return skin.blend(mesh, np.column_stack([height, 1. - height]), points, faces)
+
+        original = project()
+        points[points[:, 2].argmax(), 2] += .05 * rig["rf_height"]
+        edited = project()
+        self.assertGreater(np.max(abs(original - edited)), .01)
+        skin.clear_proxy()
+        np.testing.assert_array_equal(edited, project())
+
     def test_crease_and_area_gradients(self):
         points = np.array([[0., 0., 0.], [1., 1., .5], [.3, .8, .9], [.2, -.4, .1]])
         for measure, count in ((folds._area, 3), (folds._bend, 4)):

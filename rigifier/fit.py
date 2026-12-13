@@ -955,12 +955,11 @@ def untear(V, T, W, rig, names, mask, extra_poses=(), max_influences=None, ignor
 
 
 def _carried(S, P, W):
-    """Points P with weights W (rows) under linear blend skinning in every pose: poses x points x 3.
-    Each point's matrices are blended first (one matrix product), then it moves once per pose."""
+    """Pose points in batches, with the point dimension contiguous for the surface checks."""
     cols = np.flatnonzero(W.any(0))
-    M = (W[:, cols] @ S[:, cols].transpose(1, 0, 2, 3).reshape(len(cols), -1)).reshape(len(P), len(S), 3, 4)
-    X = (M[..., :3] * P[:, None, None, :]).sum(3) + M[..., 3]
-    return X.transpose(1, 0, 2)
+    transforms = S[:, cols].transpose(0, 2, 3, 1).reshape(len(S) * 12, len(cols))
+    M = (transforms @ W[:, cols].T).reshape(len(S), 3, 4, len(P))
+    return np.einsum("pijn,jn->pni", M, np.vstack([P.T, np.ones(len(P))]))
 
 
 def _areas(X, T):

@@ -5,7 +5,7 @@ from __future__ import annotations
 import bpy
 from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 
-from . import controls, export, joint_view, motion, parts, picker, pipeline, skin_check, snap
+from . import controls, export, joint_view, motion, parts, picker, pipeline, skin, skin_check, snap
 from .detect import DetectError
 
 ENGINE_ITEMS = (
@@ -1120,9 +1120,12 @@ def register():
     bpy.types.Scene.rigifier = bpy.props.PointerProperty(type=RigifierSettings)
     picker.register()
     skin_check.register()
+    bpy.app.handlers.load_pre.append(skin.clear_proxy)
 
 
 def unregister():
+    bpy.app.handlers.load_pre.remove(skin.clear_proxy)
+    skin.clear_proxy()
     skin_check.unregister()
     picker.unregister()
     del bpy.types.Scene.rigifier

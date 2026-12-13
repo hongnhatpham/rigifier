@@ -574,18 +574,38 @@ def normals(V, T):
     return N / np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-12)
 
 
-def blend(Vs, Ts, Ws, P, Tp, k=8):
-    """Weights at the points P of the mesh (P, Tp) from the k nearest points of a lighter copy
-    (Vs, Ts, Ws), fading to zero at the next nearest so the result has no creases. Linear
-    interpolation inside a decimated triangle would crease along its edges, and decimation leaves
-    big triangles on flat skin. Points facing the other way (an arm against the chest) are skipped."""
+_LIGHT_COPY = {}
+
+
+@bpy.app.handlers.persistent
+def clear_proxy(*_):
+    _LIGHT_COPY.clear()
+
+
+def _lighter(context, V, T):
+    """Reuse only the last sculpt's geometry. Pins, poses and skin weights are solved afresh."""
+    h = hashlib.blake2b(digest_size=16)
+    for a in (V, T):
+        h.update(str((a.dtype.str, a.shape)).encode())
+        h.update(np.ascontiguousarray(a))
+    key = LIGHT, h.digest()
+    if key != _LIGHT_COPY.get("key"):
+        clear_proxy()
+        mesh = decimated(context, V, T, LIGHT / len(V))
+        _LIGHT_COPY.update(key=key, mesh=mesh)
+    return _LIGHT_COPY
+
+
+def _samples(Vs, Ts, P, Tp, k=8):
+    """Fade each of the nearest k samples to zero at the next neighbour, avoiding creases
+    along the decimated triangles. Opposite-facing points (arm against chest) are skipped."""
     from mathutils.kdtree import KDTree
     kd = KDTree(len(Vs))
     for i, v in enumerate(Vs):
         kd.insert(v, i)
     kd.balance()
     Ns, Np = normals(Vs, Ts), normals(P, Tp)
-    idx = np.zeros((len(P), k + 1), np.int64)
+    idx = np.zeros((len(P), k + 1), np.int32)
     dist = np.zeros((len(P), k + 1))
     for i, p in enumerate(P):
         hits = kd.find_n(p, k + 1)
@@ -595,10 +615,22 @@ def blend(Vs, Ts, Ws, P, Tp, k=8):
     # Fade by how much each neighbour faces the same way, rather than cutting at a right angle: in a
     # crease (the back of the armpit) the cut would flip between neighbouring points and leave noise.
     w *= np.clip(np.einsum("ij,ikj->ik", Np, Ns[idx[:, :k]]), 0.0, None)
+    return idx[:, :k].copy(), w
+
+
+def blend(proxy, Ws, P, Tp):
+    """Apply weights from the light mesh to the original sculpt."""
+    Vs, Ts = proxy["mesh"]
+    if "samples" in proxy:
+        idx, w = proxy["samples"]
+    else:
+        idx, w = _samples(Vs, Ts, P, Tp)
+        if idx.nbytes + w.nbytes <= 64 * 1024**2:
+            proxy["samples"] = idx, w
     out = np.zeros((len(P), Ws.shape[1]))
     for a in range(0, len(P), 20000):  # in chunks: k rows of weights per point add up fast
         b = slice(a, a + 20000)
-        out[b] = np.einsum("ik,ikj->ij", w[b], Ws[idx[b, :k]]) / np.maximum(w[b].sum(1, keepdims=True), 1e-12)
+        out[b] = np.einsum("ik,ikj->ij", w[b], Ws[idx[b]]) / np.maximum(w[b].sum(1, keepdims=True), 1e-12)
     lost = w.sum(1) <= 0
     if lost.any():  # nothing faced the same way: take the nearest surface after all
         out[lost] = transfer(Vs, Ts, Ws, P[lost])
@@ -1055,7 +1087,8 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
         if is_humanoid:
             _swung(Wb, Vb, Tb_local, rig, names, rep)
     elif len(Vb) > LIGHT:
-        Vd, Td = decimated(context, Vb, Tb_local, LIGHT / len(Vb))
+        proxy = _lighter(context, Vb, Tb_local)
+        Vd, Td = proxy["mesh"]
         Wd = smooth(_body_heat(context, rig, Vd, Td, names, height, rep, Vb, body_systems), Td,
                     passes(Vd, Td, height))
         if is_humanoid:
@@ -1070,7 +1103,7 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
                 _trace("swung", Wd)
                 Wd = _fitted(Wd, Vd, Td, rig, names, height, rep)
                 _trace("fitted", Wd)
-            Wb = blend(Vd, Td, Wd, Vb, Tb_local)
+            Wb = blend(proxy, Wd, Vb, Tb_local)
             ratio = int(round(len(Vb) / len(Vd)))
             if is_humanoid:
                 _shoulders(Wb, Vb, Tb_local, names, height, ratio, 2)
