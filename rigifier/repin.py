@@ -25,6 +25,42 @@ def _joint_axis(a_p, a_c):
     return ax / n if n > 0.25 else a_c
 
 
+def _attachments(W, V, T, piece, stiff, pivots, protected, parts, inv):
+    """Refit an accessory when the joint crosses it and the underlying skin changes sides."""
+    if not pivots or not stiff.any():
+        return
+    groups = piece.copy()
+    for _, off, count in parts:
+        rows = inv[off:off + count]
+        if stiff[rows].all() and np.ptp(W[rows].argmax(1)) == 0:
+            groups[rows] = groups[rows[0]]  # Treat a chain carried by one bone as a single object.
+    free = stiff & ~np.isin(groups, groups[protected])
+    picks = []
+    for group in np.unique(groups[free]):
+        rows = np.flatnonzero(groups == group)
+        owner = W[rows[0]].argmax()
+        for a, b, h0, t0, h1, t1 in pivots:
+            if owner not in (a, b):
+                continue
+            sign = 1 if owner == a else -1
+            if (sign * ((V[rows] - h0) @ (t0 - h0)) < 0).all() and (
+                    sign * ((V[rows] - h1) @ (t1 - h1)) > 0).all():
+                picks.append((rows, b if owner == a else a))
+    if not picks:
+        return
+    surface = T[~stiff[T[:, 0]]]
+    if not len(surface):
+        return
+    points = np.concatenate([V[rows] for rows, _ in picks])
+    support = skin.transfer(V, surface, W, points)
+    start = 0
+    for rows, bone in picks:
+        if support[start:start + len(rows)].sum(0).argmax() == bone:
+            W[rows] = 0.
+            W[rows, bone] = 1.
+        start += len(rows)
+
+
 def _advect(V, edges, rows, mass, fraction, axis, offset, height):
     """Carry a blend along the surface. Only a connected edge can carry weight across a fold."""
     inside = np.zeros(len(V), bool)
@@ -205,11 +241,10 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
         mv = max(float(np.linalg.norm(nh - oh)), float(np.linalg.norm(nt - ot))) / H
         max_move = max(max_move, mv)
 
-    if max_move <= 1e-5 or (rig.get("rf_plate_bind") and max_move < STRUCTURAL_MOVE):
+    if max_move <= 1e-5:
         for ob in objects:
             write(ob, old_W[ob.name])
-        return finish(["Rigid panels retained" if rig.get("rf_plate_bind")
-                       else "repin: joints at original positions, weights restored"])
+        return finish(["repin: joints at original positions, weights restored"])
 
     plan_text = rig.get("rf_skin_plan", "{}")
     try:
@@ -277,6 +312,12 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
     W /= np.maximum(cnt, 1.0)
 
     piece = skin.islands(context, Vw, Tw)
+    if rig.get("rf_plate_bind"):
+        from . import hinges
+        if hinges.bind(W, rig, names, Vw, piece, H, max_influences, reference=old_jpos):
+            for ob, off, count in parts_list:
+                write(ob, W[inv[off:off + count]])
+            return finish(["Rigid panels attached to the adjusted skeleton"])
     stiff = np.zeros(len(Vw), dtype=bool)
     for pc in np.unique(piece):
         rows = piece == pc
@@ -303,6 +344,7 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
     # Helpers keep their share of each carrier bone.
     moved_band = np.zeros(len(Vw), dtype=bool)
     moved_hips = False
+    pivots = []
     for ci, cname in enumerate(names):
         b = rig.data.bones.get(cname)
         if b is None or b.parent is None or helper(str(b.get(ROLE, ""))):
@@ -313,6 +355,8 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
         if p is None:
             continue
         pi = idx[p.name]
+        if np.linalg.norm(new_h[ci] - old_h[ci]) > 1e-5 * H:
+            pivots.append((pi, ci, old_h[ci], old_t[ci], new_h[ci], new_t[ci]))
         is_hip = cname.startswith("thigh.")
         is_shoulder = cname.startswith("upperarm.")
         side_sign = 1 if cname.endswith(".L") else (-1 if cname.endswith(".R") else 0)
@@ -532,6 +576,8 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
                     limit()
 
     if is_humanoid:
+        protected = np.zeros(len(W), bool)
+        protected[inv[np.concatenate([edit.paint[ob.name] for ob, _, _ in parts_list])]] = True
         if rig.get("rf_trousers") and any(n.startswith("thigh.") and (
                 not np.array_equal(new_h[i], old_h[i]) or not np.array_equal(new_t[i], old_t[i]))
                 for n, i in idx.items()):
@@ -541,8 +587,8 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
         # An unchanged blend can still fold around the new pivot.
         extra = np.zeros(len(W), bool)
         if len(W) <= 60000:
-            pivots = np.linalg.norm(new_h - old_h, axis=1) + np.linalg.norm(new_t - old_t, axis=1)
-            extra = (np.count_nonzero(W, axis=1) > 1) & (W[:, pivots > .001 * H].sum(1) > .25)
+            displacement = np.linalg.norm(new_h - old_h, axis=1) + np.linalg.norm(new_t - old_t, axis=1)
+            extra = (np.count_nonzero(W, axis=1) > 1) & (W[:, displacement > .001 * H].sum(1) > .25)
         if changed.any():
             zone = skin._rings(Tw, changed, 6, edges) & ~stiff
             fit.untear(Vw, Tw, W, rig, names, zone, tear=2.82, min_len=0.0036 * H,
@@ -550,8 +596,7 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
             limit()
         if changed.any() or extra.any():
             patch = (skin._rings(Tw, changed, 3, edges) | extra) & ~stiff
-            protected = np.concatenate([edit.paint[ob.name] for ob, _, _ in parts_list])
-            patch[inv[protected]] = False
+            patch &= ~protected
             movable = patch.copy()
             if len(Vw) <= 60000:
                 pairs = seams.contacts(Vw / H, piece, .0011)
@@ -565,6 +610,7 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
 
         if gown.any():
             skin.drape(W, Vw, Tw, piece, rig, names, H, gown, ~stiff, max_influences)
+        _attachments(W, Vw, Tw, piece, stiff, pivots, protected, parts_list, inv)
 
     moved = (W != W_base_w).any(1)
     for ob, off, count in parts_list:

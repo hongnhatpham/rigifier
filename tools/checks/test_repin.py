@@ -225,6 +225,13 @@ class TestEditing(unittest.TestCase):
         meshes = [o for o in bpy.context.scene.objects if o.type == "MESH" and o.visible_get()]
         rig, _ = pipeline.rig_character(bpy.context, meshes)
         names, _ = skin.deform_columns(rig)
+        chain = bpy.data.objects["belt_chain_and_buckle"]
+        original = skin._read(chain, names)
+        pipeline.edit_joints(bpy.context, rig)
+        for side in "LR":
+            rig.data.edit_bones["thigh." + side].head.z = rig["rf_floor"] + .5 * rig["rf_height"]
+        pipeline.apply_joints(bpy.context, rig)
+        np.testing.assert_array_equal(skin._read(chain, names), original)
         target = rig.data.bones["shin.L"].head_local + Vector((0, 0, .02 * rig["rf_height"]))
         knee(rig, target)
         for i, ob in enumerate(meshes):

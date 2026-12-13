@@ -106,13 +106,14 @@ def locate(V, T, joints, height):
     return True
 
 
-def bind(W, rig, names, V, piece, height, limit):
+def bind(W, rig, names, V, piece, height, limit, reference=None):
     """Attach each plate to one bone and keep both copies of a hinge edge together."""
     inv = np.asarray(rig.matrix_world.inverted())
     V = V @ inv[:3, :3].T + inv[:3, 3]
     bones = rig.data.bones
     cols = {n: j for j, n in enumerate(names)}
-    centres = {n: np.array(bones[n].head_local) for n in names if n.startswith(("forearm.", "shin."))}
+    centres = {n: np.array(reference[n][:3] if reference and n in reference else bones[n].head_local)
+               for n in names if n.startswith(("forearm.", "shin."))}
     axes = _axes(V, piece, centres, height)
     if not axes:
         return False

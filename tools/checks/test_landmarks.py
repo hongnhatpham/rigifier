@@ -28,6 +28,33 @@ def snapshot(rig):
 
 
 class TestLandmarks(unittest.TestCase):
+    def test_rigid_pad(self):
+        for review in (True, False):
+            with self.subTest(review=review):
+                meshes = open_character()
+                body = max(meshes, key=lambda o: len(o.data.vertices))
+                points = skin._original_verts(body)
+                h = np.ptp(points[:, 2])
+                x, z = .053 * h, .291 * h
+                front = points[(abs(points[:, 2] - z) < .01 * h) & (abs(points[:, 0] - x) < .06 * h), 1].min()
+                bpy.ops.mesh.primitive_cube_add(size=.035 * h, location=(x, front - .02 * h, z))
+                pad = bpy.context.active_object
+                rig, _ = pipeline.rig_character(bpy.context, meshes + [pad], review=review)
+                if not review:
+                    pipeline.edit_joints(bpy.context, rig)
+                rig.data.use_mirror_x = False
+                knee = rig.data.edit_bones["shin.L"]
+                start = knee.head.copy()
+                knee.head.z += .045 * h
+                pipeline.apply_joints(bpy.context, rig)
+                names, _ = skin.deform_columns(rig)
+                np.testing.assert_array_equal(skin._read(pad, names)[:, names.index("shin.L")], 1.)
+                pipeline.edit_joints(bpy.context, rig)
+                rig.data.use_mirror_x = False
+                rig.data.edit_bones["shin.L"].head = start
+                pipeline.apply_joints(bpy.context, rig)
+                np.testing.assert_array_equal(skin._read(pad, names)[:, names.index("thigh.L")], 1.)
+
     def test_cancel(self):
         meshes = open_character()
         for ob in meshes:
