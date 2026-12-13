@@ -95,11 +95,12 @@ def is_playing(rig):
     return STATE in rig
 
 
-def capture_pose(rig):
+def capture_pose(rig, *, controls_only=False):
+    bones = [p for p in rig.pose.bones if not controls_only or p.name.startswith("c_")]
     return {
-        "pose": {p.name: [v for key in CHANNELS for v in getattr(p, key)] for p in rig.pose.bones},
-        "props": {p.name: {k: p[k] for k in ("ik", "roll", "bank") if k in p}
-                  for p in rig.pose.bones if p.name.startswith(("c_hand_ik.", "c_foot_ik."))},
+        "pose": {p.name: [v for key in CHANNELS for v in getattr(p, key)] for p in bones},
+        "props": {p.name: {k: v for k, v in p.items() if isinstance(v, (bool, int, float))}
+                  for p in bones if p.name.startswith("c_") and p.keys()},
     }
 
 
@@ -113,7 +114,8 @@ def restore_pose(rig, state):
                 setattr(p, key, values[i:end])
                 i = end
             for key, value in state["props"].get(name, {}).items():
-                p[key] = value
+                if key in p and p[key] != value:
+                    p[key] = value
     rig.update_tag()
 
 
@@ -155,7 +157,7 @@ def _set_pose(rig, kind, values):
     _clear_pose(rig)
     for name in rig[STATE]["props"]:
         p = rig.pose.bones.get(name)
-        if p is None:
+        if p is None or not name.startswith(("c_hand_ik.", "c_foot_ik.")):
             continue
         if "ik" in p:
             p["ik"] = float(name.startswith("c_foot_ik.") and kind not in ("sit", "step"))

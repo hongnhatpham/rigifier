@@ -7,10 +7,10 @@ import unittest
 import bpy
 import bmesh
 import numpy as np
-from mathutils import Vector
+from mathutils import Quaternion, Vector
 
 from dev import DATA
-from rigifier import folds, parts, pipeline, skin
+from rigifier import folds, parts, pipeline, skin, snap
 
 
 def character():
@@ -77,6 +77,38 @@ class TestEditing(unittest.TestCase):
         bpy.ops.rigifier.apply_joints(pose_after=True)
         bpy.ops.rigifier.pose()
         self.assertEqual(rig.mode, "OBJECT")
+
+    def test_keep_animation_inputs(self):
+        rig, _ = character()
+        ctx, pb = bpy.context, rig.pose.bones
+        snap.switch_space(ctx, rig, "c_hand_ik.R", 2)
+        pb["c_hand_ik.R"].location.y += .087
+        pb["c_hand_ik.L"]["ik"] = 0.
+        pb["c_forearm_fk.L"].rotation_quaternion = Quaternion((1, 0, 0), -1.32)
+        pb["c_hand_pose.L"]["fist"] = .62
+        pb["c_hips"].location.x = .03
+        pb["c_foot_ik.R"]["roll"] = .3
+        rig.update_tag()
+        ctx.view_layer.update()
+        before = {p.name: np.array(p.matrix) for p in pb if p.bone.use_deform}
+        start = rig.data.bones["shin.L"].head_local.copy()
+        knee(rig, start)
+        for name, m in before.items():
+            np.testing.assert_allclose(rig.pose.bones[name].matrix, m, atol=2e-5)
+        knee(rig, start + Vector((0, 0, .02)))
+        with tempfile.TemporaryDirectory() as folder:
+            path = str(Path(folder) / "posed.blend")
+            bpy.ops.wm.save_as_mainfile(filepath=path)
+            bpy.ops.wm.open_mainfile(filepath=path, load_ui=False)
+            rig, _ = character()
+            pb = rig.pose.bones
+            self.assertEqual(pb["c_hand_ik.R"]["space"], 2)
+            self.assertEqual(pb["c_hand_ik.L"]["ik"], 0.)
+            self.assertAlmostEqual(pb["c_hand_pose.L"]["fist"], .62)
+            self.assertAlmostEqual(pb["c_foot_ik.R"]["roll"], .3)
+            self.assertAlmostEqual(pb["c_hips"].location.x, .03)
+            for name in ("hand.L", "hand.R", "foot.R"):
+                np.testing.assert_allclose(pb[name].matrix, before[name], atol=2e-5)
 
     def test_repin(self):
         rig, body = character()

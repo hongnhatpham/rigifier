@@ -368,8 +368,18 @@ def _save_jpos(rig):
 
 def apply_joints(context, rig, max_influences=4):
     """Rebuild controls and skin from the edited deform bones."""
+    motion.stop(context, rig)
     if context.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
+    pose = motion.capture_pose(rig, controls_only=True)
+    try:
+        return _rebuild_joints(context, rig, max_influences)
+    finally:
+        motion.restore_pose(rig, pose)
+        context.view_layer.update()
+
+
+def _rebuild_joints(context, rig, max_influences):
     context.view_layer.objects.active = rig
     rig.data.use_mirror_x = False
     was_no_arms = int(rig.get("rf_no_arms", 0))
