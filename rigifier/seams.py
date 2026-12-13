@@ -36,6 +36,7 @@ def _overlaps(P, T, piece, lo, hi, size, active):
         bary = skin._barycentric(q, *P[f].transpose(1, 0, 2))
         # The inside of a lowered arm faces the shirt, the skin it covers faces out with it.
         facing = np.einsum("ij,ijk,ik->i", bary, normals[f], normals[i])
+        outside = (np.einsum("ij,ij->i", P[i] - q, normals[i]) > .35 * d) & (facing > .25)
         rim = border[i] & (d < OVERLAP / 2)
         for a in np.unique(piece[i[rim]]):
             own = piece[i] == a
@@ -43,7 +44,7 @@ def _overlaps(P, T, piece, lo, hi, size, active):
             keep = own & (facing > 0)
             if len(edge) < 8 or np.linalg.norm(np.ptp(P[edge], axis=0)) < .05 or keep.sum() < 8:
                 continue
-            spans[a, k] = i[keep], f[keep], bary[keep], d[keep]
+            spans[a, k] = i[keep], f[keep], bary[keep], d[keep], outside[keep]
             if (k, a) in spans:
                 yield tuple(map(np.concatenate, zip(spans[a, k], spans[k, a])))
 
@@ -52,13 +53,13 @@ def _couple(P, T, W, overlaps, active, S, limit):
     """Share motion across a cut in the body under clothing only if a bend pulls it open."""
     changed = np.zeros(len(P), bool)
     edges = fit._edges(T)
-    for i, f, bary, distance in overlaps:
+    for i, f, bary, distance, _ in overlaps:
         rows, local = np.unique(np.column_stack((i, f)), return_inverse=True)
         X = fit._carried(S, P[rows], W[rows])
         j, face = local.reshape(-1, 4)[:, 0], local.reshape(-1, 4)[:, 1:]
         across = np.einsum("ij,kijd->kid", bary, X[:, face])
         gap = np.linalg.norm(X[:, j] - across, axis=2).max(0) - distance
-        if np.count_nonzero(gap > OVERLAP) < max(6, .1 * len(i)):
+        if np.count_nonzero(gap > np.maximum(.001, distance)) < max(6, .1 * len(i)):
             continue
         seed = np.zeros(len(P), bool)
         seed[i] = True
@@ -72,6 +73,25 @@ def _couple(P, T, W, overlaps, active, S, limit):
         W[patch] = skin.clean(W[patch], limit, 0.)
         changed |= patch
     return fit._grow(changed, edges, 3) & active
+
+
+def _cover(P, T, W, overlaps, patch, active, S, limit):
+    """Hold the outer layer to the finished skin while the surrounding fabric takes the strain."""
+    edges = fit._edges(T)
+    for i, f, bary, d, outside in overlaps:
+        use = outside & patch[i]
+        if not use.any():
+            continue
+        rows = i[use]
+        target = np.einsum("ij,ijk->ik", bary[use], W[f[use]])
+        share = skin._smooth(2 - 2 * d[use] / OVERLAP)
+        base = W.copy()
+        base[rows] = skin.clean(W[rows] + share[:, None] * (target - W[rows]), limit, 0.)
+        fixed = np.zeros(len(P), bool)
+        fixed[rows] = True
+        band = fit._grow(fixed, edges, 5) & active
+        fixed[rows] = share == 1
+        _relax(W, base, np.arange(len(P)), fixed, P, edges, S, band, limit)
 
 
 def contacts(P, piece, radius):
@@ -212,6 +232,7 @@ def fasten(V, T, W, rig, names, piece, height, active, limit, parts, inv):
         if patch.any():
             fit.untear(V, T, W, rig, names, patch, tear=2.82, min_len=.0036 * height,
                        max_influences=limit, allow_collapse=True, final=True)
+            _cover(P, T, W, overlaps, patch, active, S, limit)
         if not len(pairs):
             return
     gaps = fit._strained(S, P, W, pairs, active, np.zeros(len(pairs)), 0., .004)

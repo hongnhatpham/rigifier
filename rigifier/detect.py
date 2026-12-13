@@ -972,6 +972,9 @@ def detect(V, T, fingers=True):
         J[k + ".L"] = _unit(nl + nr)
         J[k + ".R"] = J[k + ".L"] * np.array([-1.0, 1.0, 1.0])
 
+    if not (no_arms or chained or hanging or headless):
+        _shoulder_caps(b, J, cx, neck_base_z)
+
     from . import hinges
     hinged = headless and not no_arms and hinges.locate(all_v, all_t, J, full_height)
 
@@ -2635,6 +2638,72 @@ def _arm_along(b, sign, cx, S, T, t_up, edge_x, want_fingers, chained=True, reac
         out["hand_end"] = T
         out["_palm_n"] = _palm_normal(T - out["wrist"], None, sign)
     return out
+
+
+def _shoulder_caps(b, joints, cx, neck):
+    """On sloping arms, locate the ball under the deltoid instead of at the armpit."""
+    s, e, w = (joints[name + ".L"] for name in ("shoulder", "elbow", "wrist"))
+    length = np.linalg.norm(e - s)
+    if not .085 * b.H < length < .25 * b.H:
+        return
+    # The shoulder outline blends into the arm in a T pose and the torso as the arm hangs.
+    confidence = np.interp((s[2] - e[2]) / length, (.5, .7, .84, .91), (0., 1., 1., 0.))
+    if not confidence:
+        return
+    # Only a joined shoulder has a continuous contour from the neck into the upper arm.
+    lo, hi = b.piece_boxes()
+    if not np.any((lo[:, 0] < cx) & (hi[:, 0] > (s[0] + e[0]) / 2) &
+                  (lo[:, 2] < e[2]) & (hi[:, 2] > s[2])):
+        return
+    cloud = b.P[(abs(b.P[:, 1] - s[1]) < .075 * b.H) &
+                (b.P[:, 2] >= s[2] - .11 * b.H) & (b.P[:, 2] <= neck + .06 * b.H)]
+    caps, radii = [], []
+    for sign in (1, -1):
+        x = cx + sign * (cloud[:, 0] - cx)
+        p = cloud[(x > s[0] - .085 * b.H) & (x < s[0] + .10 * b.H)].copy()
+        p[:, 0] = cx + sign * (p[:, 0] - cx)
+        t = (p - s) @ (e - s) / length ** 2
+        arm = p[(t > .43) & (t < .72) & (p[:, 0] > s[0] - .02 * b.H)]
+        if len(arm) < 15:
+            return
+        lo, hi = np.percentile(arm[:, 1], [3, 97])
+        radius = (hi - lo) / 2
+        if not .012 * b.H < radius < .35 * length:
+            return
+        radii.append(radius)
+        x = s[0] - .52 * radius
+        estimates = []
+        for _ in range(3):
+            strip = p[abs(p[:, 0] - x) < .26 * radius]
+            if len(strip) < 14:
+                return
+            top = np.percentile(strip[:, 2], 98)
+            depth = top - strip[:, 2]
+            cap = strip[(depth > .45 * radius) & (depth < 1.6 * radius)]
+            if len(cap) < 6:
+                return
+            lo, hi = np.percentile(cap[:, 1], [2, 98])
+            y = (lo + hi) / 2
+            r = np.clip((hi - lo) / 2, radius, 1.55 * radius)
+            z = top - .84 * r
+            ring = p[(abs(p[:, 2] - z) < .25 * radius) & (abs(p[:, 1] - y) < 1.15 * radius)]
+            if len(ring) < 8:
+                return
+            x = np.percentile(ring[:, 0], 97) - 1.18 * r
+            estimates.append((x, y, z))
+        caps.append(np.mean(estimates, axis=0))
+    radius = min(radii)
+    delta = np.mean(caps, axis=0) - s
+    if (np.linalg.norm(caps[0] - caps[1]) > .7 * radius or abs(delta[1]) > .55 * radius or
+            abs(delta[0]) > min(1.8 * radius, .39 * (s[0] - cx)) or
+            not .3 * radius < delta[2] < min(1.95 * radius, neck - s[2])):
+        return
+    delta *= [.75, .35, .9]
+    delta *= confidence
+    shoulder = s + delta
+    elbow = _bend(shoulder, e + .45 * delta, w, np.array([0., 1., 0.]), .015)
+    for name, point in (("shoulder", shoulder), ("elbow", elbow)):
+        joints[name + ".L"], joints[name + ".R"] = point, _mirror(point, cx)
 
 
 def _bend(a, mid, c, toward, min_frac):

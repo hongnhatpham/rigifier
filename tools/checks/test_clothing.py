@@ -19,17 +19,19 @@ def rim(body):
     return skin.borders(len(me.vertices), triangles)
 
 
-def separation(context, inner, outer, rows):
+def separation(context, inner, outer, rows, signed=False):
     dg = context.evaluated_depsgraph_get()
     inside, outside = inner.evaluated_get(dg), outer.evaluated_get(dg)
     inverse = outside.matrix_world.inverted_safe()
     distances = []
     for p in skin._original_verts(inside)[rows]:
         point = Vector(p)
-        hit, near, _, _ = outside.closest_point_on_mesh(inverse @ point)
+        local = inverse @ point
+        hit, near, normal, _ = outside.closest_point_on_mesh(local)
         if not hit:
             raise AssertionError(f"No surface on {outer.name}")
-        distances.append((outside.matrix_world @ near - point).length)
+        distance = (outside.matrix_world @ near - point).length
+        distances.append(-distance if signed and normal.dot(local - near) < 0 else distance)
     return np.asarray(distances)
 
 
@@ -66,7 +68,9 @@ class TestClothing(unittest.TestCase):
             for pose in motion.TEST_POSES:
                 with self.subTest(pose=pose):
                     motion.hold(ctx, rig, pose)
-                    self.assertLess((separation(ctx, body, shirt, cut) - chest).max(), .004 * h)
+                    clearance = separation(ctx, body, shirt, cut, signed=True)
+                    self.assertLess((abs(clearance) - chest).max(), .004 * h)
+                    self.assertLess(clearance.max(), .00025 * h)
                     self.assertLess((separation(ctx, shorts, belt, waist) - waistband).max(), .004 * h)
         finally:
             motion.stop(ctx, rig)
