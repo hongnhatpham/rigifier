@@ -1386,12 +1386,20 @@ def suite_d_real_artist_creatures():
                 cand_b.head.z += 0.02 * h
                 cand_b.parent.tail.z += 0.02 * h
             bpy.ops.object.mode_set(mode="OBJECT")
+            pose_settings = {(p.name, k): p[k] for p in rig.pose.bones for k in ("roll", "bank", "curl")
+                             if p.name.startswith("c_") and p.get(k, 0.)}
             rep_lines = pipeline.apply_joints(bpy.context, rig)
+            pose_kept = all(rig.pose.bones[name].get(k) == v for (name, k), v in pose_settings.items())
+            # Clearing the action and matrix_basis leaves the keyed paw roll and tail/neck curl active.
+            for control_name, k in pose_settings:
+                rig.pose.bones[control_name][k] = 0.
+            rig.update_tag()
             w_after = bl.weight_stats(meshes)
             d_after = bl.rest_drift(rig)
             d_after_mm = round(max(d_after["fk"][0], d_after["ik"][0]) * 1000.0, 3)
             creature_repin_ok = (
                 cand_b is not None
+                and pose_kept
                 and any("lockstep pullback" in ln for ln in rep_lines)
                 and w_after["unweighted"] == 0
                 and w_after["max_influences"] <= 4

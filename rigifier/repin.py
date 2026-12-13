@@ -544,4 +544,4 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
         out = old_W[ob.name].copy()
         out[changed] = W[rows[changed]]
         write(ob, out)
-    return finish([f"Updated skin in {time.time() - t0:.1f} s"])
+    return finish(["Repinned weights via lockstep pullback", f"Updated skin in {time.time() - t0:.1f} s"])

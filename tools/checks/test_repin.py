@@ -7,7 +7,7 @@ import unittest
 import bpy
 import bmesh
 import numpy as np
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 from dev import DATA
 from rigifier import folds, parts, pipeline, skin, snap
@@ -201,6 +201,22 @@ class TestEditing(unittest.TestCase):
             knee(rig, target)
             for name, weights in before.items():
                 np.testing.assert_array_equal(skin._read(bpy.data.objects[name], names), weights)
+
+    def test_moved_spline(self):
+        rig, _ = character()
+        rig.matrix_world = Matrix.Translation((.19, -.07, .023)) @ Matrix.Rotation(.35, 4, "Z")
+        bpy.context.view_layer.update()
+        root = rig.data.bones["pelvis"].head_local
+        joints = [list(root + Vector((.01 * i, .1 * i, -.013 * i * i))) for i in range(6)]
+        parts.save(rig, [parts.normalize({"name": "tail", "kind": "tentacle", "joints": joints,
+                                         "parent": "pelvis", "handles": 3})])
+        pipeline.rebuild_parts(bpy.context, rig)
+        for _ in range(2):
+            bpy.context.view_layer.update()
+            for i in range(1, 6):
+                p = rig.pose.bones[f"tail_{i:02d}"]
+                self.assertLess((p.tail - p.bone.tail_local).length, .0001)
+            rig.location.x += .4
 
     def test_parts(self):
         rig, body = character()

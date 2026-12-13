@@ -4,8 +4,8 @@ Builds an adjustable N-segment (2..24) chain with:
 - Full FK control chain (`c_{b}_fk`)
 - Spline-IK mechanism chain (`mch_{b}_ik`) driven by H (2..6) IK handle controls
   (`c_{key}_ik_01 .. c_{key}_ik_{H:02d}`) via smooth Bernstein partition-of-unity
-  CV bones (`mch_{key}_cv_00 .. mch_{key}_cv_{N:02d}`) and a POLY curve passing
-  through every rest joint (0.000 mm rest drift on any curved rest shape)
+  CV bones (`mch_{key}_cv_00 .. mch_{key}_cv_{N:02d}`) and a linear Bézier
+  spline passing through every rest joint
 - Curl-aware output chain (`mch_curl_{b}` + `mch_{b}_out`) so `curl` works
   smoothly in both IK (`ik=1.0`) and FK (`ik=0.0`) with zero rest drift
 - Zero-jump IK <-> FK snapping
@@ -110,7 +110,7 @@ def _remove_object_and_curve(ob) -> None:
 
 
 def _build_spline_curve(scene, rig, mod: dict, joints: list[Vector], cv_names: list[str]):
-    """Create (or cleanly replace) the POLY Spline-IK curve passing through every rest joint."""
+    """Replace the linear Bézier spline through the rest joints."""
     m = base.normalize(mod)
     key = base.mod_key(m)
     cname = _curve_name(rig, m)
@@ -154,6 +154,8 @@ def _build_spline_curve(scene, rig, mod: dict, joints: list[Vector], cv_names: l
         hm = cob.modifiers.new(f"rf_hook_{i:02d}", "HOOK")
         hm.object = rig
         hm.subtarget = cv
+        # The parented curve and its control points share the armature's local space.
+        hm.matrix_inverse = rig.pose.bones[cv].matrix.inverted_safe()
         hm.vertex_indices_set([3 * i, 3 * i + 1, 3 * i + 2])
 
     return cob
@@ -387,7 +389,6 @@ class _TentacleHandler:
         if ctx.scene and ctx.scene.view_layers:
             ctx.scene.view_layers[0].update()
 
-        # Build the Spline-IK curve hooked 1:1 to the CV bones.
         cob = _build_spline_curve(ctx.scene, rig, m, joints, cvs)
 
         # Spline-IK constraint on the tip of the IK mechanism chain.
