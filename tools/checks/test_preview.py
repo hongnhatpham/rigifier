@@ -1,5 +1,6 @@
 """Protect slotted and unkeyed animation while looking at the skin."""
 
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -38,6 +39,9 @@ class TestPreview(unittest.TestCase):
         hand = rig.pose.bones["c_hand_ik.L"]
         hand.location.x = .052
         hand.keyframe_insert("location", frame=37)
+        hand.location.x = .06
+        hand.keyframe_insert("location", frame=41)
+        scene.frame_set(37, subframe=.75)
         hand["ik"] = .43
         rig.pose.bones["c_foot_ik.L"]["roll"] = .34
         rig.pose.bones["c_head"].rotation_quaternion = (.9, .2, .1, .05)
@@ -71,6 +75,18 @@ class TestPreview(unittest.TestCase):
                 bpy.ops.rigifier.test_motion()
                 restored()
 
+            for check in (False, True):
+                if check:
+                    skin_check.scan(ctx, rig)
+                else:
+                    motion.start(ctx, rig)
+                glb = Path(folder) / "preview.glb"
+                export.export(ctx, rig, "GODOT", str(glb), animations=True)
+                raw = glb.read_bytes()
+                data = json.loads(raw[20:20 + int.from_bytes(raw[12:16], "little")])
+                self.assertEqual([a["name"] for a in data["animations"]], ["RF_TestMotion"])
+                restored()
+
         other = rig.copy()
         other.data = rig.data.copy()
         ctx.scene.collection.objects.link(other)
@@ -79,3 +95,11 @@ class TestPreview(unittest.TestCase):
         self.assertFalse(motion.is_playing(rig))
         motion.stop(ctx, other)
         restored()
+
+        motion.start(ctx, rig)
+        clip = rig.animation_data.action
+        clip.name = "Walk study"
+        motion.stop(ctx, rig)
+        self.assertEqual(rig.animation_data.action, clip)
+        self.assertFalse(motion.is_test_action(clip))
+        self.assertIn(clip, export.rig_actions(rig))

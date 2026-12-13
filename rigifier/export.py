@@ -466,6 +466,7 @@ def _selection(context, rig, meshes):
     if mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
     frame, subframe = scene.frame_current, scene.frame_subframe
+    pose = motion.capture_pose(rig)
     hidden = [o for o in objects if o.hide_get()]
     selected = list(context.selected_objects)
     active = layer.objects.active
@@ -482,6 +483,7 @@ def _selection(context, rig, meshes):
         yield
     finally:
         scene.frame_set(frame, subframe=subframe)
+        motion.restore_pose(rig, pose)
         for o in objects:
             o.select_set(False)
         for o in hidden:
@@ -491,6 +493,61 @@ def _selection(context, rig, meshes):
         layer.objects.active = active
         if mode == "POSE":
             bpy.ops.object.mode_set(mode="POSE")
+
+
+def _baked_mesh(ob, dg):
+    """Evaluate a structural modifier on the basis and every isolated shape."""
+    import numpy as np
+
+    def evaluated():
+        dg.update()
+        return ob.evaluated_get(dg)
+
+    keys = ob.data.shape_keys
+    if not keys:
+        return bpy.data.meshes.new_from_object(evaluated(), preserve_all_data_layers=True, depsgraph=dg)
+    active, solo = ob.active_shape_key_index, ob.show_only_shape_key
+    mesh = holder = None
+    complete = False
+    try:
+        ob.show_only_shape_key = True
+        ob.active_shape_key_index = 0
+        mesh = bpy.data.meshes.new_from_object(evaluated(), preserve_all_data_layers=True, depsgraph=dg)
+        holder = bpy.data.objects.new("Rigifier export shapes", mesh)
+        coords = np.empty(3 * len(mesh.vertices), np.float32)
+        indices = np.empty(len(mesh.loops), np.int32)
+        mesh.loops.foreach_get("vertex_index", indices)
+        check = np.empty_like(indices)
+        for i, key in enumerate(keys.key_blocks):
+            block = holder.shape_key_add(name=key.name, from_mix=False)
+            if i:
+                ob.active_shape_key_index = i
+                posed = evaluated().data
+                if len(posed.loops) == len(indices):
+                    posed.loops.foreach_get("vertex_index", check)
+                if (len(posed.vertices) != len(mesh.vertices) or len(posed.loops) != len(indices)
+                        or not np.array_equal(indices, check)):
+                    raise RuntimeError(f"Mirror changes the seam on {ob.name} in {key.name}. "
+                                       "Keep the same vertices on the mirror plane in every shape")
+                posed.vertices.foreach_get("co", coords)
+                block.data.foreach_set("co", coords)
+            block.slider_min, block.slider_max = key.slider_min, key.slider_max
+            block.value, block.mute, block.vertex_group = key.value, key.mute, key.vertex_group
+        out = mesh.shape_keys
+        out.use_relative = keys.use_relative
+        for block, source in zip(out.key_blocks, keys.key_blocks):
+            block.relative_key = out.key_blocks[source.relative_key.name]
+        if keys.animation_data and keys.animation_data.action:
+            ad = out.animation_data_create()
+            ad.action, ad.action_slot = keys.animation_data.action, keys.animation_data.action_slot
+        complete = True
+        return mesh
+    finally:
+        if holder is not None:
+            bpy.data.objects.remove(holder)
+        if mesh is not None and not complete:
+            bpy.data.meshes.remove(mesh)
+        ob.active_shape_key_index, ob.show_only_shape_key = active, solo
 
 
 @contextmanager
@@ -508,7 +565,8 @@ def _export_meshes(context, rig, meshes, fold, morphs, engine):
                         continue
                     # glTF morphs use the base surface. Keep modelling operations such as Mirror
                     # on other meshes without freezing procedural or preview detail into the clip.
-                    if ob.data.shape_keys or (engine == "GODOT" and mod.type in {"SUBSURF", "MULTIRES", "NODES"}):
+                    if ((ob.data.shape_keys and mod.type != "MIRROR")
+                            or (engine == "GODOT" and mod.type in {"SUBSURF", "MULTIRES", "NODES"})):
                         skipped.add(ob.name)
                         disabled.append((mod, mod.show_viewport, mod.show_render))
                         mod.show_viewport = mod.show_render = False
@@ -523,8 +581,7 @@ def _export_meshes(context, rig, meshes, fold, morphs, engine):
         if bake:
             dg = context.evaluated_depsgraph_get()
             for ob in bake:
-                data = bpy.data.meshes.new_from_object(ob.evaluated_get(dg), preserve_all_data_layers=True,
-                                                       depsgraph=dg)
+                data = _baked_mesh(ob, dg)
                 copies.append((ob, ob.data, data, ob.vertex_groups.active_index))
             for mod, vp, rd in disabled:
                 if mod.type == "ARMATURE":

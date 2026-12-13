@@ -95,6 +95,28 @@ def is_playing(rig):
     return STATE in rig
 
 
+def capture_pose(rig):
+    return {
+        "pose": {p.name: [v for key in CHANNELS for v in getattr(p, key)] for p in rig.pose.bones},
+        "props": {p.name: {k: p[k] for k in ("ik", "roll", "bank") if k in p}
+                  for p in rig.pose.bones if p.name.startswith(("c_hand_ik.", "c_foot_ik."))},
+    }
+
+
+def restore_pose(rig, state):
+    for name, values in state["pose"].items():
+        p = rig.pose.bones.get(name)
+        if p is not None:
+            i = 0
+            for key in CHANNELS:
+                end = i + len(getattr(p, key))
+                setattr(p, key, values[i:end])
+                i = end
+            for key, value in state["props"].get(name, {}).items():
+                p[key] = value
+    rig.update_tag()
+
+
 def _begin(context, rig):
     scene = context.scene
     ad = rig.animation_data or rig.animation_data_create()
@@ -108,9 +130,7 @@ def _begin(context, rig):
         "range": [scene.frame_start, scene.frame_end, scene.frame_current],
         "subframe": scene.frame_subframe, "preview_range": scene.use_preview_range,
         "nla": ad.use_nla, "blend": ad.action_blend_type, "influence": ad.action_influence,
-        "pose": {p.name: [v for key in CHANNELS for v in getattr(p, key)] for p in rig.pose.bones},
-        "props": {p.name: {k: p[k] for k in ("ik", "roll", "bank") if k in p}
-                  for p in rig.pose.bones if p.name.startswith(("c_hand_ik.", "c_foot_ik."))},
+        **capture_pose(rig),
     }
     if ad.action:
         state.update(action=ad.action, slot=ad.action_slot_handle)
@@ -224,16 +244,8 @@ def stop(context, rig):
     if restore:
         scene.frame_set(frame, subframe=state["subframe"])
     adopted = ad.action is not None and ad.action == clip and not restore
-    for name, values in (() if adopted else state["pose"].items()):
-        p = rig.pose.bones.get(name)
-        if p is not None:
-            i = 0
-            for key in CHANNELS:
-                end = i + len(getattr(p, key))
-                setattr(p, key, values[i:end])
-                i = end
-            for key, value in state["props"].get(name, {}).items():
-                p[key] = value
+    if not adopted:
+        restore_pose(rig, state)
     for name, visible in state.get("visibility", {}).items():
         if name in rig.data.collections:
             rig.data.collections[name].is_visible = visible
