@@ -681,9 +681,15 @@ def _clip_tracks(rig, actions):
     """Bake each clip with its own slot. Never play the active action over the NLA."""
     ad = rig.animation_data or rig.animation_data_create()
     original, slot = ad.action, ad.action_slot
+    enabled = ad.use_nla
+    solo = next((tr for tr in ad.nla_tracks if tr.is_solo), None)
     on_nla = {st.action for tr in ad.nla_tracks if not tr.mute for st in tr.strips if not st.mute}
     made = []
     try:
+        if actions:
+            ad.use_nla = True
+            if solo:
+                solo.is_solo = False
         for act in actions:
             if act in on_nla:
                 continue
@@ -704,6 +710,9 @@ def _clip_tracks(rig, actions):
         ad.action = original
         if original:
             ad.action_slot = slot
+        ad.use_nla = enabled
+        if solo:
+            solo.is_solo = True
 
 
 TIPS = {
