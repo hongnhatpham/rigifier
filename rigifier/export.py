@@ -248,11 +248,16 @@ def export(context, rig, engine, filepath, animations=True, profile="AUTO"):
     actions = rig_actions(rig) if animations else []
     morphs = any(ob.data.shape_keys for ob in meshes)
     fold = prof == "HUMANOID" and engine in ("UNITY", "GODOT")
-    with _selection(context, rig, meshes), _clip_tracks(rig, actions):
-        with (_export_meshes(context, rig, meshes, fold, morphs, engine) as skipped,
-              _warm_sim_caches(context, rig, actions, _sim_proxies(rig)),
-              _takes(rig, meshes, animations, engine) as (clips, clip_names),
-              _Renamed(rig, engine, profile=prof)):
+    with _selection(context, rig, meshes), _clip_tracks(rig, actions), ExitStack() as stack:
+        geometry = _export_meshes(context, rig, meshes, fold, morphs, engine)
+        # FBX switches tracks on export copies. glTF must sample cross-mesh drivers on their original IDs.
+        if engine != "GODOT":
+            skipped = stack.enter_context(geometry)
+        stack.enter_context(_warm_sim_caches(context, rig, actions, _sim_proxies(rig)))
+        clips, clip_names = stack.enter_context(_takes(rig, meshes, animations, engine))
+        if engine == "GODOT":
+            skipped = stack.enter_context(geometry)
+        with _Renamed(rig, engine, profile=prof):
             if engine in ("UNITY", "UNREAL"):
                 bpy.ops.export_scene.fbx(
                     filepath=filepath,
@@ -704,6 +709,11 @@ def _takes(rig, meshes, animations, engine):
         names = body_takes.keys() | {tr.name for tr in faces}
         clip_names = {}
         if engine == "GODOT":
+            # glTF writes matrix_world back after sampling a mesh track, decomposing its local transform.
+            for ob in meshes:
+                if ob.data.shape_keys or ob.animation_data:
+                    for prop in motion.CHANNELS:
+                        stack.callback(setattr, ob, prop, tuple(getattr(ob, prop)))
             # Blender samples muted tracks and refuses to merge default NLA names across objects.
             aliases = {}
             for ob in [rig, *keys, *meshes]:
@@ -752,13 +762,14 @@ def _takes_by_name(tracks, *, layered=False):
             continue
         if not layered or tr.id_data not in current or all(s.blend_type == "REPLACE" for s in tr.strips):
             current[tr.id_data] = tr.name if _playing(tr) else None
-        if current[tr.id_data] and _playing(tr):
+        if current[tr.id_data]:
             groups.setdefault(current[tr.id_data], []).append(tr)
     return groups
 
 
-def _span(tracks):
-    strips = [s for tr in tracks for s in tr.strips if s.action and not s.mute]
+def _span(tracks, *, fbx=False):
+    # glTF includes muted strips in the range, even though their channels do not play.
+    strips = [s for tr in tracks for s in tr.strips if not fbx or (s.action and not s.mute)]
     return min(s.frame_start for s in strips), max(s.frame_end for s in strips)
 
 
@@ -818,9 +829,6 @@ def _gltf_correctives(stack, rig, meshes, sources):
                 tr.name = name
                 tr.strips.new(name, frames.start, act).action_slot = slot
     for ob, data in copies.items():
-        # glTF writes matrix_world back after sampling a mesh track, decomposing its local transform.
-        for prop in motion.CHANNELS:
-            stack.callback(setattr, ob, prop, tuple(getattr(ob, prop)))
         stack.callback(setattr, ob, "data", ob.data)
         ob.data = data
 
@@ -866,7 +874,7 @@ def _fbx_takes(rig, tracks):
                     st.name = f"__rf_source_{st.as_pointer()}"
         markers = {}
         for name, group in takes.items():
-            start, end = _span(group)
+            start, end = _span(group, fbx=True)
             tr = nla.new()
             stack.callback(nla.remove, tr)
             marker = tr.strips.new(name, int(start), take)

@@ -63,6 +63,7 @@ FBX and GLB keep shape keys, including mirrored geometry. Check the export repor
 - Face rigging covers eyes, eyelids (`Blink`, `Wink L`, `Wink R` sliders + upper/lower controls), and `Jaw` (Face Lite — no lips or brows yet; eyelids require detected eye geometry).
 - This version is checked on Linux with Blender 5.2 LTS. Export checks re-import FBX and GLB into Blender and play the GLBs in Godot 4.7.2. Unity and Unreal editor imports still need testing.
 - Deep bends can still pinch, especially with low inseams, overlapping armor and hanging accessories. **Check Skin** samples six poses, with three optional intermediate steps per pose. It can miss collisions or flag an intentional overlap. Check any skipped meshes manually.
+- When exporting multiple clips to Godot, key animated sliders such as **Roll** at the start of each clip, even when the value is zero. Otherwise the previous clip’s value can carry over.
 - Applying subdivision or multiresolution during export can produce a large file. Reduce the modifier level first if needed.
 
 ## Development

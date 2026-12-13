@@ -34,6 +34,15 @@ def tracks(owner):
                                            for s in tr.strips]) for tr in ad.nla_tracks])
 
 
+def push_track(ad, name):
+    track = ad.nla_tracks.new()
+    track.name = name
+    strip = track.strips.new(name, int(ad.action.frame_range[0]), ad.action)
+    strip.action_slot = ad.action_slot
+    ad.action = None
+    return track, strip
+
+
 def follow_root(rig, block):
     driver = block.driver_add("value").driver
     var = driver.variables.new()
@@ -82,12 +91,8 @@ class TestExport(unittest.TestCase):
             for frame, x in ((1, 0.), (7, .1), (13, 0.)):
                 root.location.x = x
                 root.keyframe_insert("location", frame=frame)
-            track = ad.nla_tracks.new()
-            track.name = name
-            strip = track.strips.new(name, 1, ad.action)
-            strip.action_slot = ad.action_slot
+            _, strip = push_track(ad, name)
             strip.blend_type = blend
-            ad.action = None
         ctx.scene.frame_set(4)
         state = pad.matrix_parent_inverse.copy(), pad.matrix_basis.copy(), pad.matrix_world.copy()
         expected = state[2] @ lift.data[2].co
@@ -144,7 +149,7 @@ class TestExport(unittest.TestCase):
         face.targets[0].data_path = smile.path_from_id("value")
         driver.expression = f"({driver.expression}+{face.name})/2"
         root = rig.pose.bones["c_root"]
-        for name, axis, end in (("Walk", 0, .2), ("Wave", 1, .1), ("Lean", 0, .1),
+        for name, axis, end in (("Walk", 0, .2), ("Wave", 1, .1), ("Bend", 0, .2), ("Lean", 0, .1),
                                 ("Mute", 0, .2), ("Extra", 0, .1)):
             for frame, x in ((2, 0.), (7, end)):
                 root.location[axis] = x
@@ -154,15 +159,19 @@ class TestExport(unittest.TestCase):
                     smile.keyframe_insert("value", frame=frame + 5)
             for ad in (rig.animation_data, keys.animation_data):
                 if ad.action:
-                    track = ad.nla_tracks.new()
-                    track.name = name
-                    strip = track.strips.new(name, int(ad.action.frame_range[0]), ad.action)
-                    strip.action_slot = ad.action_slot
+                    track, strip = push_track(ad, name)
                     strip.extrapolation = "NOTHING"
                     if name == "Extra":
                         strip.blend_type = "ADD"
                     track.mute = name == "Mute"
-                    ad.action = None
+                    if name in ("Bend", "Lean"):
+                        if name == "Bend":
+                            track = ad.nla_tracks.new()
+                            track.mute = True
+                        tail = track.strips.new("Tail", 9, strip.action)
+                        tail.action_slot = strip.action_slot
+                        tail.blend_type = "ADD" if name == "Bend" else "REPLACE"
+                        tail.mute = name == "Lean"
         fixed = brow.shape_key_add(name="Fixed", from_mix=False)
         fixed.data[2].co.y += .01
         fixed.value = .42
@@ -181,12 +190,49 @@ class TestExport(unittest.TestCase):
         root_path = f'pose.bones["{engine_name("root", "GODOT")}"].location'
         body = curves(imported, root_path, (2, 7, 12))
         lift = curves(imported, 'key_blocks["Lift"].value', (2, 7, 12))
-        self.assertEqual(set(body), {"Walk", "Wave", "Lean"})
+        self.assertEqual(set(body), {"Walk", "Wave", "Bend", "Lean"})
         self.assertEqual(curves(imported, 'key_blocks["Fixed"].value', (7,)), {name: (.42,) for name in body})
         self.assertEqual(lift, {name: tuple(5 * x for x in values) for name, values in body.items()})
         self.assertEqual(curves(imported, 'key_blocks["Smile"].value', (12,)),
-                         {"Walk": (.6,), "Wave": (0.,), "Lean": (0.,)})
+                         {"Walk": (.6,), "Wave": (0.,), "Bend": (0.,), "Lean": (0.,)})
         self.assertEqual(curves(imported, 'key_blocks["Blend"].value', (7, 12))["Walk"], (.5, .8))
+
+    def test_cross_mesh_driver(self):
+        ctx = bpy.context
+        folder, rig = self.fresh_scene()
+        source = half_mesh(rig, "Brow", True)
+        source.parent = half_mesh(rig, "Band", False)
+        source.rotation_mode = "XYZ"
+        source.rotation_euler = (4., .2, -3.5)
+        keys = source.data.shape_keys
+        smile = keys.key_blocks["Lift"]
+        smile.name = "Smile"
+        dest = half_mesh(rig, "Cheek", True)
+        dest.parent = source
+        driver = dest.data.shape_keys.key_blocks["Lift"].driver_add("value").driver
+        var = driver.variables.new()
+        target = var.targets[0]
+        target.id_type = "KEY"
+        target.id = keys
+        target.data_path = smile.path_from_id("value")
+        driver.expression = var.name
+        ad = keys.animation_data_create()
+        for name, a, b in (("Walk", .2, .8), ("Talk", .9, .1)):
+            for frame, value in ((2, a), (13, b)):
+                smile.value = value
+                smile.keyframe_insert("value", frame=frame)
+            push_track(ad, name)
+        ctx.scene.frame_set(4)
+        before = tuple(source.rotation_euler), target.id, tracks(keys)
+        actions = set(bpy.data.actions)
+        path = str(folder / "face.glb")
+        export.export(ctx, rig, "GODOT", path)
+        self.assertEqual((tuple(source.rotation_euler), target.id, tracks(keys)), before)
+        bpy.ops.import_scene.gltf(filepath=path)
+        imported = set(bpy.data.actions) - actions
+        for shape in ("Smile", "Lift"):
+            self.assertEqual(curves(imported, f'key_blocks["{shape}"].value', (2, 13)),
+                             {"Walk": (.2, .8), "Talk": (.9, .1)})
 
     def test_animated_shapes(self):
         context = bpy.context
@@ -293,11 +339,7 @@ class TestExport(unittest.TestCase):
                             lift.value = .25
                             lift.keyframe_insert("value", frame=16)
                         for obj in ([rig, keys] if body else [keys]):
-                            ad = obj.animation_data
-                            tr = ad.nla_tracks.new()
-                            tr.name = name
-                            tr.strips.new(name, 1, ad.action).action_slot = ad.action_slot
-                            ad.action = None
+                            push_track(obj.animation_data, name)
                     ctx.scene.frame_set(5)
                     source = str(Path(folder) / "takes.blend")
                     bpy.ops.wm.save_as_mainfile(filepath=source)
