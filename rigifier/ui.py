@@ -275,7 +275,7 @@ class RIGIFIER_OT_reskin(bpy.types.Operator):
 
 
 class RIGIFIER_OT_check_skin(bpy.types.Operator):
-    """Check six poses for gaps between touching surfaces and edges that stretch over three times their length"""
+    """Check six poses for gaps, stretching over 3× and raised arms hidden inside the head"""
 
     bl_idname = "rigifier.check_skin"
     bl_label = "Check Skin"
@@ -869,7 +869,8 @@ def _check_box(layout, rig):
     grid = box.grid_flow(columns=2, even_columns=True, align=True)
     for key, label in motion.TEST_POSES.items():
         result = state["checks"][key]
-        icon = "ERROR" if result["count"] or result.get("gaps") else ("INFO" if result["skipped"] else "NONE")
+        flagged = result["count"] or result.get("gaps") or result.get("overlap")
+        icon = "ERROR" if flagged else ("INFO" if result["skipped"] else "NONE")
         grid.operator("rigifier.check_skin", text=label, icon=icon,
                       depress=state["pose_name"] == key).pose = key
     hit = skin_check.current(rig)
@@ -878,12 +879,15 @@ def _check_box(layout, rig):
         return
     if hit["skipped"]:
         box.label(text=f'{hit["checked"]} meshes checked, {hit["skipped"]} skipped', icon="INFO")
+    if hit.get("overlap"):
+        arm = {"L": "Left arm overlaps", "R": "Right arm overlaps", "LR": "Arms overlap"}[hit["overlap"]]
+        box.label(text=f"{arm} the head", icon="ERROR")
     if hit.get("primary_gap"):
         box.label(text=f'{skin_check.joint_label(hit["joint"])}   Possible gap', icon="ERROR")
     elif hit["count"]:
         box.label(text=f'{skin_check.joint_label(hit["joint"])}   {hit["ratio"]:.1f}× stretch', icon="ERROR")
-    elif hit["checked"]:
-        box.label(text="No gaps or overstretch flagged", icon="CHECKMARK")
+    elif hit["checked"] and not hit.get("overlap"):
+        box.label(text="No issues flagged in this pose", icon="CHECKMARK")
     if hit.get("gaps"):
         box.label(text=f'Gap opens by {hit["gap"]:.1%} of height')
     if hit["count"]:
@@ -965,7 +969,7 @@ class VIEW3D_PT_rigifier(bpy.types.Panel):
         if "thigh.L" in rig.data.bones and not editing:
             row = box.row(align=True)
             if playing:
-                row.operator("rigifier.test_motion", text="Stop Test Motion", icon="PAUSE", depress=True)
+                row.operator("rigifier.test_motion", text="Stop", icon="PAUSE", depress=True)
             else:
                 row.operator("rigifier.test_motion", text="Test Motion", icon="PLAY")
             row.operator("rigifier.check_skin", icon="VIEWZOOM")
@@ -1062,7 +1066,8 @@ class VIEW3D_PT_rigifier_picker(bpy.types.Panel):
 
     @classmethod
     def poll(cls, context):
-        return context.mode == "POSE" and _active_rig(context) is not None
+        rig = _active_rig(context)
+        return context.mode == "POSE" and rig is not None and not motion.is_playing(rig)
 
     def draw(self, context):
         self.layout.prop(context.window_manager.rigifier_picker, "show")

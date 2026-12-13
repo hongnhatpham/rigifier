@@ -5,8 +5,10 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import bmesh
 import bpy
 import numpy as np
+from mathutils import Matrix
 
 from rigifier import export, motion, pipeline, skin_check
 
@@ -17,13 +19,51 @@ def snapshot(rig):
     animation = (ad.action.name, ad.action_slot_handle, ad.use_nla,
                  scene.frame_start, scene.frame_end, scene.frame_current, scene.frame_subframe,
                  scene.use_preview_range, scene.frame_preview_start, scene.frame_preview_end)
-    visible = tuple(c.name for c in rig.data.collections if c.is_visible)
+    visible = tuple((c.name, c.is_visible, c.is_solo) for c in rig.data.collections_all)
     channels = [x for p in rig.pose.bones if p.name.startswith("c_")
                 for k in ("location", "rotation_quaternion", "rotation_euler", "scale") for x in getattr(p, k)]
     return (animation, visible), channels + [rig.pose.bones["c_hand_ik.L"]["ik"], rig.pose.bones["c_foot_ik.L"]["roll"]]
 
 
 class TestPreview(unittest.TestCase):
+    def test_clear_headgear(self):
+        ctx = bpy.context
+        rig = next(o for o in ctx.scene.objects if pipeline.is_rig(o))
+        motion.hold(ctx, rig, "arms_up")
+        arm = rig.pose.bones["forearm.L"]
+        target = arm.head.lerp(arm.tail, .5)
+        motion.stop(ctx, rig)
+        me = bpy.data.meshes.new("Helmet")
+        bm = bmesh.new()
+        bmesh.ops.create_cube(bm, size=.13 * rig["rf_height"], matrix=Matrix.Translation(target))
+        bm.to_mesh(me)
+        bm.free()
+        ob = bpy.data.objects.new("Helmet", me)
+        ctx.scene.collection.objects.link(ob)
+        ob.matrix_world = rig.matrix_world
+        ob.vertex_groups.new(name="head").add(list(range(8)), 1., "REPLACE")
+        ob.modifiers.new("Rig", "ARMATURE").object = rig
+        try:
+            ctx.view_layer.update()
+            skin_check.scan(ctx, rig)
+            hit = rig[motion.STATE]["checks"]["arms_up"]
+            self.assertEqual(hit.get("overlap"), "L")
+            self.assertGreaterEqual(len(hit["lines"]), 6)
+            motion.stop(ctx, rig)
+            for hidden in (False, True):
+                ob.hide_set(hidden)
+                motion.start(ctx, rig)
+                ctx.scene.frame_set(14)
+                center = arm.head.lerp(arm.tail, .5)
+                if hidden:
+                    self.assertLess((center - target).length, .0001)
+                else:
+                    self.assertGreater((center - target).length, .1 * rig["rf_height"])
+                motion.stop(ctx, rig)
+        finally:
+            motion.stop(ctx, rig)
+            bpy.data.meshes.remove(me, do_unlink=True)
+
     def test_sliding_cuff(self):
         points = np.array([[x * .006, y, 0.] for y in (0., .0005) for x in range(4)])
         edges = np.array([(i, i + 1) for i in (0, 1, 2, 4, 5, 6)])
@@ -90,6 +130,7 @@ class TestPreview(unittest.TestCase):
         hand["ik"] = .43
         rig.pose.bones["c_foot_ik.L"]["roll"] = .34
         rig.pose.bones["c_head"].rotation_quaternion = (.9, .2, .1, .05)
+        rig.data.collections[0].is_solo = True
         ctx.view_layer.update()
         state, controls = snapshot(rig)
 
@@ -113,6 +154,7 @@ class TestPreview(unittest.TestCase):
                     bpy.ops.rigifier.test_motion()
                     scene.frame_set(23)
                 self.assertTrue(motion.is_playing(rig))
+                self.assertFalse(any(c.is_visible_effectively for c in rig.data.collections_all))
                 rig.name = "Renamed"
                 bpy.ops.wm.save_as_mainfile(filepath=filename)
                 bpy.ops.wm.open_mainfile(filepath=filename, load_ui=False)

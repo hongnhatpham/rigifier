@@ -12,7 +12,7 @@ import numpy as np
 from bpy_extras.view3d_utils import location_3d_to_region_2d
 from gpu_extras.batch import batch_for_shader
 
-from . import picker, pipeline
+from . import motion, picker, pipeline
 
 BACK = (0.094, 0.094, 0.094, 0.86)
 EDGE = (1.0, 1.0, 1.0, 0.08)
@@ -570,7 +570,7 @@ class RIGIFIER_GGT_picker(bpy.types.GizmoGroup):
     def poll(cls, context):
         st = getattr(context.window_manager, "rigifier_picker", None)
         return (st is not None and st.show and context.mode == "POSE"
-                and pipeline.is_rig(context.active_object))
+                and pipeline.is_rig(context.active_object) and not motion.is_playing(context.active_object))
 
     def setup(self, context):
         self.gz = self.gizmos.new(RIGIFIER_GT_picker.bl_idname)

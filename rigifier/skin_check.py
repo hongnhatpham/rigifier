@@ -1,4 +1,4 @@
-"""Spot stretched edges and opening seams on the evaluated character."""
+"""Spot stretched edges, opening seams and arms hidden inside the head."""
 
 from __future__ import annotations
 
@@ -138,6 +138,15 @@ def scan(context, rig):
                    "gaps": len(gaps), "gap": width / height, "span": max(width, span),
                    "primary_gap": width > span,
                    "checked": len(rest) - skipped}
+            if kind == "arms_up":
+                overlap = motion.head_overlap(context, rig, meshes)
+                if overlap:
+                    hit["overlap"] = "".join(sorted({name[-1] for name in overlap}))
+                    if not joint:
+                        hit["joint"] = "upperarm." + hit["overlap"][0]
+                    for a, b in overlap.values():
+                        lines.append(((a - b).length, (a, b)))
+                        hit["span"] = max(hit["span"], (a - b).length)
             if lines:
                 hit["lines"] = np.array([v for _, v in sorted(lines, key=lambda x: -x[0])[:MAX_LINES]]).ravel().tolist()
             results[kind] = hit

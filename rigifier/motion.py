@@ -28,7 +28,7 @@ def _below_horizon(rig, name):
     return math.asin(max(-1.0, min(1.0, -d.z)))
 
 
-def _pose(rig, kind):
+def _pose(rig, kind, *, wide=False):
     """Pose bone values (rotation quaternions and locations) for one key pose."""
     pb = rig.pose.bones
     leg_len = rig.data.bones["thigh.L"].length + rig.data.bones["shin.L"].length
@@ -36,16 +36,25 @@ def _pose(rig, kind):
     if kind == "arms_up":
         for s, sign in SIDES:
             a = _below_horizon(rig, f"upperarm.{s}")
+            if wide:
+                lift = _local(rig, f"upperarm.{s}", (0, -sign, 0), a - math.radians(12))
+                turn = Quaternion((0, 1, 0), -sign * math.radians(68))
+                out[f"c_upperarm_fk.{s}"] = ("rot", lift @ turn)
+                out[f"c_forearm_fk.{s}"] = ("rot", Quaternion((1, 0, 0), -math.radians(68)))
+                continue
             out[f"c_upperarm_fk.{s}"] = ("rot", _local(rig, f"upperarm.{s}", (0, -sign, 0), a + math.radians(70)))
             out[f"c_clavicle.{s}"] = ("rot", _local(rig, f"clavicle.{s}", (0, -sign, 0), math.radians(15)))
             out[f"c_forearm_fk.{s}"] = ("rot", _local(rig, f"forearm.{s}", (0, -sign, 0), math.radians(10)))
     elif kind == "reach":
         for s, sign in SIDES:
             a = _below_horizon(rig, f"upperarm.{s}")
-            lift = _local(rig, f"upperarm.{s}", (0, -sign, 0), a)
-            swing = _local(rig, f"upperarm.{s}", (0, 0, 1), -sign * math.radians(75))
+            drop, sweep, bend = (0, 75, 95)
+            if wide:
+                drop, sweep, bend = (12, 55, 46) if s == "L" else (18, 35, 73)
+            lift = _local(rig, f"upperarm.{s}", (0, -sign, 0), a - math.radians(drop))
+            swing = _local(rig, f"upperarm.{s}", (0, 0, 1), -sign * math.radians(sweep))
             out[f"c_upperarm_fk.{s}"] = ("rot", swing @ lift)
-            out[f"c_forearm_fk.{s}"] = ("rot", Quaternion((1, 0, 0), -math.radians(95)))
+            out[f"c_forearm_fk.{s}"] = ("rot", Quaternion((1, 0, 0), -math.radians(bend)))
             # Flex the wrist and turn it 80 degrees, the turn that pinches a forearm without twist bones.
             out[f"c_hand_fk.{s}"] = ("rot", Quaternion((0, 1, 0), sign * math.radians(80))
                                      @ Quaternion((1, 0, 0), math.radians(30)))
@@ -144,8 +153,14 @@ def _begin(context, rig):
     }
     if ad.action:
         state.update(action=ad.action, slot=ad.action_slot_handle)
+    state["visibility"] = {c.name: c.is_visible for c in rig.data.collections}
+    state["solo"] = {c.name: True for c in rig.data.collections_all if c.is_solo}
     # Blender ID references keep the exact action alive across renames, Undo and file reloads.
     rig[STATE] = state
+    for name in state["solo"]:
+        rig.data.collections_all[name].is_solo = False
+    for c in rig.data.collections:
+        c.is_visible = False
     ad.action = None
     ad.use_nla = False
     ad.action_blend_type = "REPLACE"
@@ -186,11 +201,70 @@ def _set_pose(rig, kind, values):
     rig.update_tag()
 
 
+def head_overlap(context, rig, meshes):
+    """Find raised hands and forearms enclosed by the head or headgear."""
+    bones = rig.pose.bones
+    if "neck" not in bones or "head" not in bones:
+        return {}
+    height = float(rig["rf_height"])
+    neck = bones["neck"]
+    probes = {}
+    for side, _ in SIDES:
+        for part in ("hand.", "forearm."):
+            bone = bones.get(part + side)
+            if not bone:
+                continue
+            point = bone.head.lerp(bone.tail, .5)
+            rest = bone.bone.head_local.lerp(bone.bone.tail_local, .5)
+            if (point.z >= neck.head.z and (point - bones["head"].head).length < .4 * height
+                    and (point - rest).length > .09 * height):
+                probes[bone.name] = point, rest
+    if not probes:
+        return {}
+    dg = context.evaluated_depsgraph_get()
+    inverse = rig.matrix_world.inverted_safe()
+    found = {}
+    for ob in meshes:
+        if not ob.visible_get():
+            continue
+        ev = ob.evaluated_get(dg)
+        fwd = inverse @ ev.matrix_world
+        inv = fwd.inverted_safe()
+        lo, hi = ev.bound_box[0], ev.bound_box[6]
+        for name, (point, rest) in probes.items():
+            end = inv @ point
+            if name in found or not all(a < x < b for a, x, b in zip(lo, end, hi)):
+                continue
+            # Trace inward from the six faces and eight corners to ignore the arm's own skin.
+            covered = 0
+            for ray in _RAYS:
+                offset = inv.to_3x3() @ ray * (1.8 * height)
+                hit, pos, _, face = ev.ray_cast(end + offset, -offset, distance=offset.length)
+                if not hit or not 0 <= face < len(ob.data.polygons):
+                    continue
+                origin = fwd @ ob.data.polygons[face].center
+                if (origin.z >= neck.bone.head_local.z - .015 * height and
+                        (origin - rest).length > .11 * height and (point - fwd @ pos).length > .002 * height):
+                    covered += 1
+            if covered >= 12:
+                found[name] = (bones[name].head.copy(), bones[name].tail.copy())
+    return found
+
+
+_RAYS = [Vector((x, y, z)).normalized() for x in (-1, 0, 1) for y in (-1, 0, 1)
+         for z in (-1, 0, 1) if abs(x) + abs(y) + abs(z) in (1, 3)]
+
+
 def start(context, rig):
     """Play a temporary action without modifying the artist's clips or their slots."""
-    poses = [_pose(rig, k) for k in POSES]
+    from .pipeline import skinned_meshes
+
     _begin(context, rig)
     try:
+        _set_pose(rig, "arms_up", _pose(rig, "arms_up"))
+        context.view_layer.update()
+        wide = bool(head_overlap(context, rig, skinned_meshes(rig)))
+        poses = [_pose(rig, k, wide=wide) for k in POSES]
         clip = bpy.data.actions.new(ACTION)
         clip[STATE] = clip.name
         rig[STATE]["clip"] = clip
@@ -218,10 +292,6 @@ def hold(context, rig, kind):
         _begin(context, rig)
     try:
         state = rig[STATE]
-        if "visibility" not in state:
-            state["visibility"] = {c.name: c.is_visible for c in rig.data.collections}
-            for c in rig.data.collections:
-                c.is_visible = False
         state["pose_name"] = kind
         _set_pose(rig, kind, _pose(rig, kind))
         context.view_layer.update()
@@ -258,6 +328,9 @@ def stop(context, rig):
     for name, visible in state.get("visibility", {}).items():
         if name in rig.data.collections:
             rig.data.collections[name].is_visible = visible
+    for name in state.get("solo", {}):
+        if name in rig.data.collections_all:
+            rig.data.collections_all[name].is_solo = True
     del rig[STATE]
     if is_test_action(clip) and not clip.users:
         bpy.data.actions.remove(clip)
