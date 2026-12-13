@@ -25,12 +25,16 @@ GEN = "rf_gen"  # tag on every bone the builder makes; untagged bones are the us
 SPACES = {
     "c_hand_ik": ("Root", "Hips", "Chest", "Head"),
     "c_foot_ik": ("Root", "Hips"),
+    "c_arm_pole": ("Root", "Chest", "Hand"),
+    "c_knee_pole": ("Root", "Hips", "Foot"),
     "c_head": ("Neck", "Root"),
     "c_upperarm_fk": ("Chest", "Root"),
 }
 SPACE_TARGETS = {
     "c_hand_ik": ("c_root", "c_pelvis", "c_spine_03", "c_head"),
     "c_foot_ik": ("c_root", "c_pelvis"),
+    "c_arm_pole": ("c_root", "c_spine_03", "c_hand_ik.{s}"),
+    "c_knee_pole": ("c_root", "c_pelvis", "c_foot_ik.{s}"),
     "c_head": ("c_neck", "c_root"),
     "c_upperarm_fk": ("c_clavicle.{s}", "c_root"),
 }
@@ -40,9 +44,9 @@ SIDES = ("L", "R")
 COLLECTIONS = {
     "Torso": True,
     "Arm IK": True,
-    "Arm FK": False,
+    "Arm FK": True,
     "Leg IK": True,
-    "Leg FK": False,
+    "Leg FK": True,
     "Fingers": True,
     "Parts": True,
     "Parts IK": True,
@@ -281,32 +285,23 @@ def _hinge(rig, lower_pb, upper, lower, pole, root, target, ruler, back=False):
 
 
 def _auto_stretch(rig, pb, bones, chain, root, target, ctl, ruler):
-    """Lengthen the IK leg, both bones alike, only when its target lies past the leg's full length
-    (rolled onto the toe tip with the hips held, a nearly straight leg fell 3.6 mm short and the
-    planted toe slid). The `stretch` slider on the foot control turns it off. Blender's own IK
-    stretch lengthened the leg 4% in a plain squat, well within reach. The upper bone stretches
-    evenly and the lower one inherits it, with the body's even scale. The reach is a ratio against
-    `ruler` (see build), so the rig may be any size."""
+    """Lengthen both IK segments equally only when the target is beyond reach."""
     upper, lower = chain
     full = bones[upper].length + bones[lower].length
     if pb[lower].lock_ik_y and pb[lower].lock_ik_z:
-        # A knee pinned sideways can straighten only in its hinge plane.
-        thigh = bones[upper].tail_local - bones[upper].head_local
-        u = bones[lower].matrix_local.to_3x3().transposed() @ thigh
+        # A joint pinned sideways can straighten only in its hinge plane.
+        segment = bones[upper].tail_local - bones[upper].head_local
+        u = bones[lower].matrix_local.to_3x3().transposed() @ segment
         full = math.hypot(u.x, math.hypot(u.y, u.z) + bones[lower].length)
     reach = (bones[lower].tail_local - bones[upper].head_local).length
-    # The user's own setting survives Apply Joints and Re-rig (a rebuilt bone keeps its pose channel).
-    _prop(pb[ctl], "stretch", float(pb[ctl].get("stretch", 1.0)),
-          "1: the leg lengthens to reach a foot pulled past its full length, so the foot stays put. "
-          "0: it never lengthens, and the foot leaves the leg's end", 0.0, 1.0)
+    default = 1.0 if ctl.startswith("c_foot_ik.") else 0.0
+    _prop(pb[ctl], "stretch", float(pb[ctl].get("stretch", default)),
+          "Let the limb lengthen when the IK control moves beyond its reach", 0.0, 1.0)
     pb[lower].bone.inherit_scale = "FULL"
     for axis in range(3):  # a rebuilt bone keeps the drivers of its name
         pb[lower].driver_remove("scale", axis)
         pb[upper].driver_remove("scale", axis)
-    # Evenly on every axis, not along the bone alone: the foot keeps its own size against a stretched
-    # shin, and against one stretched along itself only that needs a shear, which engine files (bone
-    # location, rotation, scale) cannot hold: the toes came back 4 mm off. Evenly, the leg thickens
-    # as much as it lengthens, a few per cent and only while it stretches.
+    # Uniform scale keeps hands and feet free of shear when exporting TRS animation.
     for axis in range(3):
         d = pb[upper].driver_add("scale", axis).driver
         d.type = "SCRIPTED"
@@ -455,14 +450,14 @@ def build(context, rig, verts=None):
                 arm_parent = f"mch_arm_fk_shift.{s}" if kind == "fk" else f"mch_clavicle_auto.{s}"
                 new(f"{pre}_upperarm_{kind}.{s}", roles[f"upperarm.{s}"], arm_parent)
                 new(f"{pre}_forearm_{kind}.{s}", roles[f"forearm.{s}"], f"{pre}_upperarm_{kind}.{s}", True)
-            new(f"mch_arm_root.{s}", roles[f"upperarm.{s}"], f"c_clavicle.{s}", length=0.2)
+            new(f"mch_arm_root.{s}", roles[f"upperarm.{s}"], f"mch_clavicle_auto.{s}", length=0.2)
             u, lo = roles[f"upperarm.{s}"], roles[f"forearm.{s}"]
             b = eb.new(f"mch_arm_ruler.{s}")
             b.head = u.head + Vector((0, 0, (lo.tail - u.head).length))
             b.tail = b.head + Vector((0, 0, 0.02 * height))
             b.use_deform = False
             b[GEN] = 1
-            b.parent = made[f"c_clavicle.{s}"]
+            b.parent = made[f"mch_clavicle_auto.{s}"]
             made[b.name] = b
             new(f"c_hand_fk.{s}", roles[f"hand.{s}"], f"c_forearm_fk.{s}", True)
             new(f"mch_hand_space.{s}", roles[f"hand.{s}"])
@@ -529,7 +524,7 @@ def build(context, rig, verts=None):
             b.tail = p + Vector((0, 0, 0.05 * height))
             b.use_deform = False
             b[GEN] = 1
-            b.parent = made["c_root"]
+            b.parent = new(f"mch_{kind}_pole_space.{s}", b)
             made[b.name] = b
 
         sw = roles.get(f"upperarm_swing.{s}")
@@ -727,17 +722,19 @@ def _setup_pose(rig, scene, shapes, radii, height):
                    bones[pole].head_local, f"mch_{limb}_root.{s}", ik.subtarget, ruler, back)
             put(f"mch_{limb}_root.{s}", "Mechanism")
             put(ruler, "Mechanism")
-            if limb == "leg":
-                _auto_stretch(rig, pb, bones, (f"mch_{upper}_ik.{s}", f"mch_{lower}_ik.{s}"),
-                              f"mch_{limb}_root.{s}", ik.subtarget, foot_ik, ruler)
-            end_src = f"c_hand_ik.{s}" if limb == "arm" else f"mch_foot_ik.{s}"
-            copy(f"{end}.{s}", f"c_{end}_fk.{s}", "COPY_ROTATION")
-            switch(copy(f"{end}.{s}", end_src, "COPY_ROTATION"), ctl)
-            if limb == "leg":
-                copy(f"{end}.{s}", f"c_{end}_fk.{s}", "COPY_SCALE")
-                switch(copy(f"{end}.{s}", end_src, "COPY_SCALE"), ctl)
+            _auto_stretch(rig, pb, bones, (f"mch_{upper}_ik.{s}", f"mch_{lower}_ik.{s}"),
+                          f"mch_{limb}_root.{s}", ik.subtarget, ctl, ruler)
+            for channel in ("COPY_ROTATION", "COPY_SCALE"):
+                copy(f"{end}.{s}", f"c_{end}_fk.{s}", channel)
+                switch(copy(f"{end}.{s}", ik.subtarget, channel), ctl)
             fk_coll = "Arm FK" if limb == "arm" else "Leg FK"
             ik_coll = "Arm IK" if limb == "arm" else "Leg IK"
+            # Pose-bone visibility follows each side independently, even when scrubbing a saved clip.
+            fk_controls = [f"c_{seg}_fk.{s}" for seg in (upper, lower, end)]
+            for name in [*fk_controls, ctl, pole]:
+                if not rig.animation_data.drivers.find(pb[name].path_from_id("hide")):
+                    _driver(pb[name].driver_add("hide"), "ik >= 0.5" if name in fk_controls else "ik < 0.5",
+                            rig, {"ik": f'pose.bones["{ctl}"]["ik"]'})
             for seg in (upper, lower, end):
                 look(f"c_{seg}_fk.{s}", "ring", rad(f"{seg}.{s}", 1.3))
                 put(f"c_{seg}_fk.{s}", fk_coll)
@@ -989,11 +986,13 @@ def _driver(fc, expr, rig, variables):
 
 
 def _spaces(rig, pb, bones, put):
-    """What IK hands and feet, the head and FK arms follow. 0 is the everyday choice."""
+    """What each control follows. The first space is the default."""
     jobs = [("mch_head_space", "c_head", "", "c_neck")]
     for s in SIDES:
         jobs += [(f"mch_hand_space.{s}", f"c_hand_ik.{s}", s, None),
                  (f"mch_foot_space.{s}", f"c_foot_ik.{s}", s, None),
+                 (f"mch_arm_pole_space.{s}", f"c_arm_pole.{s}", s, None),
+                 (f"mch_knee_pole_space.{s}", f"c_knee_pole.{s}", s, None),
                  (f"mch_arm_fk_space.{s}", f"c_upperarm_fk.{s}", s, f"c_clavicle.{s}")]
     for mch, ctl, s, stick_to in jobs:
         if mch not in pb or ctl not in pb:
@@ -1192,7 +1191,7 @@ def _foot_roll(rig, pb, put):
 def _defaults(pb, bones):
     """Rotation modes and locks an animator expects: hinges bend, nothing slides off its socket."""
     for p in pb:
-        if bones[p.name].use_deform or p.name.startswith("mch_"):
+        if not ours(bones[p.name]) or bones[p.name].use_deform or p.name.startswith("mch_"):
             continue
         p.rotation_mode = "QUATERNION"
         free = (
@@ -1239,6 +1238,7 @@ def set_ik(rig, limb, value):
     fk, ik = ("Arm FK", "Arm IK") if limb == "arm" else ("Leg FK", "Leg IK")
     cols = rig.data.collections
     if fk in cols and ik in cols:
-        cols[fk].is_visible = value < 0.5
-        cols[ik].is_visible = value >= 0.5
+        driven = rig.animation_data and rig.animation_data.drivers.find(f'pose.bones["{ctl}.L"].hide')
+        cols[fk].is_visible = bool(driven) or value < 0.5
+        cols[ik].is_visible = bool(driven) or value >= 0.5
     rig.update_tag()

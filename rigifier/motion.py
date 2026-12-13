@@ -95,10 +95,16 @@ def is_playing(rig):
     return STATE in rig
 
 
+def rotation_path(p):
+    return {"QUATERNION": "rotation_quaternion", "AXIS_ANGLE": "rotation_axis_angle"}.get(
+        p.rotation_mode, "rotation_euler")
+
+
 def capture_pose(rig, *, controls_only=False):
     bones = [p for p in rig.pose.bones if not controls_only or p.name.startswith("c_")]
     return {
         "pose": {p.name: [v for key in CHANNELS for v in getattr(p, key)] for p in bones},
+        "modes": {p.name: p.rotation_mode for p in bones if p.name.startswith("c_")},
         "props": {p.name: {k: v for k, v in p.items() if isinstance(v, (bool, int, float))}
                   for p in bones if p.name.startswith("c_") and p.keys()},
     }
@@ -108,6 +114,8 @@ def restore_pose(rig, state):
     for name, values in state["pose"].items():
         p = rig.pose.bones.get(name)
         if p is not None:
+            if name in state.get("modes", {}) and p.rotation_mode != state["modes"][name]:
+                p.rotation_mode = state["modes"][name]
             i = 0
             for key in CHANNELS:
                 end = i + len(getattr(p, key))
@@ -192,8 +200,7 @@ def start(context, rig):
             _set_pose(rig, kind, values)
             for name in names:
                 p = rig.pose.bones[name]
-                channel = {"QUATERNION": "rotation_quaternion", "AXIS_ANGLE": "rotation_axis_angle"}
-                p.keyframe_insert(channel.get(p.rotation_mode, "rotation_euler"), frame=frame)
+                p.keyframe_insert(rotation_path(p), frame=frame)
                 p.keyframe_insert("location", frame=frame)
         scene = context.scene
         scene.use_preview_range = False

@@ -318,11 +318,19 @@ class RIGIFIER_OT_ik_fk(bpy.types.Operator):
 
     def execute(self, context):
         rig = _active_rig(context)
-        for s in (("L", "R") if self.side == "BOTH" else (self.side,)):
+        active = context.active_pose_bone if context.mode == "POSE" else None
+        sides = ("L", "R") if self.side == "BOTH" else (self.side,)
+        for s in sides:
             if snap.is_ik(rig, self.limb, s) != bool(self.value):
                 snap.snap_limb(context, rig, self.limb, s, bool(self.value))
         if self.side == "BOTH":
             controls.set_ik(rig, self.limb, self.value)
+        selected = _limb_of(active.name) if active else None
+        if selected and selected[0] == self.limb and selected[1] in sides and not picker.live(rig, active.name):
+            spec = snap.LIMBS[self.limb]
+            target = spec["ctl"] if self.value else spec["fk"][-1]
+            keep = [n for n in picker.selected_controls(rig) if picker.live(rig, n)]
+            picker.select(rig, [f"{target}.{selected[1]}", *keep])
         return {"FINISHED"}
 
 
@@ -771,13 +779,16 @@ def _selected_box(layout, context, rig):
             op = row.operator("rigifier.ik_fk", text=text, depress=ik == bool(v))
             op.limb, op.value, op.side = limb[0], v, limb[1]
     if space_names:
-        row = box.row(align=True)
-        row.label(text="Follows")
+        split = box.split(factor=.245)
+        split.label(text="Follows")
+        row = split.row(align=True)
         for i, n in enumerate(space_names):
             op = row.operator("rigifier.space", text=n, depress=int(pb["space"]) == i)
             op.bone, op.value = pb.name, i
     if "follow" in pb:
         box.prop(pb, '["follow"]', text="Follow Arm", slider=True)
+    if "stretch" in pb:
+        box.prop(pb, '["stretch"]', text="Stretch", slider=True)
     if face_head is not None:
         col = box.column(align=True)
         col.prop(face_head, '["blink"]', text="Blink", slider=True)
@@ -800,21 +811,18 @@ def _selected_box(layout, context, rig):
         col.prop(pb, '["roll"]', text="Roll", slider=True)
         col.prop(pb, '["bank"]', text="Bank", slider=True)
         col.prop(pb, '["roll_break"]', text="Toe Break")
-        if "stretch" in pb:
-            col.prop(pb, '["stretch"]', text="Stretch", slider=True)
 
 
 def _ik_row(layout, rig, limb, label):
-    ctl = "c_hand_ik.L" if limb == "arm" else "c_foot_ik.L"
-    pb = rig.pose.bones.get(ctl)
-    if pb is None:
+    ctl = snap.LIMBS[limb]["ctl"]
+    modes = {snap.is_ik(rig, limb, side) for side in ("L", "R") if f"{ctl}.{side}" in rig.pose.bones}
+    if not modes:
         return
-    ik = pb.get("ik", 1.0) >= 0.5
     row = layout.row(align=True)
     row.label(text=label)
-    op = row.operator("rigifier.ik_fk", text="FK", depress=not ik)
+    op = row.operator("rigifier.ik_fk", text="FK", depress=modes == {False})
     op.limb, op.value = limb, 0
-    op = row.operator("rigifier.ik_fk", text="IK", depress=ik)
+    op = row.operator("rigifier.ik_fk", text="IK", depress=modes == {True})
     op.limb, op.value = limb, 1
 
 

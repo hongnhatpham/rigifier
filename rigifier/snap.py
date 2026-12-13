@@ -6,6 +6,8 @@ so the deform bones land where they were.
 
 from __future__ import annotations
 
+from . import motion
+
 LIMBS = {
     "arm": {"ctl": "c_hand_ik", "fk": ("c_upperarm_fk", "c_forearm_fk", "c_hand_fk"),
             "deform": ("upperarm", "forearm", "hand"), "pole": "c_arm_pole"},
@@ -42,29 +44,43 @@ def _keying(context, rig, prop_owner, prop):
     return context.scene.tool_settings.use_keyframe_insert_auto or _fcurve(rig, path) is not None
 
 
-def _hold_before(context, rig, names):
-    """Key controls on the frame before a space switch, as they are there, so they do not drift
-    toward the switch's compensated values over the frames leading up to it."""
-    scene = context.scene
-    frame = scene.frame_current
-    scene.frame_set(frame - 1)
+def _key_controls(rig, names, frame):
     for n in names:
         p = rig.pose.bones[n]
-        p.keyframe_insert("location", frame=frame - 1)
-        p.keyframe_insert("rotation_quaternion" if p.rotation_mode == "QUATERNION" else "rotation_euler",
-                          frame=frame - 1)
-        p.keyframe_insert("scale", frame=frame - 1)
-    scene.frame_set(frame)
+        for path in ("location", motion.rotation_path(p), "scale"):
+            p.keyframe_insert(path, frame=frame)
 
 
-def _key(context, rig, names, prop_owner, prop, old_value):
-    """Key the switch so it holds in animation: the old value on the frame before, the new one on
-    this frame, both stepped, plus the controls that moved. Keys when auto-key is on or the switch
-    is already animated."""
+def _before_switch(context, rig, owner, prop):
+    if _keying(context, rig, owner, prop):
+        return motion.capture_pose(rig, controls_only=True)
+
+
+def _hold_before(context, rig, before, names, owner, extras):
+    """Sample the previous frame without discarding unkeyed edits on the current one."""
+    scene = context.scene
+    frame, sub = scene.frame_current, scene.frame_subframe
+    current = motion.capture_pose(rig, controls_only=True)
+    try:
+        motion.restore_pose(rig, before)
+        scene.frame_set(frame - 1, subframe=sub)
+        _key_controls(rig, names, frame + sub - 1)
+        for prop in extras:
+            rig.pose.bones[owner].keyframe_insert(f'["{prop}"]', frame=frame + sub - 1)
+    finally:
+        scene.frame_set(frame, subframe=sub)
+        motion.restore_pose(rig, current)
+        _update(context, rig)
+
+
+def _key(context, rig, names, prop_owner, prop, old_value, before=None, extras=()):
+    """Step the switch and key the controls it moves."""
     path = f'pose.bones["{prop_owner}"]["{prop}"]'
-    if not _keying(context, rig, prop_owner, prop):
+    if before is None and not _keying(context, rig, prop_owner, prop):
         return
-    frame = context.scene.frame_current
+    if before is not None and names:
+        _hold_before(context, rig, before, names, prop_owner, extras)
+    frame = context.scene.frame_current + context.scene.frame_subframe
     owner = rig.pose.bones[prop_owner]
     new_value = owner[prop]
     owner[prop] = old_value
@@ -76,12 +92,10 @@ def _key(context, rig, names, prop_owner, prop, old_value):
         for kp in fc.keyframe_points:
             if kp.co.x in (frame - 1, frame):
                 kp.interpolation = "CONSTANT"
-    for n in names:
-        p = rig.pose.bones[n]
-        p.keyframe_insert("location", frame=frame)
-        p.keyframe_insert("rotation_quaternion" if p.rotation_mode == "QUATERNION" else "rotation_euler",
-                          frame=frame)
-        p.keyframe_insert("scale", frame=frame)
+    _key_controls(rig, names, frame)
+    for name in extras:
+        owner.keyframe_insert(f'["{name}"]', frame=frame)
+    _update(context, rig)
 
 
 def _show(rig, limb, to_ik):
@@ -92,64 +106,119 @@ def _show(rig, limb, to_ik):
         cols[name].is_visible = True
 
 
+def _match_shoulder(context, rig, side, target, fk=None):
+    """Keep the automatic shoulder in place as its elbow reference switches chains."""
+    from mathutils import Matrix, Quaternion, Vector
+
+    pb = rig.pose.bones
+    control = pb[f"c_clavicle.{side}"]
+    auto = pb[f"mch_clavicle_auto.{side}"]
+    location, rotation, scale = control.matrix.decompose()
+
+    def error():
+        q = auto.matrix.to_quaternion().rotation_difference(target)
+        return Vector((q.x, q.y, q.z)) * (2 if q.w >= 0 else -2)
+
+    def set_rotation(q):
+        control.matrix = Matrix.LocRotScale(location, q, scale)
+        _update(context, rig)
+        if fk is not None:
+            pb[f"c_upperarm_fk.{side}"].matrix = fk
+            _update(context, rig)
+        return error()
+
+    # The follow driver fades as the artist turns the clavicle. Its slope changes at both ends.
+    best = error().length, rotation
+    if best[0] < 1e-6 or all(control.lock_rotation):
+        return False
+    neutral = rotation @ control.matrix_basis.to_quaternion().inverted()
+    for q in (rotation, target, neutral):
+        if best[0] < 1e-6:
+            break
+        residual = set_rotation(q)
+        for _ in range(8):
+            if residual.length < best[0]:
+                best = residual.length, q
+            if best[0] < 1e-6:
+                break
+            step = .0004
+            axes = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+            slopes = [(set_rotation(q @ Quaternion(a, step)) - residual) / step for a in axes]
+            shift = Matrix(slopes).transposed().inverted_safe() @ -residual
+            if shift.length > .24:
+                shift = shift.normalized() * .24
+            candidate = q @ Quaternion(shift)
+            change = set_rotation(candidate)
+            if change.length > residual.length:
+                candidate = q @ Quaternion(.5 * shift)
+                change = set_rotation(candidate)
+            q, residual = candidate, change
+    set_rotation(best[1])
+    return best[1] != rotation
+
+
 def snap_limb(context, rig, limb, side, to_ik):
     """Switch one arm or leg between FK and IK, matching the pose it has now."""
     spec = LIMBS[limb]
     pb, bones = rig.pose.bones, rig.data.bones
     deform = [f"{d}.{side}" for d in spec["deform"]]
+    upper, _, end = deform
     ctl = f"{spec['ctl']}.{side}"
     if ctl not in pb:
         return
     _update(context)
+    before = _before_switch(context, rig, ctl, "ik")
     pose = {n: pb[n].matrix.copy() for n in deform}
     old = pb[ctl]["ik"]
+    clavicle = f"c_clavicle.{side}"
+    auto = pb.get(f"mch_clavicle_auto.{side}") if limb == "arm" else None
+    shoulder = auto.matrix.to_quaternion() if auto and pb[clavicle].get("follow") else None
     changed = []
+    extras = ()
+
+    def match():
+        if shoulder is not None:
+            moved = _match_shoulder(context, rig, side, shoulder, None if to_ik else pose[upper])
+            if moved and clavicle not in changed:
+                changed.append(clavicle)
+
     if to_ik:
-        if limb == "leg":  # with no roll or bank the control maps straight onto the foot
-            pb[ctl]["roll"] = 0.0
-            pb[ctl]["bank"] = 0.0
-            _update(context, rig)
-        pb[ctl].matrix = _keep_offset(rig, ctl, deform[2], pose[deform[2]])
-        # Keep the pole where it sits relative to the upper bone at rest, so IK picks the same bend.
-        pole = f"{spec['pole']}.{side}"
-        up = deform[0]
-        turn = pose[up].to_3x3() @ bones[up].matrix_local.to_3x3().inverted()
-        m = pb[pole].matrix.copy()
-        m.translation = pose[up].translation + turn @ (bones[pole].head_local - bones[up].head_local)
-        pb[pole].matrix = m
+        # At full reach many pole and target positions give the same pose. Keep an exact match.
         pb[ctl]["ik"] = 1.0
-        changed = [ctl, pole]
         _update(context, rig)
-    else:
-        for fk, d in zip(spec["fk"], deform):  # FK controls rest exactly on their deform bones
-            n = f"{fk}.{side}"
-            pb[n].matrix = pose[d]
-            _update(context)
-            changed.append(n)
-        pb[ctl]["ik"] = 0.0
-        if limb == "arm" and f"mch_clavicle_auto.{side}" in pb:
-            # The automatic shoulder reads the FK arm differently from the IK one, so the shoulder
-            # settles a little elsewhere: follow the IK chain (which still solves to the hand from
-            # wherever the shoulder is) until the hand stays put.
+        match()
+        pole = f"{spec['pole']}.{side}"
+        changed.extend((ctl, pole))
+        if any((pb[n].matrix.col[i] - pose[n].col[i]).length > 1e-5 for n in deform for i in range(4)):
+            if limb == "leg":
+                extras = ("roll", "bank")
+                pb[ctl]["roll"] = pb[ctl]["bank"] = 0.0
+            pb[ctl].matrix = _keep_offset(rig, ctl, end, pose[end])
             _update(context, rig)
-            for _ in range(12):
-                for fk, mch in zip(spec["fk"][:2], ("mch_upperarm_ik", "mch_forearm_ik")):
-                    pb[f"{fk}.{side}"].matrix = pb[f"{mch}.{side}"].matrix.copy()
-                    _update(context)
-                pb[f"{spec['fk'][2]}.{side}"].matrix = pose[deform[2]]
-                _update(context, rig)
-                if (pb[deform[2]].matrix.translation - pose[deform[2]].translation).length < 1e-7:
-                    break
-    _update(context, rig)
-    _key(context, rig, changed, ctl, "ik", old)
+            turn = pose[upper].to_3x3() @ bones[upper].matrix_local.to_3x3().inverted()
+            m = pb[pole].matrix.copy()
+            m.translation = pose[upper].translation + turn @ (bones[pole].head_local - bones[upper].head_local)
+            pb[pole].matrix = m
+            _update(context, rig)
+            match()
+    else:
+        pb[ctl]["ik"] = 0.0
+        _update(context, rig)
+        for fk, bone in zip(spec["fk"], deform):
+            name = f"{fk}.{side}"
+            pb[name].matrix = pose[bone]
+            _update(context, rig)
+            if bone == upper:
+                match()
+            changed.append(name)
+    _key(context, rig, changed, ctl, "ik", old, before, extras)
     _show(rig, limb, to_ik)
 
 
 def switch_space(context, rig, ctl, value):
     """Make control `ctl` follow another space while it stays exactly where it is."""
     pb = rig.pose.bones[ctl]
-    if _keying(context, rig, ctl, "space"):
-        _hold_before(context, rig, [ctl])
+    before = _before_switch(context, rig, ctl, "space")
     _update(context)
     m = pb.matrix.copy()
     old = pb["space"]
@@ -162,7 +231,7 @@ def switch_space(context, rig, ctl, value):
         _update(context, rig)
         if all(abs(a - b) < 1e-7 for ra, rb in zip(pb.matrix, m) for a, b in zip(ra, rb)):
             break
-    _key(context, rig, [ctl], ctl, "space", old)
+    _key(context, rig, [ctl], ctl, "space", old, before)
 
 
 def is_ik(rig, limb, side):

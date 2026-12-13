@@ -15,7 +15,7 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, StringProperty
 
-from . import parts, pipeline, snap
+from . import motion, parts, pipeline, snap
 from .controls import GEN
 from .skeleton import FINGER_BONES
 
@@ -602,11 +602,6 @@ class RIGIFIER_OT_select_limb(bpy.types.Operator):
         return {"FINISHED"}
 
 
-def _rotation_path(pb):
-    return {"QUATERNION": "rotation_quaternion", "AXIS_ANGLE": "rotation_axis_angle"}.get(
-        pb.rotation_mode, "rotation_euler")
-
-
 class RIGIFIER_OT_key_selected(bpy.types.Operator):
     """Key the selected controls on this frame"""
 
@@ -624,7 +619,7 @@ class RIGIFIER_OT_key_selected(bpy.types.Operator):
         names = selected_controls(rig)
         for n in names:
             pb = rig.pose.bones[n]
-            for path in ("location", _rotation_path(pb), "scale"):
+            for path in ("location", motion.rotation_path(pb), "scale"):
                 pb.keyframe_insert(path, group=n)
         redraw(context)
         self.report({"INFO"}, f"Keyed {len(names)} control(s)" if names else "Select controls to key")

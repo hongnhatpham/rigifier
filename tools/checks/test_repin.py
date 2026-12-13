@@ -7,7 +7,7 @@ import unittest
 import bpy
 import bmesh
 import numpy as np
-from mathutils import Quaternion, Vector
+from mathutils import Vector
 
 from dev import DATA
 from rigifier import folds, parts, pipeline, skin, snap
@@ -82,9 +82,14 @@ class TestEditing(unittest.TestCase):
         rig, _ = character()
         ctx, pb = bpy.context, rig.pose.bones
         snap.switch_space(ctx, rig, "c_hand_ik.R", 2)
+        snap.switch_space(ctx, rig, "c_arm_pole.R", 2)
+        snap.switch_space(ctx, rig, "c_knee_pole.L", 1)
+        pb["c_hand_ik.R"].rotation_mode = "XYZ"
+        pb["c_hand_ik.R"].rotation_euler.z = .24
+        pb["c_hand_ik.R"]["stretch"] = .75
         pb["c_hand_ik.R"].location.y += .087
         pb["c_hand_ik.L"]["ik"] = 0.
-        pb["c_forearm_fk.L"].rotation_quaternion = Quaternion((1, 0, 0), -1.32)
+        pb["c_forearm_fk.L"].rotation_euler.x = -1.32
         pb["c_hand_pose.L"]["fist"] = .62
         pb["c_hips"].location.x = .03
         pb["c_foot_ik.R"]["roll"] = .3
@@ -103,6 +108,10 @@ class TestEditing(unittest.TestCase):
             rig, _ = character()
             pb = rig.pose.bones
             self.assertEqual(pb["c_hand_ik.R"]["space"], 2)
+            self.assertEqual(pb["c_arm_pole.R"]["space"], 2)
+            self.assertEqual(pb["c_knee_pole.L"]["space"], 1)
+            self.assertEqual(pb["c_hand_ik.R"].rotation_mode, "XYZ")
+            self.assertAlmostEqual(pb["c_hand_ik.R"]["stretch"], .75)
             self.assertEqual(pb["c_hand_ik.L"]["ik"], 0.)
             self.assertAlmostEqual(pb["c_hand_pose.L"]["fist"], .62)
             self.assertAlmostEqual(pb["c_foot_ik.R"]["roll"], .3)

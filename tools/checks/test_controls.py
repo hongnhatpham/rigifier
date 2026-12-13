@@ -1,0 +1,124 @@
+"""Exercise animation controls and keyed switches on an actual Blender rig."""
+
+from pathlib import Path
+import tempfile
+import unittest
+
+import bpy
+from mathutils import Quaternion, Vector
+import numpy as np
+
+from rigifier import pipeline
+
+
+class TestControls(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.path = Path(folder.name)
+        bpy.ops.wm.save_as_mainfile(filepath=str(cls.path / "rig.blend"))
+
+    def setUp(self):
+        self.open("rig.blend")
+
+    def open(self, file):
+        bpy.ops.wm.open_mainfile(filepath=str(self.path / file), load_ui=False)
+        self.rig = next(o for o in bpy.context.scene.objects if pipeline.is_rig(o))
+        bpy.context.view_layer.objects.active = self.rig
+        self.pb = self.rig.pose.bones
+        self.h = self.rig["rf_height"]
+
+    def update(self):
+        self.rig.update_tag()
+        bpy.context.view_layer.update()
+
+    def arm(self, side="L"):
+        return np.array([[p.head, p.tail, p.head + p.x_axis * p.length] for p in
+                         (self.pb[f"{n}.{side}"] for n in ("clavicle", "upperarm", "forearm", "hand"))])
+
+    def test_pole_spaces(self):
+        self.pb["c_hips"].location.z = -.075
+        self.pb["c_spine_03"].rotation_quaternion = Quaternion((0, 0, 1), .37)
+        self.update()
+        for side in ("L", "R"):
+            for joint, torso, end in (("arm", "c_spine_03", "hand"), ("knee", "c_pelvis", "foot")):
+                pole = self.pb[f"c_{joint}_pole.{side}"]
+                tip = self.pb[f"{end}.{side}"]
+                for value, name in ((1, torso), (2, f"c_{end}_ik.{side}"), (0, "c_root")):
+                    start, pose = pole.matrix.copy(), tip.matrix.copy()
+                    bpy.ops.rigifier.space(bone=pole.name, value=value)
+                    np.testing.assert_allclose(pole.matrix, start, atol=1e-5)
+                    np.testing.assert_allclose(tip.matrix, pose, atol=1e-5)
+                    parent = self.pb[name]
+                    local = parent.matrix.inverted() @ start
+                    parent.rotation_quaternion = Quaternion((0, 0, 1), .19) @ parent.rotation_quaternion
+                    self.update()
+                    np.testing.assert_allclose(pole.matrix, parent.matrix @ local, atol=1e-5)
+        self.assertIsNone(self.rig.animation_data.action)
+
+    def test_arm_stretch(self):
+        self.pb["c_root"].scale = (1.4,) * 3
+        self.update()
+        for side in ("L", "R"):
+            hand = self.pb[f"c_hand_ik.{side}"]
+            self.assertEqual(hand["stretch"], 0.)
+            self.assertEqual(self.pb[f"c_foot_ik.{side}"]["stretch"], 1.)
+            bpy.ops.rigifier.space(bone=f"c_arm_pole.{side}", value=2)
+            start = self.pb[f"upperarm.{side}"].head.copy()
+            m = hand.matrix.copy()
+            m.translation = start + 1.12 * (m.translation - start)
+            hand.matrix = m
+            self.update()
+            wrist = self.pb[f"hand.{side}"]
+            self.assertGreater((hand.head - wrist.head).length, .01 * self.h)
+            hand["stretch"] = 1.
+            self.update()
+            self.assertLess((hand.head - wrist.head).length, .0001 * self.h)
+            np.testing.assert_allclose(wrist.matrix.to_scale(), [1.4] * 3, atol=1e-5)
+            pose = self.arm(side)
+            for value in (0, 1):
+                bpy.ops.rigifier.ik_fk(limb="arm", side=side, value=value)
+                np.testing.assert_allclose(self.arm(side), pose, atol=.0001 * self.h)
+
+    def test_animated_switch(self):
+        scene, ad = bpy.context.scene, self.rig.animation_data
+        ad.action = bpy.data.actions.new("Reach")
+        ad.action.slots.new("OBJECT", "Other")
+        ad.action_slot = ad.action.slots.new("OBJECT", self.rig.name)
+        hand = self.pb["c_hand_ik.L"]
+        hand.keyframe_insert("location", frame=1)
+        self.pb["c_spine_02"].rotation_quaternion = Quaternion((0, 1, 0), -.45)
+        self.update()
+        m = hand.matrix.copy()
+        m.translation = self.pb["upperarm.L"].head + Vector((.12, -.18, .22)) * self.h
+        hand.matrix = m
+        hand.keyframe_insert("location", frame=12)
+        scene.frame_set(11)
+        prior = self.arm()
+        scene.frame_set(12)
+        pose = self.arm()
+        scene.tool_settings.use_keyframe_insert_auto = True
+        bpy.ops.rigifier.ik_fk(limb="arm", side="L", value=0)
+        np.testing.assert_allclose(self.arm(), pose, atol=.0001 * self.h)
+        scene.frame_set(18)
+        self.pb["c_forearm_fk.L"].rotation_euler.x = -1.1
+        self.pb["c_forearm_fk.L"].keyframe_insert("rotation_euler")
+        self.update()
+        bent = self.arm()
+        scene.tool_settings.use_keyframe_insert_auto = False
+        bpy.ops.rigifier.ik_fk(limb="arm", side="L", value=1)
+        bpy.ops.wm.save_as_mainfile(filepath=str(self.path / "take.blend"))
+        self.open("take.blend")
+        for frame, expected, ik in ((11, prior, 1.), (12, pose, 0.), (18, bent, 1.)):
+            bpy.context.scene.frame_set(frame)
+            self.assertEqual(self.pb["c_hand_ik.L"]["ik"], ik)
+            self.assertEqual(self.pb["c_hand_ik.L"].hide, not ik)
+            self.assertEqual(self.pb["c_hand_fk.L"].hide, bool(ik))
+            self.assertFalse(self.pb["c_hand_ik.R"].hide)
+            self.assertTrue(self.pb["c_hand_fk.R"].hide)
+            np.testing.assert_allclose(self.arm(), expected, atol=.0001 * self.h)
+        for fc in self.rig.animation_data.drivers:
+            self.assertTrue(fc.driver.is_valid, fc.data_path)
+            if fc.driver.type == "SCRIPTED":
+                self.assertTrue(fc.driver.is_simple_expression, fc.data_path)
