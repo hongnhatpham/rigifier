@@ -17,6 +17,7 @@ and small scales. This wraps it:
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import time
 
@@ -1000,6 +1001,23 @@ def deform_columns(rig):
     return [n for n in names if n not in stubs], stubs
 
 
+@contextmanager
+def _model_space(context, rig, objects):
+    """Keep bone heat and practice poses in the main mesh's original frame."""
+    if ("rf_model_x" not in rig or rig.parent or rig.constraints or
+            not set(objects).issubset(rig.children_recursive)):
+        yield
+        return
+    location = rig.location.copy()
+    try:
+        rig.location = (rig["rf_model_x"], 0., 0.)
+        context.view_layer.update()
+        yield
+    finally:
+        rig.location = location
+        context.view_layer.update()
+
+
 def skin(context, rig, objects, max_influences=4, only_near=None, frozen_plan=None, edit=None, modules=False):
     """Weight `objects` to `rig`'s deform bones and hook them up with an Armature modifier.
 
@@ -1034,7 +1052,13 @@ def skin(context, rig, objects, max_influences=4, only_near=None, frozen_plan=No
     for ob in objects:
         _parent(ob, rig)
 
-    plan = analyse(context, rig, objects, names, height, rep, frozen_plan=frozen_plan)
+    from . import bind
+    paint = edit.paint if edit else bind.module_paint(rig, objects, names) if modules else {}
+    with _model_space(context, rig, objects):
+        plan = analyse(context, rig, objects, names, height, rep, frozen_plan=frozen_plan)
+        if plan is not None:
+            result = solve(context, rig, plan, names, height, is_humanoid, skinless, max_influences, only_near, rep,
+                           paint, edit)
     if plan is None:
         for ob in newly:  # nothing was skinned: leave the meshes as they were
             mw = ob.matrix_world.copy()
@@ -1042,10 +1066,6 @@ def skin(context, rig, objects, max_influences=4, only_near=None, frozen_plan=No
             ob.matrix_world = mw
         _undo_leave(left)  # their old parents and Armature modifiers too
         raise RuntimeError("Nothing to skin: the selected meshes have no faces.")
-    from . import bind
-    paint = edit.paint if edit else bind.module_paint(rig, objects, names) if modules else {}
-    result = solve(context, rig, plan, names, height, is_humanoid, skinless, max_influences, only_near, rep,
-                   paint, edit)
     if edit is None:
         if plan.get("hinged"):
             rig["rf_plate_bind"] = True

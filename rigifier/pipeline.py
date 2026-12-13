@@ -116,9 +116,8 @@ def rest_shape(objects):
 def orient(context, objects, reuse=None, fingers=True):
     """Stand a character up facing front (-Y, its left on +X) before rigging it: one lying down is
     stood up, one facing +-X gets a quarter turn, one facing away is turned around. Moves the
-    objects. Returns (Vw, V, T, joints, info, notes): points in world and in the rig's own space
-    (`reuse`, a rig being rebuilt), triangles, what detect found as it now stands, and report
-    lines for each turn."""
+    objects. Returns world points, points relative to the main mesh origin or existing rig,
+    triangles, joints, detection info and report lines for each turn."""
     # Joints are found in the rig's own space: a rig the user has moved still lines up.
     to_rig = np.array(reuse.matrix_world.inverted()) if reuse is not None else np.eye(4)
 
@@ -131,6 +130,9 @@ def orient(context, objects, reuse=None, fingers=True):
 
     def find(got=None):
         Vw, Vr, T = got or points()
+        if reuse is None:
+            main = max(objects, key=lambda ob: len(ob.data.vertices))
+            Vr = Vr - np.array(main.matrix_world.translation)
         return Vw, Vr, T, *detect.detect(Vr, T, fingers=fingers)
 
     got = points()
@@ -233,7 +235,8 @@ def rig_character(context, objects, fingers=True, max_influences=4, review=False
     if reuse is not None:
         rig, arm = reuse, reuse.data
     else:
-        base = max(objects, key=lambda o: len(o.data.vertices)).name
+        main = max(objects, key=lambda o: len(o.data.vertices))
+        base = main.name
         arm = bpy.data.armatures.new(f"{base}_rig")
         rig = bpy.data.objects.new(f"{base}_rig", arm)
         # Beside the character in its own collection, when that collection is in this view layer:
@@ -244,7 +247,8 @@ def rig_character(context, objects, fingers=True, max_influences=4, review=False
         (home or context.scene.collection).objects.link(rig)
         # Blender mirrors edit bones about local X=0, including characters away from the origin.
         offset = np.array([joints["hips"][0], 0.0, 0.0])
-        rig.location.x = float(offset[0])
+        rig["rf_model_x"] = float(offset[0])
+        rig.location = np.array(main.matrix_world.translation) + offset
         joints = {k: v if k.startswith("_") else v - offset for k, v in joints.items()}
         if info.get("regions"):
             info["regions"] = {k: v - offset for k, v in info["regions"].items()}

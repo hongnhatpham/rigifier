@@ -28,6 +28,31 @@ def snapshot(rig):
 
 
 class TestLandmarks(unittest.TestCase):
+    def test_scene_position(self):
+        def fitted(offset):
+            meshes = open_character()
+            body = max(meshes, key=lambda o: len(o.data.vertices))
+            for ob in meshes:
+                if ob.parent not in meshes:
+                    ob.location += Vector(offset)
+            bpy.context.view_layer.update()
+            transforms = [np.array(ob.matrix_world) for ob in meshes]
+            rig, _ = pipeline.rig_character(bpy.context, meshes)
+            names, _ = skin.deform_columns(rig)
+            before = skin._read(body, names)
+            pipeline.edit_joints(bpy.context, rig)
+            rig.data.edit_bones["shin.L"].head.z += .02 * rig["rf_height"]
+            pipeline.apply_joints(bpy.context, rig)
+            for ob, placement in zip(meshes, transforms):
+                np.testing.assert_allclose(np.array(ob.matrix_world), placement, atol=1e-6)
+            return before, skin._read(body, names)
+
+        original = fitted((0., 0., 0.))
+        for offset in ((1.5, 0., 0.), (1.5, -2.5, .5)):
+            with self.subTest(offset=offset):
+                for base, shifted in zip(original, fitted(offset)):
+                    np.testing.assert_allclose(base, shifted, atol=.002)
+
     def test_rigid_pad(self):
         for review in (True, False):
             with self.subTest(review=review):
