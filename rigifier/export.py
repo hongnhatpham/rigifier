@@ -17,7 +17,7 @@ Profiles:
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import os
 
 import bpy
@@ -248,8 +248,9 @@ def export(context, rig, engine, filepath, animations=True, profile="AUTO"):
     actions = rig_actions(rig) if animations else []
     morphs = any(ob.data.shape_keys for ob in meshes)
     fold = prof == "HUMANOID" and engine in ("UNITY", "GODOT")
-    with _selection(context, rig, meshes), _clip_tracks(rig, actions):
+    with _selection(context, rig, meshes), _clip_tracks(rig, actions, glb=engine == "GODOT"):
         with (_export_meshes(context, rig, meshes, fold, morphs, engine) as skipped,
+              _shape_tracks(rig, meshes, animations, engine) as shapes,
               _warm_sim_caches(context, rig, actions, _sim_proxies(rig)), _Renamed(rig, engine, profile=prof)):
             if engine in ("UNITY", "UNREAL"):
                 bpy.ops.export_scene.fbx(
@@ -267,9 +268,9 @@ def export(context, rig, engine, filepath, animations=True, profile="AUTO"):
                     primary_bone_axis="Y",
                     secondary_bone_axis="X",
                     armature_nodetype="NULL",
-                    bake_anim=bool(actions),
+                    bake_anim=bool(actions or shapes),
                     bake_anim_use_all_bones=True,
-                    bake_anim_use_nla_strips=True,  # one clip per strip: only this rig's clips
+                    bake_anim_use_nla_strips=True,
                     bake_anim_use_all_actions=False,
                     bake_anim_force_startend_keying=True,
                     bake_anim_simplify_factor=0.0,
@@ -286,7 +287,7 @@ def export(context, rig, engine, filepath, animations=True, profile="AUTO"):
                     export_skins=True,
                     export_def_bones=True,
                     export_influence_nb=int(rig.get("rf_max_weights", 4)),
-                    export_animations=bool(actions),
+                    export_animations=bool(actions or shapes),
                     export_animation_mode="NLA_TRACKS",
                     export_force_sampling=True,
                     export_rest_position_armature=True,
@@ -297,7 +298,7 @@ def export(context, rig, engine, filepath, animations=True, profile="AUTO"):
                         gltf_kw["export_draco_mesh_compression_enable"] = False
                 _gltf_in_metres(context, filepath, lambda: bpy.ops.export_scene.gltf(**gltf_kw))
     n_bones = sum(1 for b in rig.data.bones if b.use_deform)
-    clips = len(actions) if animations else 0
+    clips = len(actions) or int(shapes)
     lines = [f"Exported to {filepath}", f"{os.path.basename(filepath)}: {n_bones} bones, {clips} clip(s)"]
     if skipped:
         lines.append(f"Shape keys kept. Skipped modifiers on {len(skipped)} mesh(es).")
@@ -497,6 +498,7 @@ def _selection(context, rig, meshes):
 
 def _baked_mesh(ob, dg):
     """Evaluate a structural modifier on the basis and every isolated shape."""
+    import bmesh
     import numpy as np
 
     def evaluated():
@@ -507,45 +509,37 @@ def _baked_mesh(ob, dg):
     if not keys:
         return bpy.data.meshes.new_from_object(evaluated(), preserve_all_data_layers=True, depsgraph=dg)
     active, solo = ob.active_shape_key_index, ob.show_only_shape_key
-    mesh = holder = None
+    mesh = ob.data.copy()
     complete = False
     try:
         ob.show_only_shape_key = True
         ob.active_shape_key_index = 0
-        mesh = bpy.data.meshes.new_from_object(evaluated(), preserve_all_data_layers=True, depsgraph=dg)
-        holder = bpy.data.objects.new("Rigifier export shapes", mesh)
+        # Keep the copy's shape-key datablock with its animation slots, NLA strips and drivers.
+        bm = bmesh.new()
+        try:
+            bm.from_mesh(evaluated().data)
+            bm.to_mesh(mesh)
+        finally:
+            bm.free()
         coords = np.empty(3 * len(mesh.vertices), np.float32)
         indices = np.empty(len(mesh.loops), np.int32)
         mesh.loops.foreach_get("vertex_index", indices)
         check = np.empty_like(indices)
-        for i, key in enumerate(keys.key_blocks):
-            block = holder.shape_key_add(name=key.name, from_mix=False)
-            if i:
-                ob.active_shape_key_index = i
-                posed = evaluated().data
-                if len(posed.loops) == len(indices):
-                    posed.loops.foreach_get("vertex_index", check)
-                if (len(posed.vertices) != len(mesh.vertices) or len(posed.loops) != len(indices)
-                        or not np.array_equal(indices, check)):
-                    raise RuntimeError(f"Mirror changes the seam on {ob.name} in {key.name}. "
-                                       "Keep the same vertices on the mirror plane in every shape")
-                posed.vertices.foreach_get("co", coords)
-                block.data.foreach_set("co", coords)
-            block.slider_min, block.slider_max = key.slider_min, key.slider_max
-            block.value, block.mute, block.vertex_group = key.value, key.mute, key.vertex_group
-        out = mesh.shape_keys
-        out.use_relative = keys.use_relative
-        for block, source in zip(out.key_blocks, keys.key_blocks):
-            block.relative_key = out.key_blocks[source.relative_key.name]
-        if keys.animation_data and keys.animation_data.action:
-            ad = out.animation_data_create()
-            ad.action, ad.action_slot = keys.animation_data.action, keys.animation_data.action_slot
+        for i, block in enumerate(mesh.shape_keys.key_blocks):
+            ob.active_shape_key_index = i
+            posed = evaluated().data
+            if len(posed.loops) == len(indices):
+                posed.loops.foreach_get("vertex_index", check)
+            if (len(posed.vertices) != len(mesh.vertices) or len(posed.loops) != len(indices)
+                    or not np.array_equal(indices, check)):
+                raise RuntimeError(f"Mirror changes the seam on {ob.name} in {block.name}. "
+                                   "Keep the same vertices on the mirror plane in every shape")
+            posed.vertices.foreach_get("co", coords)
+            block.data.foreach_set("co", coords)
         complete = True
         return mesh
     finally:
-        if holder is not None:
-            bpy.data.objects.remove(holder)
-        if mesh is not None and not complete:
+        if not complete:
             bpy.data.meshes.remove(mesh)
         ob.active_shape_key_index, ob.show_only_shape_key = active, solo
 
@@ -677,13 +671,46 @@ def rig_actions(rig):
 
 
 @contextmanager
-def _clip_tracks(rig, actions):
+def _shape_tracks(rig, meshes, animations, engine):
+    """The glTF exporter samples shape keys by NLA track name, including active clips."""
+    with ExitStack() as stack:
+        spans = []
+        if animations:
+            tracks = [tr.name for tr in rig.animation_data.nla_tracks if tr.strips and not tr.mute]
+            for keys in {ob.data.shape_keys for ob in meshes if ob.data.shape_keys}:
+                if not _used_by(keys):
+                    continue
+                ad = keys.animation_data
+                if ad.use_tweak_mode:
+                    raise RuntimeError("Exit NLA Tweak Mode before exporting")
+                spans.extend((s.frame_start, s.frame_end) for tr in ad.nla_tracks if not tr.mute
+                             for s in tr.strips if not s.mute)
+                if ad.action:
+                    spans.append(tuple(ad.action.frame_range))
+                    if engine == "GODOT":
+                        track = tracks[0] if len(tracks) == 1 else "Face" if not tracks else None
+                        stack.enter_context(_clip_tracks(keys, [ad.action], glb=True, track=track))
+            if spans and not tracks and engine != "GODOT":
+                # FBX takes its clip range from an object's strip, even for a face-only take.
+                take = bpy.data.actions.new("Face")
+                stack.callback(bpy.data.actions.remove, take)
+                take.slots.new("OBJECT", rig.name)
+                take.use_frame_range = True
+                take.frame_start = min(a for a, _ in spans)
+                take.frame_end = max(b for _, b in spans)
+                stack.enter_context(_clip_tracks(rig, [take]))
+        yield bool(spans)
+
+
+@contextmanager
+def _clip_tracks(rig, actions, *, glb=False, track=None):
     """Bake each clip with its own slot. Never play the active action over the NLA."""
     ad = rig.animation_data or rig.animation_data_create()
     original, slot = ad.action, ad.action_slot
     enabled = ad.use_nla
     solo = next((tr for tr in ad.nla_tracks if tr.is_solo), None)
-    on_nla = {st.action for tr in ad.nla_tracks if not tr.mute for st in tr.strips if not st.mute}
+    on_nla = {(st.action, st.action_slot) for tr in ad.nla_tracks if glb or not tr.mute
+              for st in tr.strips if st.action and not st.mute}
     made = []
     try:
         if actions:
@@ -691,13 +718,13 @@ def _clip_tracks(rig, actions):
             if solo:
                 solo.is_solo = False
         for act in actions:
-            if act in on_nla:
+            chosen = slot if act == original else next((s for s in act.slots if s.identifier == "OB" + rig.name), None)
+            if any(a == act and (chosen is None or chosen == s) for a, s in on_nla):
                 continue
             tr = ad.nla_tracks.new()
             made.append(tr)
-            tr.name = act.name
+            tr.name = track or act.name
             st = tr.strips.new(act.name, int(act.frame_range[0]), act)
-            chosen = slot if act == original else next((s for s in act.slots if s.identifier == "OB" + rig.name), None)
             if chosen is not None:
                 st.action_slot = chosen
             elif st.action_slot is None:

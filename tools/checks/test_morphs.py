@@ -26,6 +26,53 @@ def half_mesh(rig, name, morph):
 
 
 class TestExport(unittest.TestCase):
+    def test_animated_shapes(self):
+        context = bpy.context
+        with tempfile.TemporaryDirectory() as folder:
+            original = str(Path(folder) / "base.blend")
+            bpy.ops.wm.save_as_mainfile(filepath=original)
+            try:
+                for mode in ("strip", "active", "face_only"):
+                    bpy.ops.wm.open_mainfile(filepath=original, load_ui=False)
+                    rig = next(o for o in context.scene.objects if pipeline.is_rig(o))
+                    key = half_mesh(rig, "Brow", True).data.shape_keys
+                    lift = key.key_blocks["Lift"]
+                    root = rig.pose.bones["c_root"]
+                    for frame, value in ((1, 0.), (20, 1.)):
+                        lift.value = value
+                        lift.keyframe_insert("value", frame=frame)
+                        if mode != "face_only":
+                            root.location.x = .1 * value
+                            root.keyframe_insert("location", frame=frame)
+                    ad = key.animation_data
+                    if mode == "strip":
+                        track = ad.nla_tracks.new()
+                        track.name = rig.animation_data.action.name
+                        track.strips.new("Lift", 1, ad.action).action_slot = ad.action_slot
+                        ad.action = None
+                    context.scene.frame_set(10)
+                    state = (ad.action, ad.action_slot, len(ad.nla_tracks), lift.value)
+                    for engine, ext in export.EXT.items():
+                        with self.subTest(mode=mode, engine=engine):
+                            path = str(Path(folder) / (engine + ext))
+                            actions = set(bpy.data.actions)
+                            export.export(context, rig, engine, path)
+                            self.assertEqual(set(bpy.data.actions), actions)
+                            self.assertEqual((ad.action, ad.action_slot, len(ad.nla_tracks), lift.value), state)
+                            before = set(bpy.data.objects)
+                            if ext == ".glb":
+                                bpy.ops.import_scene.gltf(filepath=path)
+                            else:
+                                bpy.ops.import_scene.fbx(filepath=path)
+                            brow = next(o for o in bpy.data.objects if o not in before and
+                                        o.type == "MESH" and o.name.startswith("Brow"))
+                            for frame, value in ((1, 0.), (10, state[-1]), (20, 1.)):
+                                context.scene.frame_set(frame)
+                                self.assertAlmostEqual(brow.data.shape_keys.key_blocks["Lift"].value, value, places=4)
+                            context.scene.frame_set(10)
+            finally:
+                bpy.ops.wm.open_mainfile(filepath=original, load_ui=False)
+
     def test_morphs(self):
         context = bpy.context
         rig = next(o for o in context.scene.objects if pipeline.is_rig(o))

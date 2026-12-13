@@ -37,3 +37,13 @@ class TestClips(unittest.TestCase):
                     result = bl._reimport(path, expected)
                     self.assertEqual(result["clips"], 1)
                     self.assertLess(result["pose_error_mm"], .1)
+            track.is_solo = False
+            track.mute = True
+            track.strips.new("Step", 1, act).action_slot = slot
+            path = str(Path(folder) / "step.glb")
+            export.export(ctx, rig, "GODOT", path)
+            self.assertTrue(track.mute)
+            self.assertEqual((ad.action, ad.action_slot), (act, slot))
+            result = bl._reimport(path, bl._pose_positions(rig, "GODOT", [1, 5, 12]))
+            self.assertEqual(result["clips"], 1)
+            self.assertLess(result["pose_error_mm"], .1)
