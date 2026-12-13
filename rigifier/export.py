@@ -242,38 +242,15 @@ def export(context, rig, engine, filepath, animations=True, profile="AUTO"):
     meshes = skinned_meshes(rig)
     if not meshes:
         raise RuntimeError("This rig has no skinned meshes to export.")
-    if context.mode != "OBJECT":
-        bpy.ops.object.mode_set(mode="OBJECT")
-    was_testing = motion.is_playing(rig)
-    if was_testing:
-        motion.stop(context, rig)
-    frame = context.scene.frame_current
-    hidden = {o: o.hide_get() for o in [rig, *meshes]}
-    selected = [o for o in context.selected_objects]
-    active = context.view_layer.objects.active
-    for o in selected:
-        o.select_set(False)
-    for o in [rig, *meshes]:
-        o.hide_set(False)
-        o.select_set(True)
-    missed = [o.name for o in [rig, *meshes] if not o.select_get()]
-    if missed:
-        raise RuntimeError(f"Can't export {', '.join(missed)}: show it in the viewport and include its collection")
-    context.view_layer.objects.active = rig
+    if rig.animation_data and rig.animation_data.use_tweak_mode:
+        raise RuntimeError("Exit NLA Tweak Mode before exporting")
+    motion.stop(context, rig)
     actions = rig_actions(rig) if animations else []
-    shape_keys = any(m.data.shape_keys for m in meshes)
-    sim_proxies = _sim_proxies(rig)
-    tracks = _clip_tracks(rig, actions)
-    folded = None
-    # Build animates faces appearing, which no engine plays (at the first frame it shows none):
-    # the file gets the whole mesh.
-    built = [(m, m.show_viewport, m.show_render) for o in meshes for m in o.modifiers if m.type == "BUILD"]
-    for m, _, _ in built:
-        m.show_viewport = m.show_render = False
-    try:
-        if prof == "HUMANOID" and engine in ("UNITY", "GODOT"):
-            folded = _fold_twist(rig, meshes)
-        with _warm_sim_caches(context, rig, actions, sim_proxies), _Renamed(rig, engine, profile=prof):
+    morphs = any(ob.data.shape_keys for ob in meshes)
+    fold = prof == "HUMANOID" and engine in ("UNITY", "GODOT")
+    with _selection(context, rig, meshes), _clip_tracks(rig, actions):
+        with (_export_meshes(context, rig, meshes, fold, morphs, engine) as skipped,
+              _warm_sim_caches(context, rig, actions, _sim_proxies(rig)), _Renamed(rig, engine, profile=prof)):
             if engine in ("UNITY", "UNREAL"):
                 bpy.ops.export_scene.fbx(
                     filepath=filepath,
@@ -283,7 +260,7 @@ def export(context, rig, engine, filepath, animations=True, profile="AUTO"):
                     apply_scale_options="FBX_SCALE_UNITS",
                     axis_forward="-Z",
                     axis_up="Y",
-                    use_mesh_modifiers=True,
+                    use_mesh_modifiers=not morphs,
                     mesh_smooth_type="FACE",
                     use_armature_deform_only=True,
                     add_leaf_bones=False,
@@ -304,7 +281,7 @@ def export(context, rig, engine, filepath, animations=True, profile="AUTO"):
                     filepath=filepath,
                     export_format="GLB",
                     use_selection=True,
-                    export_apply=not shape_keys,
+                    export_apply=not morphs,
                     export_yup=True,
                     export_skins=True,
                     export_def_bones=True,
@@ -319,21 +296,11 @@ def export(context, rig, engine, filepath, animations=True, profile="AUTO"):
                     if "export_draco_mesh_compression_enable" in props:
                         gltf_kw["export_draco_mesh_compression_enable"] = False
                 _gltf_in_metres(context, filepath, lambda: bpy.ops.export_scene.gltf(**gltf_kw))
-    finally:
-        for m, vp, rd in built:
-            m.show_viewport, m.show_render = vp, rd
-        _unfold_twist(rig, meshes, folded)
-        _remove_tracks(rig, tracks)
-        context.scene.frame_set(frame)
-        for o, h in hidden.items():
-            o.hide_set(h)
-            o.select_set(False)
-        for o in selected:
-            o.select_set(True)
-        context.view_layer.objects.active = active
     n_bones = sum(1 for b in rig.data.bones if b.use_deform)
     clips = len(actions) if animations else 0
     lines = [f"Exported to {filepath}", f"{os.path.basename(filepath)}: {n_bones} bones, {clips} clip(s)"]
+    if skipped:
+        lines.append(f"Shape keys kept. Skipped modifiers on {len(skipped)} mesh(es).")
     lines += GENERIC_TIPS[engine] if prof == "GENERIC" else TIPS[engine]
     return lines
 
@@ -488,54 +455,113 @@ FOLDS = (("forearm_twist", (("forearm", 1.0),)), ("upperarm_twist", (("upperarm"
          ("upperarm_swing", (("clavicle", 0.5), ("upperarm", 0.5))))
 
 
-def _fold_twist(rig, meshes):
-    """Engines that retarget onto a humanoid profile leave extra bones still, so a twist or swing
-    helper would pinch retargeted clips: hand its skin to the bones it follows and leave it out of
-    the file. Returns what _unfold_twist needs to put every weight back as it was."""
-    saved = []
-    for s in ("L", "R"):
-        for kind, into in FOLDS:
-            hb = f"{kind}.{s}"
-            into = [(f"{n}.{s}", k) for n, k in into if f"{n}.{s}" in rig.data.bones]
-            if hb not in rig.data.bones or not into:
-                continue
-            rig.data.bones[hb].use_deform = False
-            total = sum(k for _, k in into)
-            for m in meshes:
-                h = _group(m, hb)
-                if not h:
+@contextmanager
+def _selection(context, rig, meshes):
+    scene = context.scene
+    layer = context.view_layer
+    objects = [rig, *meshes]
+    if any(o.name not in layer.objects or o.hide_viewport for o in objects):
+        raise RuntimeError("Show the rig and its mesh collections in this view layer before exporting")
+    mode = context.mode
+    if mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    frame, subframe = scene.frame_current, scene.frame_subframe
+    hidden = [o for o in objects if o.hide_get()]
+    selected = list(context.selected_objects)
+    active = layer.objects.active
+    try:
+        for o in selected:
+            o.select_set(False)
+        for o in objects:
+            o.hide_set(False)
+            o.select_set(True)
+        missed = [o.name for o in objects if not o.select_get()]
+        if missed:
+            raise RuntimeError(f"Show and enable selection on {', '.join(missed)} before exporting")
+        layer.objects.active = rig
+        yield
+    finally:
+        scene.frame_set(frame, subframe=subframe)
+        for o in objects:
+            o.select_set(False)
+        for o in hidden:
+            o.hide_set(True)
+        for o in selected:
+            o.select_set(True)
+        layer.objects.active = active
+        if mode == "POSE":
+            bpy.ops.object.mode_set(mode="POSE")
+
+
+@contextmanager
+def _export_meshes(context, rig, meshes, fold, morphs, engine):
+    """Keep keyed bases intact. Both exporters have one global 'apply modifiers' switch."""
+    copies, disabled, skipped = [], [], set()
+    helpers = []
+    try:
+        bake = []
+        for ob in meshes:
+            extra = []
+            if morphs:
+                for mod in ob.modifiers:
+                    if not mod.show_viewport or mod.type in {"ARMATURE", "BUILD"}:
+                        continue
+                    # glTF morphs use the base surface. Keep modelling operations such as Mirror
+                    # on other meshes without freezing procedural or preview detail into the clip.
+                    if ob.data.shape_keys or (engine == "GODOT" and mod.type in {"SUBSURF", "MULTIRES", "NODES"}):
+                        skipped.add(ob.name)
+                        disabled.append((mod, mod.show_viewport, mod.show_render))
+                        mod.show_viewport = mod.show_render = False
+                    else:
+                        extra.append(mod)
+            if extra:
+                bake.append(ob)
+            for mod in ob.modifiers:
+                if mod.type == "BUILD" or (ob in bake and mod.type == "ARMATURE"):
+                    disabled.append((mod, mod.show_viewport, mod.show_render))
+                    mod.show_viewport = mod.show_render = False
+        if bake:
+            dg = context.evaluated_depsgraph_get()
+            for ob in bake:
+                data = bpy.data.meshes.new_from_object(ob.evaluated_get(dg), preserve_all_data_layers=True,
+                                                       depsgraph=dg)
+                copies.append((ob, ob.data, data, ob.vertex_groups.active_index))
+            for mod, vp, rd in disabled:
+                if mod.type == "ARMATURE":
+                    mod.show_viewport, mod.show_render = vp, rd
+        if fold:
+            for side in ("L", "R"):
+                for kind, targets in FOLDS:
+                    bone = rig.data.bones.get(f"{kind}.{side}")
+                    into = [(f"{n}.{side}", k) for n, k in targets if f"{n}.{side}" in rig.data.bones]
+                    if bone and bone.use_deform and into:
+                        helpers.append((bone, into))
+                        bone.use_deform = False
+            for ob in meshes:
+                if ob not in bake and any(b.name in ob.vertex_groups for b, _ in helpers):
+                    copies.append((ob, ob.data, ob.data.copy(), ob.vertex_groups.active_index))
+        for ob, _, data, _ in copies:
+            ob.data = data
+            for bone, into in helpers:
+                weights = _group(ob, bone.name)
+                if not weights:
                     continue
-                before = {n: _group(m, n) for n, _ in into}
-                saved.append((m.name, hb, h, before, m.vertex_groups[hb].lock_weight))
-                for n, k in into:
-                    vg = m.vertex_groups.get(n) or m.vertex_groups.new(name=n)
-                    for i, w in h.items():
-                        vg.add([i], before[n].get(i, 0.0) + w * k / total, "REPLACE")
-                m.vertex_groups.remove(m.vertex_groups[hb])
-    return saved
-
-
-def _unfold_twist(rig, meshes, saved):
-    if saved is None:
-        return
-    by_name = {m.name: m for m in meshes}
-    for s in ("L", "R"):
-        for kind, _ in FOLDS:
-            if f"{kind}.{s}" in rig.data.bones:
-                rig.data.bones[f"{kind}.{s}"].use_deform = True
-    for mname, hb, h, before, locked in saved:
-        m = by_name[mname]
-        for n, old in before.items():
-            vg = m.vertex_groups[n]
-            for i in h:
-                if i in old:
-                    vg.add([i], old[i], "REPLACE")
-                else:
-                    vg.remove([i])
-        vg = m.vertex_groups.new(name=hb)
-        vg.lock_weight = locked
-        for i, w in h.items():
-            vg.add([i], w, "REPLACE")
+                total = sum(k for _, k in into)
+                for name, k in into:
+                    vg = ob.vertex_groups.get(name) or ob.vertex_groups.new(name=name)
+                    for i, w in weights.items():
+                        vg.add([i], w * k / total, "ADD")
+                ob.vertex_groups.remove(ob.vertex_groups[bone.name])
+        yield skipped
+    finally:
+        for bone, _ in helpers:
+            bone.use_deform = True
+        for ob, original, data, active in copies:
+            ob.data = original
+            ob.vertex_groups.active_index = active
+            bpy.data.meshes.remove(data)
+        for mod, vp, rd in disabled:
+            mod.show_viewport, mod.show_render = vp, rd
 
 
 def _action_fcurves(act):
@@ -579,7 +605,7 @@ def rig_actions(rig):
     names = {b.name for b in rig.data.bones}
     slotted = any(hasattr(a, "slots") for a in bpy.data.actions)
     for act in bpy.data.actions:
-        if act in mine or act in others or act.name == motion.ACTION:
+        if act in mine or act in others or motion.is_test_action(act):
             continue
         if slotted:
             claimed = any(_made_for(act, ob) for ob in bpy.data.objects if ob.type == "ARMATURE" and ob != rig)
@@ -590,48 +616,37 @@ def rig_actions(rig):
                 mine.add(act)
         elif any(p.startswith('pose.bones["') and p.split('"')[1] in names for p in _paths(act)):
             mine.add(act)  # Blender before slotted actions: bone names are all there is to go on
-    return sorted((a for a in mine if a.name != motion.ACTION), key=lambda a: a.name)
+    return sorted((a for a in mine if not motion.is_test_action(a)), key=lambda a: a.name)
 
 
+@contextmanager
 def _clip_tracks(rig, actions):
-    """Temporary NLA tracks, one per clip the rig does not already have on its NLA."""
+    """Bake each clip with its own slot. Never play the active action over the NLA."""
     ad = rig.animation_data or rig.animation_data_create()
-    on_nla = {st.action for tr in ad.nla_tracks for st in tr.strips}
+    original, slot = ad.action, ad.action_slot
+    on_nla = {st.action for tr in ad.nla_tracks if not tr.mute for st in tr.strips if not st.mute}
     made = []
-    for act in actions:
-        if act in on_nla:
-            continue
-        tr = ad.nla_tracks.new()
-        tr.name = act.name
-        st = tr.strips.new(act.name, int(act.frame_range[0]), act)
-        slots = getattr(act, "slots", ())
-        if hasattr(st, "action_slot") and st.action_slot is None and len(slots):
-            st.action_slot = slots[0]
-        made.append(tr)
-    rig["rf_export_action"] = ad.action.name if ad.action else ""
-    slot = getattr(ad, "action_slot", None)
-    rig["rf_export_slot"] = slot.identifier if slot else ""
-    ad.action = None  # the active action would play on top of every strip
-    return made
-
-
-def _remove_tracks(rig, tracks):
-    ad = rig.animation_data
-    for tr in tracks:
-        ad.nla_tracks.remove(tr)
-    prev = rig.get("rf_export_action")
-    if prev and prev in bpy.data.actions:
-        ad.action = bpy.data.actions[prev]
-        if hasattr(ad, "action_slot"):
-            slots = getattr(ad.action, "slots", ())
-            slot = next((sl for sl in slots if sl.identifier == rig.get("rf_export_slot")), None)
-            if slot is not None:
-                ad.action_slot = slot
-            elif ad.action_slot is None and len(slots):
-                ad.action_slot = slots[0]
-    for k in ("rf_export_action", "rf_export_slot"):
-        if k in rig:
-            del rig[k]
+    try:
+        for act in actions:
+            if act in on_nla:
+                continue
+            tr = ad.nla_tracks.new()
+            made.append(tr)
+            tr.name = act.name
+            st = tr.strips.new(act.name, int(act.frame_range[0]), act)
+            chosen = slot if act == original else next((s for s in act.slots if s.identifier == "OB" + rig.name), None)
+            if chosen is not None:
+                st.action_slot = chosen
+            elif st.action_slot is None:
+                st.action_slot = next((s for s in act.slots if s.target_id_type == "OBJECT"), None)
+        ad.action = None
+        yield
+    finally:
+        for tr in made:
+            ad.nla_tracks.remove(tr)
+        ad.action = original
+        if original:
+            ad.action_slot = slot
 
 
 TIPS = {
