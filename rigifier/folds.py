@@ -56,6 +56,31 @@ def _area(X, T, gradient=False):
     return _length(face), np.stack([np.cross(b - c, n), np.cross(c - a, n), np.cross(a - b, n)], axis=1)
 
 
+def _pinched(P, T, W, S, soft):
+    """On a sculpt, scan slices of the surface and solve only around compressed faces."""
+    faces = T[soft[T].any(1)]
+    loss = np.zeros(len(P))
+    for start in range(0, len(faces), 40000):
+        tri = faces[start:start + 40000]
+        rows, local = np.unique(tri, return_inverse=True)
+        local = local.reshape(-1, 3)
+        rest = _area(P, tri)
+        poses = fit._carried(S, P[rows], W[rows])
+        smallest = np.minimum.reduce([_area(X, local) for X in poses])
+        np.maximum.at(loss, tri, (.41 * rest - smallest)[:, None])
+    seed = loss > 0
+    patch = np.zeros(len(P), bool)
+    patch[faces[seed[faces].any(1)]] = True
+    patch &= soft
+    if patch.sum() > 60000:
+        # Prioritize folds with the greatest loss of surface area.
+        score = loss.copy()
+        np.maximum.at(score, faces, (.5 * loss[faces].max(1))[:, None])
+        rows = np.flatnonzero(patch)
+        patch[rows[np.argpartition(-score[rows], 60000)[60000:]]] = False
+    return patch
+
+
 def _patches(P, T, W, S, cols, free):
     """Keep a collar around each crease so the next row can't simply fold in its place."""
     n = len(P)
@@ -145,6 +170,13 @@ def ease(V, T, W, rig, names, height, movable):
     soft = movable & ((W > .0005).sum(axis=1) > 1)
     if not soft.any():
         return 0
+    sk = fit.Skeleton(rig)
+    bones = [sk.index[n] for n in names]
+    poses = list(fit.compound_poses(sk, rig)) + fit.practice(sk)
+    S = np.stack([sk.skinning(p)[bones, :3] for p in poses])
+    S[:, :, :, 3] /= height
+    if soft.sum() > 60000:
+        soft = _pinched(V / height, T, W, S, soft)
     points, local = np.unique(T[soft[T].any(axis=1)], return_inverse=True)
     if not len(points):
         return 0
@@ -157,11 +189,6 @@ def ease(V, T, W, rig, names, height, movable):
     cols = np.argsort(-weights, axis=1)[:, :4]
     base = np.take_along_axis(weights, cols, axis=1)
     free = soft[points, None] & (base[:, 1:] > .0001)
-    sk = fit.Skeleton(rig)
-    bones = [sk.index[n] for n in names]
-    poses = list(fit.compound_poses(sk, rig)) + fit.practice(sk)
-    S = np.stack([sk.skinning(p)[bones, :3] for p in poses])
-    S[:, :, :, 3] /= height
     patches = list(_patches(P, T, weights, S, cols, free))
     if not patches:
         return 0

@@ -1422,25 +1422,28 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
             if mechanical:
                 plan["hinged"] = True
                 rep.add("Panels attached to mechanical hinges")
-    if is_humanoid and not mechanical and len(Vw) <= 60000:
-        from . import seams, surface
-        eased = surface.finish(W, rig, names, plan, ~stiff & ~plated & ~gown, height, max_influences)
-        if eased:
-            rep.add(f"{eased} points eased in combined bends")
+    if is_humanoid and not mechanical:
+        from . import folds, seams, surface
+        if len(Vw) <= 60000:
+            eased = surface.finish(W, rig, names, plan, ~stiff & ~plated & ~gown, height, max_influences)
+            if eased:
+                rep.add(f"{eased} points eased in combined bends")
         if edit is not None:
-            from . import folds
             patch = np.zeros(len(Vw), bool)
             protected = np.zeros(len(Vw), bool)
             for ob, off, count in parts:
                 rows = inv[off:off + count]
                 base = edit.base[ob.name]
                 if len(base) == count:
-                    patch[rows[np.abs(W[rows] - base).sum(1) > 1e-4]] = True
                     protected[rows[edit.paint[ob.name]]] = True
+                if len(base) == count and len(Vw) <= 60000:
+                    patch[rows[np.abs(W[rows] - base).sum(1) > 1e-4]] = True
                 else:
                     patch[rows] = True
-            folds.ease(Vw, Tw, W, rig, names, height, _rings(Tw, patch, 3) & ~protected & ~stiff & ~plated)
-        if not only_near:
+            if not patch.all():
+                patch = _rings(Tw, patch, 3)
+            folds.ease(Vw, Tw, W, rig, names, height, patch & ~protected & ~stiff & ~plated)
+        if not only_near and len(Vw) <= 60000:
             seams.fasten(Vw, Tw, W, rig, names, piece, height, ~plated & ~gown, max_influences, parts, inv)
     _trace("clean", W)
 
