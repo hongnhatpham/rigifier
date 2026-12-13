@@ -271,12 +271,12 @@ def scan(context, rig):
                     hit["joint"] = _joint(rig, Vector(origin[i]), pins)
                     hit["span"] = depth
                 lines.extend((d, line) for d, _, line, _ in clips)
-            if kind == "arms_up":
-                overlap = motion.head_overlap(context, rig, meshes)
+            if kind in ("arms_up", "reach"):
+                overlap = motion.arm_overlap(context, rig, meshes, chest=kind == "reach")
                 if overlap:
                     hit["overlap"] = "".join(sorted({name[-1] for name in overlap}))
                     if not hit["joint"]:
-                        hit["joint"] = "upperarm." + hit["overlap"][0]
+                        hit["joint"] = ("upperarm." if kind == "arms_up" else "forearm.") + hit["overlap"][0]
                     for a, b in overlap.values():
                         lines.append(((a - b).length, (a, b)))
                         hit["span"] = max(hit["span"], (a - b).length)

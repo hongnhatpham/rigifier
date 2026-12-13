@@ -694,7 +694,7 @@ def web_check(rig, meshes):
     """Webs, in numbers: in each hard test pose, the share of edges stretched past 2.5x their rest
     length (per mille) and the worst stretch. A web is a run of long stretched triangles."""
     ctx = bpy.context
-    keys, poses = motion.start(ctx, rig)
+    motion.hold(ctx, rig, "rest")
     hide = []
     for m in meshes:  # measure the cage: subdivision would only blur the numbers
         for md in m.modifiers:
@@ -717,15 +717,11 @@ def web_check(rig, meshes):
             m.evaluated_get(dg).to_mesh_clear()
         return np.concatenate(out) if out else np.zeros(0)
 
-    ctx.scene.frame_set(keys[0])
     ctx.view_layer.update()
     rest = np.maximum(edges_and_lengths(), 1e-9)
     res = {}
-    for f, kind in zip(keys, poses):
-        if kind == "rest":
-            continue
-        ctx.scene.frame_set(f)
-        ctx.view_layer.update()
+    for kind in ("arms_up", "reach", "squat", "twist"):
+        motion.hold(ctx, rig, kind)
         ratio = edges_and_lengths() / rest
         res[kind] = {"stretched_permille": round(float((ratio > 2.5).mean() * 1000), 2),
                      "worst": round(float(ratio.max()), 1)}

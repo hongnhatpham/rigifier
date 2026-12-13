@@ -26,6 +26,23 @@ def snapshot(rig):
 
 
 class TestPreview(unittest.TestCase):
+    def test_reach_clearance(self):
+        ctx = bpy.context
+        rig = next(o for o in ctx.scene.objects if pipeline.is_rig(o))
+        hands = [rig.pose.bones["hand." + s] for s in "LR"]
+        try:
+            motion.start(ctx, rig)
+            reach = motion.KEYS[motion.POSES.index("reach")]
+            for f in range(reach - 10, reach + 11):
+                ctx.scene.frame_set(f)
+                left, right = (p.head.lerp(p.tail, .5) for p in hands)
+                self.assertGreater(left.x - right.x, .1 * rig["rf_height"], f)
+            motion.hold(ctx, rig, "reach")
+            self.assertAlmostEqual(rig.pose.bones["c_forearm_fk.L"].rotation_euler.x,
+                                   np.deg2rad(-95), places=5)
+        finally:
+            motion.stop(ctx, rig)
+
     def test_clipping(self):
         ctx = bpy.context
         rig = next(o for o in ctx.scene.objects if pipeline.is_rig(o))
@@ -78,39 +95,48 @@ class TestPreview(unittest.TestCase):
                 bpy.data.meshes.remove(ob.data, do_unlink=True)
 
     def test_clear_headgear(self):
+        self.check_clearance("arms_up", "forearm.L", "head")
+
+    def test_clear_chest(self):
+        self.check_clearance("reach", "hand.L", "spine_03")
+
+    def check_clearance(self, pose, bone, parent):
         ctx = bpy.context
         rig = next(o for o in ctx.scene.objects if pipeline.is_rig(o))
-        motion.hold(ctx, rig, "arms_up")
-        arm = rig.pose.bones["forearm.L"]
+        motion.hold(ctx, rig, pose)
+        arm = rig.pose.bones[bone]
         target = arm.head.lerp(arm.tail, .5)
         motion.stop(ctx, rig)
-        me = bpy.data.meshes.new("Helmet")
+        me = bpy.data.meshes.new("Pad")
         bm = bmesh.new()
-        bmesh.ops.create_cube(bm, size=.13 * rig["rf_height"], matrix=Matrix.Translation(target))
+        size = .13 if pose == "arms_up" else .046
+        bmesh.ops.create_cube(bm, size=size * rig["rf_height"], matrix=Matrix.Translation(target))
         bm.to_mesh(me)
         bm.free()
-        ob = bpy.data.objects.new("Helmet", me)
+        ob = bpy.data.objects.new("Pad", me)
         ctx.scene.collection.objects.link(ob)
         ob.matrix_world = rig.matrix_world
-        ob.vertex_groups.new(name="head").add(list(range(8)), 1., "REPLACE")
+        ob.vertex_groups.new(name=parent).add(list(range(8)), 1., "REPLACE")
         ob.modifiers.new("Rig", "ARMATURE").object = rig
         try:
             ctx.view_layer.update()
             skin_check.scan(ctx, rig)
-            hit = rig[motion.STATE]["checks"]["arms_up"]
+            hit = rig[motion.STATE]["checks"][pose]
             self.assertEqual(hit.get("overlap"), "L")
             self.assertGreaterEqual(len(hit["lines"]), 6)
             motion.stop(ctx, rig)
             for hidden in (False, True):
                 ob.hide_set(hidden)
                 motion.start(ctx, rig)
-                ctx.scene.frame_set(14)
+                ctx.scene.frame_set(motion.KEYS[motion.POSES.index(pose)])
                 center = arm.head.lerp(arm.tail, .5)
-                if hidden:
+                if hidden and pose == "arms_up":
                     self.assertLess((center - target).length, .0001)
                 else:
                     self.assertGreater((center - target).length, .1 * rig["rf_height"])
                 motion.stop(ctx, rig)
+            skin_check.scan(ctx, rig)
+            self.assertFalse(rig[motion.STATE]["checks"][pose].get("overlap"))
         finally:
             motion.stop(ctx, rig)
             bpy.data.meshes.remove(me, do_unlink=True)

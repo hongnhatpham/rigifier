@@ -48,21 +48,23 @@ def _pose(rig, kind, *, wide=False):
     elif kind == "reach":
         for s, sign in SIDES:
             a = _below_horizon(rig, f"upperarm.{s}")
-            drop, sweep, bend = (0, 75, 95)
+            drop, sweep, bend = 0, 75, 95
+            turn, flex, thumb, curl = 80, 30, 30, 75
             if wide:
-                drop, sweep, bend = (12, 55, 46) if s == "L" else (18, 35, 73)
+                drop, sweep, bend = (12, 66, 24) if s == "L" else (27, 34, 67)
+                turn, flex = -60, 10
+                thumb, curl = (7, 18) if s == "L" else (27, 68)
             lift = _local(rig, f"upperarm.{s}", (0, -sign, 0), a - math.radians(drop))
             swing = _local(rig, f"upperarm.{s}", (0, 0, 1), -sign * math.radians(sweep))
             out[f"c_upperarm_fk.{s}"] = ("rot", swing @ lift)
             out[f"c_forearm_fk.{s}"] = ("rot", Quaternion((1, 0, 0), -math.radians(bend)))
-            # Flex the wrist and turn it 80 degrees, the turn that pinches a forearm without twist bones.
-            out[f"c_hand_fk.{s}"] = ("rot", Quaternion((0, 1, 0), sign * math.radians(80))
-                                     @ Quaternion((1, 0, 0), math.radians(30)))
+            out[f"c_hand_fk.{s}"] = ("rot", Quaternion((0, 1, 0), sign * math.radians(turn))
+                                     @ Quaternion((1, 0, 0), math.radians(flex)))
             for f in FINGER_BONES:
                 for i in (1, 2, 3):
                     n = f"c_{f}_0{i}.{s}"
                     if n in pb:
-                        ang = -math.radians(30 if f == "thumb" else 75)
+                        ang = -math.radians(thumb if f == "thumb" else curl)
                         out[n] = ("rot", Quaternion((1, 0, 0), ang))
     elif kind == "squat":
         out["c_hips"] = ("loc", Vector((0, -0.32 * leg_len, 0)))
@@ -201,10 +203,11 @@ def _set_pose(rig, kind, values):
     rig.update_tag()
 
 
-def head_overlap(context, rig, meshes):
-    """Find raised hands and forearms enclosed by the head or headgear."""
+def arm_overlap(context, rig, meshes, *, chest=False):
+    """Find hands and forearms enclosed by the headgear or chest in a deep bend."""
     bones = rig.pose.bones
-    if "neck" not in bones or "head" not in bones:
+    centre = bones.get("spine_03" if chest else "head")
+    if centre is None or "neck" not in bones:
         return {}
     height = float(rig["rf_height"])
     neck = bones["neck"]
@@ -216,8 +219,9 @@ def head_overlap(context, rig, meshes):
                 continue
             point = bone.head.lerp(bone.tail, .5)
             rest = bone.bone.head_local.lerp(bone.bone.tail_local, .5)
-            if (point.z >= neck.head.z and (point - bones["head"].head).length < .4 * height
-                    and (point - rest).length > .09 * height):
+            near = ((point - centre.head).length < .22 * height if chest else
+                    point.z >= neck.head.z and (point - centre.head).length < .4 * height)
+            if near and (point - rest).length > .09 * height:
                 probes[bone.name] = point, rest
     if not probes:
         return {}
@@ -236,17 +240,21 @@ def head_overlap(context, rig, meshes):
             if name in found or not all(a < x < b for a, x, b in zip(lo, end, hi)):
                 continue
             # Trace inward from the six faces and eight corners to ignore the arm's own skin.
-            covered = 0
+            covered = local = 0
             for ray in _RAYS:
                 offset = inv.to_3x3() @ ray * (1.8 * height)
                 hit, pos, _, face = ev.ray_cast(end + offset, -offset, distance=offset.length)
                 if not hit or not 0 <= face < len(ob.data.polygons):
                     continue
                 origin = fwd @ ob.data.polygons[face].center
-                if (origin.z >= neck.bone.head_local.z - .015 * height and
-                        (origin - rest).length > .11 * height and (point - fwd @ pos).length > .002 * height):
-                    covered += 1
-            if covered >= 12:
+                if (origin - rest).length <= .11 * height or (point - fwd @ pos).length <= .002 * height:
+                    continue
+                covered += 1
+                if chest:
+                    local += (origin - centre.bone.head_local).length < .23 * height
+                else:
+                    local += origin.z >= neck.bone.head_local.z - .015 * height
+            if covered >= 12 and local >= (10 if chest else 12):
                 found[name] = (bones[name].head.copy(), bones[name].tail.copy())
     return found
 
@@ -263,8 +271,8 @@ def start(context, rig):
     try:
         _set_pose(rig, "arms_up", _pose(rig, "arms_up"))
         context.view_layer.update()
-        wide = bool(head_overlap(context, rig, skinned_meshes(rig)))
-        poses = [_pose(rig, k, wide=wide) for k in POSES]
+        helmet = bool(arm_overlap(context, rig, skinned_meshes(rig)))
+        poses = [_pose(rig, k, wide=helmet or k == "reach") for k in POSES]
         clip = bpy.data.actions.new(ACTION)
         clip[STATE] = clip.name
         rig[STATE]["clip"] = clip

@@ -881,7 +881,8 @@ def _check_box(layout, rig):
         box.label(text=f'{hit["checked"]} meshes checked, {hit["skipped"]} skipped', icon="INFO")
     if hit.get("overlap"):
         arm = {"L": "Left arm overlaps", "R": "Right arm overlaps", "LR": "Arms overlap"}[hit["overlap"]]
-        box.label(text=f"{arm} the head", icon="ERROR")
+        target = "chest" if state["pose_name"] == "reach" else "head"
+        box.label(text=f"{arm} the {target}", icon="ERROR")
     if hit.get("primary_clip"):
         box.label(text=f'{skin_check.joint_label(hit["joint"])}   Possible clipping', icon="ERROR")
     elif hit.get("primary_gap"):
