@@ -9,6 +9,7 @@ import bmesh
 import numpy as np
 from mathutils import Vector
 
+from dev import DATA
 from rigifier import parts, pipeline, skin
 
 
@@ -100,6 +101,26 @@ class TestEditing(unittest.TestCase):
         self.assertTrue((skin._read(body, names) != W).any())
         knee(rig, start)
         np.testing.assert_array_equal(skin._read(body, names), W)
+
+    def test_layer_names(self):
+        path = Path(DATA) / "tnc" / "tnc_bk.blend"
+        bpy.ops.wm.open_mainfile(filepath=str(path), load_ui=False)
+        meshes = [o for o in bpy.context.scene.objects if o.type == "MESH" and o.visible_get()]
+        rig, _ = pipeline.rig_character(bpy.context, meshes)
+        names, _ = skin.deform_columns(rig)
+        target = rig.data.bones["shin.L"].head_local + Vector((0, 0, .02 * rig["rf_height"]))
+        knee(rig, target)
+        for i, ob in enumerate(meshes):
+            ob.name = f"Piece {len(meshes) - i:03}"
+        before = {o.name: skin._read(o, names) for o in meshes}
+        with tempfile.TemporaryDirectory() as d:
+            saved = str(Path(d) / "renamed.blend")
+            bpy.ops.wm.save_as_mainfile(filepath=saved)
+            bpy.ops.wm.open_mainfile(filepath=saved, load_ui=False)
+            rig, _ = character()
+            knee(rig, target)
+            for name, weights in before.items():
+                np.testing.assert_array_equal(skin._read(bpy.data.objects[name], names), weights)
 
     def test_parts(self):
         rig, body = character()

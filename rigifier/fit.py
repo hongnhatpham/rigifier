@@ -345,8 +345,12 @@ def checks(sk):
 
 
 def _edges(T):
-    e = np.sort(np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]), 1)
-    return np.unique(e, axis=0)
+    if not len(T):
+        return np.empty((0, 2), np.int64)
+    n = int(T.max()) + 1
+    a, b = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]]).T
+    ids = np.minimum(a, b).astype(np.int64) * n + np.maximum(a, b)
+    return np.column_stack(np.divmod(np.unique(ids), n))
 
 
 def _cot_weights(V, T, e, n):
@@ -761,6 +765,25 @@ def compound_poses(sk, rig):
             yield mirrored
 
 
+def _strained(S, V, W, edges, moved, lengths, tear, min_len):
+    """Bound temporary memory independently of sculpt density and number of bones."""
+    changed = np.flatnonzero(moved[edges[:, 0]] | moved[edges[:, 1]])
+    bad = []
+    for start in range(0, len(changed), 50000):
+        batch = changed[start:start + 50000]
+        e = edges[batch]
+        use = np.abs(W[e[:, 0]] - W[e[:, 1]]).sum(1) > 1e-3
+        if not use.any():
+            continue
+        e = e[use]
+        pts, loc = np.unique(e, return_inverse=True)
+        X = _carried(S, V[pts], W[pts])
+        a, b = loc.reshape(-1, 2).T
+        far = np.linalg.norm(X[:, a] - X[:, b], axis=2).max(0)
+        bad.append(e[(far > tear * lengths[batch[use]]) & (far > min_len)])
+    return np.concatenate(bad) if bad else edges[:0]
+
+
 def untear(V, T, W, rig, names, mask, extra_poses=(), max_influences=None, ignore_collapse=None,
            tear=TEAR, allow_collapse=False, min_len=0.0, final=False):
     """Ease weight jumps that would tear, in place, on the points in `mask`: wherever an edge
@@ -787,19 +810,7 @@ def untear(V, T, W, rig, names, mask, extra_poses=(), max_influences=None, ignor
     eased = np.zeros(len(V), bool)
     moved = np.ones(len(V), bool)  # only edges at points that just moved can change
     for _ in range(EASE_ROUNDS):
-        act = moved[e[:, 0]] | moved[e[:, 1]]
-        act[act] = np.abs(W[e[act, 0]] - W[e[act, 1]]).sum(1) > 1e-3  # equal weights never stretch an edge
-        if not act.any():
-            break
-        ea = e[act]
-        pts, loc = np.unique(ea, return_inverse=True)
-        X = _carried(S, V[pts], W[pts])
-        loc = loc.reshape(-1, 2)
-        far = np.linalg.norm(X[:, loc[:, 0]] - X[:, loc[:, 1]], axis=2).max(0)
-        bad_m = far > tear * L0[act]
-        if min_len > 0.0:
-            bad_m &= far > min_len
-        bad = ea[bad_m]
+        bad = _strained(S, V, W, e, moved, L0, tear, min_len)
         if not len(bad):
             break
         src, dst = np.r_[bad[:, 0], bad[:, 1]], np.r_[bad[:, 1], bad[:, 0]]

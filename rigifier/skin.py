@@ -17,6 +17,7 @@ and small scales. This wraps it:
 
 from __future__ import annotations
 
+import hashlib
 import time
 
 import bpy
@@ -823,7 +824,7 @@ def _follow(W, V, T, layers, Vb, Tb, Wb):
 # --- main --------------------------------------------------------------------------------------
 
 
-_MESH_CACHE = {}  # (mesh_key, height_round) -> cached welded mesh + pieces + bvh + light copy
+_MESH_CACHE = {}
 
 
 def analyse(context, rig, objects, names, height, rep, frozen_plan=None):
@@ -835,11 +836,6 @@ def analyse(context, rig, objects, names, height, rep, frozen_plan=None):
     the discrete choices (`holders`, `layers`, `coarse`) stay frozen across small/moderate repins
     so moving a joint a few percent never flips a piece between body, clothing, and loose."""
     dg = context.evaluated_depsgraph_get()
-    for ob in objects:
-        for m in ob.modifiers:
-            if m.type == "ARMATURE" and m.object == rig:
-                m.show_viewport = False
-
     parts, Vs, Ts, offset = [], [], [], 0
     for ob in objects:
         V, T = _evaluated(ob, dg)
@@ -854,10 +850,12 @@ def analyse(context, rig, objects, names, height, rep, frozen_plan=None):
     if not Vs:
         return None
 
-    mkey = mesh_key([pt[0] for pt in parts])
-    order_key = tuple((ob.name, count) for ob, _, count in parts)
-    xform_key = tuple(round(float(x), 5) for ob, _, _ in parts for row in ob.matrix_world for x in row)
-    cache_key = (order_key, mkey, xform_key, round(height, 4))
+    meshes = [ob for ob, _, _ in parts]
+    geometry = hashlib.blake2b(digest_size=16)
+    for V, T in zip(Vs, Ts):
+        geometry.update(np.ascontiguousarray(V))
+        geometry.update(np.ascontiguousarray(T))
+    cache_key = (geometry.digest(), tuple((len(V), len(T)) for V, T in zip(Vs, Ts)), height)
     cached = _MESH_CACHE.get(cache_key)
     if cached is not None:
         Vall, Tall, tri_obj, Vw, Tw, inv, piece, tri_piece, pieces, bvh = cached
@@ -885,7 +883,7 @@ def analyse(context, rig, objects, names, height, rep, frozen_plan=None):
 
     use_frozen = (
         isinstance(frozen_plan, dict)
-        and frozen_plan.get("mesh_key") == mkey
+        and mesh_matches(meshes, frozen_plan.get("mesh_key"))
         and int(frozen_plan.get("n_pieces", -1)) == len(pieces)
     )
     if use_frozen:
@@ -927,7 +925,7 @@ def analyse(context, rig, objects, names, height, rep, frozen_plan=None):
     if not use_frozen:
         import json as _json
         rig["rf_skin_plan"] = _json.dumps({
-            "mesh_key": mkey,
+            "mesh_key": mesh_key(meshes),
             "n_pieces": int(len(pieces)),
             "holders": sorted(int(x) for x in holders),
             "layers": sorted(int(x) for x in layers),
@@ -1596,7 +1594,7 @@ def _regions_fresh(rig, objects):
     if not regions:
         return False
     keys = list(regions.keys())
-    return (rig.get("rf_regions_key") == mesh_key(objects)
+    return (mesh_matches(objects, rig.get("rf_regions_key"))
             and not (any(k.startswith("arm.") for k in keys) and not any(k.startswith("body") for k in keys)))
 
 
@@ -1736,7 +1734,25 @@ ARM_BONES = ("upperarm", "forearm", "forearm_twist", "upperarm_swing", "upperarm
 
 
 def mesh_key(objects):
-    """A fingerprint of the meshes' vertices, to tell when marks saved on the rig are stale."""
+    """The order, shape and topology that the saved surface marks refer to."""
+    digest = hashlib.blake2b(digest_size=16)
+    for ob in objects:
+        co = np.empty(len(ob.data.vertices) * 3, np.float32)
+        loops = np.empty(len(ob.data.loops), np.int32)
+        ob.data.vertices.foreach_get("co", co)
+        ob.data.loops.foreach_get("vertex_index", loops)
+        digest.update(np.array([len(co), len(loops)], "<u8"))
+        digest.update(co)
+        digest.update(loops)
+    return digest.hexdigest()
+
+
+def mesh_matches(objects, key):
+    if not isinstance(key, str):
+        return False
+    if ":" not in key:
+        return key == mesh_key(objects)
+    # Files from 0.6 store a vertex count and a sum of coordinates.
     total = 0.0
     count = 0
     for ob in sorted(objects, key=lambda o: o.name):
@@ -1744,7 +1760,7 @@ def mesh_key(objects):
         ob.data.vertices.foreach_get("co", co)
         total += float(np.round(co.sum(), 3))
         count += len(ob.data.vertices)
-    return f"{count}:{total:.3f}"
+    return key == f"{count}:{total:.3f}"
 
 
 def region_labels(P, T, rig, height):

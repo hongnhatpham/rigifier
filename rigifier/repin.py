@@ -158,10 +158,13 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
     mw_rig = np.array(rig.matrix_world)
     idx = {nm: i for i, nm in enumerate(names)}
 
+    if bind.JOINTS not in rig:
+        # Legacy one-click rigs used view-layer order, without recording the order in the file.
+        order = {ob: i for i, ob in enumerate(context.view_layer.objects)}
+        objects = sorted(objects, key=lambda ob: order.get(ob, len(order)))
     current = old_W
     edit = bind.Edit(rig, objects, names, old_jpos, current)
     old_jpos, old_W = edit.joints, edit.base
-    mkey = skin.mesh_key([ob for ob in objects if len(ob.data.vertices)])
 
     def finish(lines):
         edit.record(objects, names)
@@ -277,7 +280,8 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
 
     layer_mask = np.zeros(len(Vw), dtype=bool)
     body_mask = np.zeros(len(Vw), dtype=bool)
-    if parsed_plan.get("mesh_key") == mkey and parsed_plan.get("n_pieces") == len(np.unique(piece)):
+    if (parsed_plan.get("n_pieces") == len(np.unique(piece))
+            and skin.mesh_matches([ob for ob in objects if len(ob.data.vertices)], parsed_plan.get("mesh_key"))):
         layers = set(parsed_plan.get("layers", ()))
         holders = set(parsed_plan.get("holders", ())) - layers
         if layers and holders:
@@ -455,32 +459,19 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
                     W[ro] = Wo
                     capped_verts[ro] = True
         lining_mask = None
-        if moved_band.any() or capped_verts.any():
-            if len(Vw) <= 60000:
-                lining_mask = skin._linings(Vw, Tw, segs_now, H)
-                if not lining_mask.any():
-                    lining_mask = None
-                ease_zone = skin._rings(Tw, (moved_band | capped_verts) & active_mask, 6) & active_mask
-                if ease_zone.any():
-                    fit.untear(Vw, Tw, W, rig, names, ease_zone, ignore_collapse=lining_mask)
-                if moved_hips and "thigh.L" in idx and "thigh.R" in idx:
-                    hip_z = 0.5 * (new_h[idx["thigh.L"], 2] + new_h[idx["thigh.R"], 2])
-                    lower_m = ease_zone & (Vw[:, 2] < hip_z + 0.01 * H)
-                    if lower_m.any():
-                        fit.untear(Vw, Tw, W, rig, names, lower_m, extra_poses=_repin_extra_poses,
-                                   ignore_collapse=lining_mask)
-            else:
-                # Localized submesh untear around moved joints for dense >60k sculpts
-                zone = skin._rings(Tw, (moved_band | capped_verts) & active_mask, 4)
-                tz = Tw[zone[Tw].all(1)]
-                if len(tz):
-                    sub_v = np.unique(tz)
-                    if len(sub_v) <= 60000:
-                        loc = np.full(len(Vw), -1, dtype=np.int64)
-                        loc[sub_v] = np.arange(len(sub_v))
-                        Ws = W[sub_v].copy()
-                        fit.untear(Vw[sub_v], loc[tz], Ws, rig, names, active_mask[sub_v])
-                        W[sub_v] = Ws
+        if len(Vw) <= 60000 and (moved_band.any() or capped_verts.any()):
+            lining_mask = skin._linings(Vw, Tw, segs_now, H)
+            if not lining_mask.any():
+                lining_mask = None
+            ease_zone = skin._rings(Tw, (moved_band | capped_verts) & active_mask, 6) & active_mask
+            if ease_zone.any():
+                fit.untear(Vw, Tw, W, rig, names, ease_zone, ignore_collapse=lining_mask)
+            if moved_hips and "thigh.L" in idx and "thigh.R" in idx:
+                hip_z = 0.5 * (new_h[idx["thigh.L"], 2] + new_h[idx["thigh.R"], 2])
+                lower_m = ease_zone & (Vw[:, 2] < hip_z + 0.01 * H)
+                if lower_m.any():
+                    fit.untear(Vw, Tw, W, rig, names, lower_m, extra_poses=_repin_extra_poses,
+                               ignore_collapse=lining_mask)
         _sync_layers()
         if layer_mask.any() and moved_hips and len(Vw) <= 60000 and "thigh.L" in idx and "thigh.R" in idx:
             hip_z = 0.5 * (new_h[idx["thigh.L"], 2] + new_h[idx["thigh.R"], 2])
@@ -530,10 +521,10 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
                     skin._share_twins(W, Vw, piece, 1e-4 * H, names)
                     limit()
 
-    if is_humanoid and len(Vw) <= 60000:
+    if is_humanoid:
         changed = np.abs(W - W_base_w).sum(1) > 1e-5
         if changed.any():
-            zone = skin._rings(Tw, changed, 5, edges) & ~stiff
+            zone = skin._rings(Tw, changed, 6, edges) & ~stiff
             fit.untear(Vw, Tw, W, rig, names, zone, tear=2.82, min_len=0.0036 * H,
                        max_influences=max_influences, allow_collapse=True, final=True)
             limit()

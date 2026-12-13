@@ -39,19 +39,29 @@ def _unpack(W, data):
     W.ravel()[ids] = values
 
 
-def _store(ob, names, W, painted):
-    data = {"key": _key(ob, names), "base": _pack(W)}
+def _store(ob, names, W, painted, order):
+    data = {"key": _key(ob, names), "base": _pack(W), "order": order}
     if painted is not None and painted.any():
         data["paint"] = np.flatnonzero(painted).astype("<u4").tobytes()
     ob[WEIGHTS] = data
+
+
+def ordered(objects):
+    """The saved layer and plate IDs refer to pieces in the original solve order."""
+    def order(ob):
+        data = ob.get(WEIGHTS)
+        value = data.get("order") if hasattr(data, "get") else None
+        return value if isinstance(value, int) else len(objects)
+
+    return sorted(objects, key=order)
 
 
 def remember(rig, objects, names, paint=None):
     """Start a new bind after rigging, Re-skin or changing the modules."""
     rig[JOINTS] = {b.name: [*b.head_local, *b.tail_local] for b in rig.data.bones if b.use_deform}
     rig[COLUMNS] = json.dumps(names)
-    for ob in objects:
-        _store(ob, names, skin._read(ob, names), paint.get(ob.name) if paint else None)
+    for i, ob in enumerate(objects):
+        _store(ob, names, skin._read(ob, names), paint.get(ob.name) if paint else None, i)
     rig.pop("rf_w_digest", None)
 
 
@@ -115,7 +125,7 @@ class Edit:
         self.base = {}
         self.paint = {}
         self.kept = []
-        for ob in objects:
+        for i, ob in enumerate(objects):
             W = current[ob.name]
             try:
                 base, painted = _snapshot(ob, names, W)
@@ -124,7 +134,7 @@ class Edit:
                 painted = W.any(1) if protect else (np.abs(W * 1000 - np.rint(W * 1000)) > 0.0001).any(1)
                 if protect and painted.any():
                     self.kept.append(ob.name)
-                _store(ob, names, W, painted)
+                _store(ob, names, W, painted, i)
             self.base[ob.name] = base
             self.paint[ob.name] = painted
 

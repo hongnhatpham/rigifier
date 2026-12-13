@@ -10,7 +10,7 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 
-from . import controls, detect, motion, parts, skeleton, skin
+from . import bind, controls, detect, motion, parts, skeleton, skin
 
 MARK = "rigifier"
 
@@ -35,7 +35,8 @@ def _is_aux(o):
 
 
 def skinned_meshes(rig):
-    return [o for o in bpy.data.objects if o.type == "MESH" and not _is_aux(o) and rig_of(o) == rig]
+    meshes = [o for o in bpy.data.objects if o.type == "MESH" and not _is_aux(o) and rig_of(o) == rig]
+    return bind.ordered(meshes)
 
 
 def _box(o):
@@ -224,6 +225,12 @@ def rig_character(context, objects, fingers=True, max_influences=4):
         home = next((c for c in objects[0].users_collection
                      if c != context.scene.collection and _included(context.view_layer, c)), None)
         (home or context.scene.collection).objects.link(rig)
+        # Blender mirrors edit bones about local X=0, including characters away from the origin.
+        offset = np.array([joints["hips"][0], 0.0, 0.0])
+        rig.location.x = float(offset[0])
+        joints = {k: v if k.startswith("_") else v - offset for k, v in joints.items()}
+        if info.get("regions"):
+            info["regions"] = {k: v - offset for k, v in info["regions"].items()}
     rig[MARK] = 1
     rig["rf_height"] = float(info["height"])
     rig["rf_floor"] = float(V[:, 2].min())
@@ -340,8 +347,7 @@ def edit_joints(context, rig):
     for c in rig.data.collections:
         c.is_visible = c.name == "Deform"
     pelvis = rig.data.bones.get("pelvis")
-    # Blender mirrors across the armature origin, even on a character modelled off-centre.
-    rig.data.use_mirror_x = pelvis is None or abs(pelvis.head_local.x) < 0.005 * rig["rf_height"]
+    rig.data.use_mirror_x = pelvis is None or abs(pelvis.head_local.x) < 0.00005 * rig["rf_height"]
     rig.data.display_type = "OCTAHEDRAL" if rig.get("rf_kind") else "STICK"
     bpy.ops.object.mode_set(mode="EDIT")
     bpy.ops.armature.select_all(action="DESELECT")
