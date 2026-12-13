@@ -248,10 +248,11 @@ def export(context, rig, engine, filepath, animations=True, profile="AUTO"):
     actions = rig_actions(rig) if animations else []
     morphs = any(ob.data.shape_keys for ob in meshes)
     fold = prof == "HUMANOID" and engine in ("UNITY", "GODOT")
-    with _selection(context, rig, meshes), _clip_tracks(rig, actions, glb=engine == "GODOT"):
+    with _selection(context, rig, meshes), _clip_tracks(rig, actions):
         with (_export_meshes(context, rig, meshes, fold, morphs, engine) as skipped,
-              _shape_tracks(rig, meshes, animations, engine) as shapes,
-              _warm_sim_caches(context, rig, actions, _sim_proxies(rig)), _Renamed(rig, engine, profile=prof)):
+              _warm_sim_caches(context, rig, actions, _sim_proxies(rig)),
+              _takes(rig, meshes, animations, engine) as (clips, excluded),
+              _Renamed(rig, engine, profile=prof)):
             if engine in ("UNITY", "UNREAL"):
                 bpy.ops.export_scene.fbx(
                     filepath=filepath,
@@ -268,7 +269,7 @@ def export(context, rig, engine, filepath, animations=True, profile="AUTO"):
                     primary_bone_axis="Y",
                     secondary_bone_axis="X",
                     armature_nodetype="NULL",
-                    bake_anim=bool(actions or shapes),
+                    bake_anim=bool(clips),
                     bake_anim_use_all_bones=True,
                     bake_anim_use_nla_strips=True,
                     bake_anim_use_all_actions=False,
@@ -287,7 +288,7 @@ def export(context, rig, engine, filepath, animations=True, profile="AUTO"):
                     export_skins=True,
                     export_def_bones=True,
                     export_influence_nb=int(rig.get("rf_max_weights", 4)),
-                    export_animations=bool(actions or shapes),
+                    export_animations=bool(clips),
                     export_animation_mode="NLA_TRACKS",
                     export_force_sampling=True,
                     export_rest_position_armature=True,
@@ -296,9 +297,8 @@ def export(context, rig, engine, filepath, animations=True, profile="AUTO"):
                     props = bpy.ops.export_scene.gltf.get_rna_type().properties
                     if "export_draco_mesh_compression_enable" in props:
                         gltf_kw["export_draco_mesh_compression_enable"] = False
-                _gltf_in_metres(context, filepath, lambda: bpy.ops.export_scene.gltf(**gltf_kw))
+                clips = _gltf_in_metres(context, filepath, lambda: bpy.ops.export_scene.gltf(**gltf_kw), excluded)
     n_bones = sum(1 for b in rig.data.bones if b.use_deform)
-    clips = len(actions) or int(shapes)
     lines = [f"Exported to {filepath}", f"{os.path.basename(filepath)}: {n_bones} bones, {clips} clip(s)"]
     if skipped:
         lines.append(f"Shape keys kept. Skipped modifiers on {len(skipped)} mesh(es).")
@@ -306,44 +306,55 @@ def export(context, rig, engine, filepath, animations=True, profile="AUTO"):
     return lines
 
 
-def _scale_glb_in_place(filepath, k):
+def _scale_glb_in_place(filepath, k, excluded=()):
     """Bake uniform unit scale `k` directly into a written GLB's mesh vertex positions, morph target
     positions (including sparse accessors), node translations, skin inverseBindMatrices translations,
     and animation translation keyframe buffers using vectorized NumPy views — leaving every node's
     scale at [1, 1, 1] so game engines run physics and root motion directly in metres."""
     import json
     import struct
+
+    with open(filepath, "rb") as f:
+        header = f.read(20)
+        if len(header) != 20 or header[:4] != b"glTF":
+            raise RuntimeError("Blender did not produce a GLB file")
+        magic, version, _, length, _ = struct.unpack("<4sIII4s", header)
+        gltf = json.loads(f.read(length))
+        clips = gltf.get("animations", [])
+        kept = [a for a in clips if a.get("name") not in excluded]
+        scale = abs(k - 1.) > 1e-9
+        if not scale and len(kept) == len(clips):
+            return len(clips)
+        binary = bytearray(f.read())
+    if kept:
+        gltf["animations"] = kept
+    else:
+        gltf.pop("animations", None)
+    if scale:
+        _scale_buffers(gltf, memoryview(binary)[8:], k)
+    data = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
+    data += b" " * (-len(data) % 4)
+    with open(filepath, "wb") as f:
+        f.write(struct.pack("<4sIII4s", magic, version, 20 + len(data) + len(binary), len(data), b"JSON"))
+        f.write(data)
+        f.write(binary)
+    return len(kept)
+
+
+def _scale_buffers(gltf, bin_buf, k):
     import numpy as np
     from numpy.lib.stride_tricks import as_strided
 
-    with open(filepath, "rb") as f:
-        data = f.read()
-    if len(data) < 20 or data[:4] != b"glTF":
-        return
-    magic, version, _ = struct.unpack_from("<4sII", data, 0)
-    pos = 12
-    jlen, _ = struct.unpack_from("<I4s", data, pos)
-    pos += 8
-    gltf = json.loads(data[pos : pos + jlen].decode("utf-8"))
-    pos += jlen
     exts_req = set(gltf.get("extensionsRequired", [])) | set(gltf.get("extensionsUsed", []))
     unsupported = exts_req & {"KHR_draco_mesh_compression", "KHR_mesh_quantization", "EXT_meshopt_compression"}
     if unsupported:
         raise RuntimeError(f"Cannot bake unit scale into compressed/quantized GLB ({', '.join(sorted(unsupported))})")
-    bin_buf = bytearray()
-    has_bin = False
-    if pos + 8 <= len(data):
-        blen, btype = struct.unpack_from("<I4s", data, pos)
-        if btype == b"BIN\x00":
-            has_bin = True
-            bin_buf = bytearray(data[pos + 8 : pos + 8 + blen])
-
     accessors = gltf.get("accessors", [])
     bviews = gltf.get("bufferViews", [])
-    raw_u8 = np.frombuffer(bin_buf, dtype=np.uint8) if has_bin else None
+    raw_u8 = np.frombuffer(bin_buf, dtype=np.uint8)
 
     def _scale_buffer_slice(bv_idx, byte_off, count, kind):
-        if bv_idx is None or raw_u8 is None or count <= 0:
+        if bv_idx is None or count <= 0:
             return
         bv = bviews[bv_idx]
         base = bv.get("byteOffset", 0) + byte_off
@@ -359,7 +370,7 @@ def _scale_glb_in_place(filepath, k):
             arr *= k
 
     def _scale_accessor(acc_idx, kind):
-        if acc_idx is None or not has_bin:
+        if acc_idx is None or not bin_buf:
             return
         acc = accessors[acc_idx]
         if acc.get("componentType") != 5126:  # FLOAT32
@@ -414,32 +425,15 @@ def _scale_glb_in_place(filepath, k):
                     _scale_accessor(out_acc, "VEC3")
                     scaled_vec3.add(out_acc)
 
-    del raw_u8
-    jbytes = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
-    jpad = (-len(jbytes)) % 4
-    jbytes += b" " * jpad
-    bpad = (-len(bin_buf)) % 4
-    if has_bin and bpad:
-        bin_buf += b"\x00" * bpad
-    new_total = 12 + 8 + len(jbytes) + ((8 + len(bin_buf)) if has_bin else 0)
-    with open(filepath, "wb") as f:
-        f.write(struct.pack("<4sII", magic, version, new_total))
-        f.write(struct.pack("<I4s", len(jbytes), b"JSON"))
-        f.write(jbytes)
-        if has_bin:
-            f.write(struct.pack("<I4s", len(bin_buf), b"BIN\x00"))
-            f.write(bin_buf)
 
-
-def _gltf_in_metres(context, filepath, write):
+def _gltf_in_metres(context, filepath, write, excluded):
     """glTF is in metres, and Blender's exporter ignores the scene's unit scale: a character modelled
     in centimetres reached Godot 100 times too big (FBX converts it). Export at native scale so all
     live Blender constraints/hooks/Spline-IK evaluate identically, then bake `scale_length` cleanly
     into the GLB geometry, bone rest translations, inverseBindMatrices and translation keyframes."""
     k = float(context.scene.unit_settings.scale_length)
     write()
-    if abs(k - 1.0) > 1e-9 and os.path.exists(filepath):
-        _scale_glb_in_place(filepath, k)
+    return _scale_glb_in_place(filepath, k, excluded)
 
 
 def _group(ob, name):
@@ -468,6 +462,8 @@ def _selection(context, rig, meshes):
         bpy.ops.object.mode_set(mode="OBJECT")
     frame, subframe = scene.frame_current, scene.frame_subframe
     pose = motion.capture_pose(rig)
+    shapes = [(block, block.value) for ob in meshes if ob.data.shape_keys
+              for block in ob.data.shape_keys.key_blocks]
     hidden = [o for o in objects if o.hide_get()]
     selected = list(context.selected_objects)
     active = layer.objects.active
@@ -485,6 +481,9 @@ def _selection(context, rig, meshes):
     finally:
         scene.frame_set(frame, subframe=subframe)
         motion.restore_pose(rig, pose)
+        for block, value in shapes:
+            if block.value != value:
+                block.value = value
         for o in objects:
             o.select_set(False)
         for o in hidden:
@@ -649,6 +648,7 @@ def rig_actions(rig):
     """This rig's clips: the one it plays, the ones on its (unmuted) NLA, and stored clips that were
     keyed on it. Clips made for another character stay out even when bone names match."""
     mine = _used_by(rig)
+    tracked = {s.action for tr in rig.animation_data.nla_tracks for s in tr.strips} if rig.animation_data else set()
     others = set()
     for ob in bpy.data.objects:
         if ob.type == "ARMATURE" and ob != rig:
@@ -656,7 +656,7 @@ def rig_actions(rig):
     names = {b.name for b in rig.data.bones}
     slotted = any(hasattr(a, "slots") for a in bpy.data.actions)
     for act in bpy.data.actions:
-        if act in mine or act in others or motion.is_test_action(act):
+        if act in mine or act in tracked or act in others or motion.is_test_action(act):
             continue
         if slotted:
             claimed = any(_made_for(act, ob) for ob in bpy.data.objects if ob.type == "ARMATURE" and ob != rig)
@@ -670,50 +670,110 @@ def rig_actions(rig):
     return sorted((a for a in mine if not motion.is_test_action(a)), key=lambda a: a.name)
 
 
+def _playing(tr):
+    return not tr.mute and any(not s.mute and s.action for s in tr.strips)
+
+
 @contextmanager
-def _shape_tracks(rig, meshes, animations, engine):
-    """The glTF exporter samples shape keys by NLA track name, including active clips."""
+def _takes(rig, meshes, animations, engine):
+    """Pair expressions and body movement by track name, including active actions."""
+    if not animations:
+        yield 0, set()
+        return
     with ExitStack() as stack:
-        spans = []
-        if animations:
-            tracks = [tr.name for tr in rig.animation_data.nla_tracks if tr.strips and not tr.mute]
-            for keys in {ob.data.shape_keys for ob in meshes if ob.data.shape_keys}:
-                if not _used_by(keys):
+        body = [tr for tr in rig.animation_data.nla_tracks if _playing(tr)]
+        keys = {ob.data.shape_keys for ob in meshes if ob.data.shape_keys}
+        for key in keys:
+            if not _used_by(key):
+                continue
+            ad = key.animation_data
+            if ad.use_tweak_mode:
+                raise RuntimeError("Exit NLA Tweak Mode before exporting")
+            name = body[0].name if len(body) == 1 else "Face" if not body else None
+            stack.enter_context(_clip_tracks(key, [ad.action] if ad.action else [], track=name))
+        faces = [tr for key in keys if key.animation_data for tr in key.animation_data.nla_tracks if _playing(tr)]
+        names = {tr.name for tr in body + faces}
+        excluded = set()
+        if engine == "GODOT":
+            # Blender 5.2 samples even muted tracks and merges those sharing a name.
+            for ob in [rig, *keys, *meshes]:
+                if not ob.animation_data:
                     continue
-                ad = keys.animation_data
-                if ad.use_tweak_mode:
-                    raise RuntimeError("Exit NLA Tweak Mode before exporting")
-                spans.extend((s.frame_start, s.frame_end) for tr in ad.nla_tracks if not tr.mute
-                             for s in tr.strips if not s.mute)
-                if ad.action:
-                    spans.append(tuple(ad.action.frame_range))
-                    if engine == "GODOT":
-                        track = tracks[0] if len(tracks) == 1 else "Face" if not tracks else None
-                        stack.enter_context(_clip_tracks(keys, [ad.action], glb=True, track=track))
-            if spans and not tracks and engine != "GODOT":
-                # FBX takes its clip range from an object's strip, even for a face-only take.
-                take = bpy.data.actions.new("Face")
-                stack.callback(bpy.data.actions.remove, take)
-                take.slots.new("OBJECT", rig.name)
-                take.use_frame_range = True
-                take.frame_start = min(a for a, _ in spans)
-                take.frame_end = max(b for _, b in spans)
-                stack.enter_context(_clip_tracks(rig, [take]))
-        yield bool(spans)
+                for tr in ob.animation_data.nla_tracks:
+                    if not tr.strips or _playing(tr):
+                        continue
+                    stack.callback(setattr, tr, "name", tr.name)
+                    tr.name = f"__rf_muted_{tr.as_pointer()}"
+                    excluded.add(tr.name)
+                    for st in tr.strips:
+                        stack.callback(setattr, st, "mute", st.mute)
+                        st.mute = True
+        elif faces:
+            stack.enter_context(_fbx_takes(rig, body + faces))
+        else:
+            names = [s for tr in body for s in tr.strips if s.action and not s.mute]
+        yield len(names), excluded
 
 
 @contextmanager
-def _clip_tracks(rig, actions, *, glb=False, track=None):
+def _fbx_takes(rig, tracks):
+    """FBX isolates object strips only. Select the matching shape tracks for each take."""
+    spans = {}
+    for tr in tracks:
+        for st in tr.strips:
+            if st.action and not st.mute:
+                spans.setdefault(tr.name, []).extend([st.frame_start, st.frame_end])
+    with ExitStack() as stack:
+        nla = rig.animation_data.nla_tracks
+        take = bpy.data.actions.new("RF_Export")
+        stack.callback(bpy.data.actions.remove, take)
+        take.slots.new("OBJECT", rig.name)
+        for tr in tracks:
+            stack.callback(setattr, tr, "mute", tr.mute)
+            tr.mute = True
+        # FBX takes the clip name from the strip. Blender makes strip names unique across tracks.
+        for tr in nla:
+            for st in tr.strips:
+                if st.name in spans:
+                    stack.callback(setattr, st, "name", st.name)
+                    st.name = f"__rf_source_{st.as_pointer()}"
+        markers = {}
+        for name, frames in spans.items():
+            tr = nla.new()
+            stack.callback(nla.remove, tr)
+            marker = tr.strips.new(name, int(min(frames)), take)
+            marker.frame_end = max(frames)
+            markers[name] = marker
+
+        exporting = bpy.context.scene
+
+        def select_take(scene):
+            if scene != exporting:
+                return
+            current = next((n for n, marker in markers.items() if not marker.mute), None)
+            for tr in tracks:
+                mute = tr.name != current
+                if tr.mute != mute:
+                    tr.mute = mute
+
+        handlers = bpy.app.handlers.frame_change_pre
+        handlers.append(select_take)
+        stack.callback(handlers.remove, select_take)
+        yield
+
+
+@contextmanager
+def _clip_tracks(rig, actions, *, track=None):
     """Bake each clip with its own slot. Never play the active action over the NLA."""
     ad = rig.animation_data or rig.animation_data_create()
     original, slot = ad.action, ad.action_slot
     enabled = ad.use_nla
     solo = next((tr for tr in ad.nla_tracks if tr.is_solo), None)
-    on_nla = {(st.action, st.action_slot) for tr in ad.nla_tracks if glb or not tr.mute
+    on_nla = {(st.action, st.action_slot) for tr in ad.nla_tracks if not tr.mute
               for st in tr.strips if st.action and not st.mute}
     made = []
     try:
-        if actions:
+        if actions or on_nla:
             ad.use_nla = True
             if solo:
                 solo.is_solo = False

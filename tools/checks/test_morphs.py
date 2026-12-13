@@ -7,6 +7,7 @@ import unittest
 import bpy
 
 from rigifier import export, motion, pipeline, skin
+from rigifier.skeleton import engine_name
 
 
 def half_mesh(rig, name, morph):
@@ -25,6 +26,18 @@ def half_mesh(rig, name, morph):
     return ob
 
 
+def tracks(owner):
+    ad = owner.animation_data
+    return (ad.action, ad.action_slot, ad.use_nla,
+            [(tr.name, tr.mute, tr.is_solo, [(s.name, s.action, s.action_slot, s.mute, s.scale, s.use_reverse)
+                                           for s in tr.strips]) for tr in ad.nla_tracks])
+
+
+def curves(actions, path, frames):
+    return {a.name.split("|")[-1]: tuple(round(fc.evaluate(f), 4) for f in frames)
+            for a in actions for fc in export._action_fcurves(a) if fc.data_path == path and fc.array_index == 0}
+
+
 class TestExport(unittest.TestCase):
     def test_animated_shapes(self):
         context = bpy.context
@@ -32,44 +45,130 @@ class TestExport(unittest.TestCase):
             original = str(Path(folder) / "base.blend")
             bpy.ops.wm.save_as_mainfile(filepath=original)
             try:
-                for mode in ("strip", "active", "face_only"):
+                for mode in ("strip", "active", "muted", "face_only", "disabled", "plain"):
                     bpy.ops.wm.open_mainfile(filepath=original, load_ui=False)
                     rig = next(o for o in context.scene.objects if pipeline.is_rig(o))
-                    key = half_mesh(rig, "Brow", True).data.shape_keys
+                    brow = half_mesh(rig, "Brow", True)
+                    if mode == "plain":
+                        brow.modifiers.remove(brow.modifiers["Mirror"])
+                    key = brow.data.shape_keys
                     lift = key.key_blocks["Lift"]
                     root = rig.pose.bones["c_root"]
-                    for frame, value in ((1, 0.), (20, 1.)):
+                    for frame, value in ((10, 0.), (20, 1.)):
                         lift.value = value
                         lift.keyframe_insert("value", frame=frame)
-                        if mode != "face_only":
-                            root.location.x = .1 * value
+                    if mode == "face_only":
+                        track = rig.animation_data.nla_tracks.new()
+                        dummy = bpy.data.actions.new("Muted")
+                        dummy.slots.new("OBJECT", rig.name)
+                        track.strips.new("Muted", 1, dummy).mute = True
+                    else:
+                        for frame, x in ((1, 0.), (10, .1)):
+                            root.location.x = x
                             root.keyframe_insert("location", frame=frame)
                     ad = key.animation_data
-                    if mode == "strip":
+                    if mode in ("strip", "muted", "disabled", "plain"):
                         track = ad.nla_tracks.new()
                         track.name = rig.animation_data.action.name
-                        track.strips.new("Lift", 1, ad.action).action_slot = ad.action_slot
-                        ad.action = None
-                    context.scene.frame_set(10)
-                    state = (ad.action, ad.action_slot, len(ad.nla_tracks), lift.value)
+                        strip = track.strips.new("Lift", 10, ad.action)
+                        strip.action_slot = ad.action_slot
+                        if mode != "muted":
+                            ad.action = None
+                            ad.use_nla = mode not in ("disabled", "plain")
+                        else:
+                            track.mute = strip.use_reverse = True
+                            strip.scale = 2.
+                    context.scene.frame_set(15)
+                    source = str(Path(folder) / "shapes.blend")
+                    bpy.ops.wm.save_as_mainfile(filepath=source)
                     for engine, ext in export.EXT.items():
                         with self.subTest(mode=mode, engine=engine):
+                            bpy.ops.wm.open_mainfile(filepath=source, load_ui=False)
+                            rig = next(o for o in context.scene.objects if pipeline.is_rig(o))
+                            key = bpy.data.objects["Brow"].data.shape_keys
+                            lift = key.key_blocks["Lift"]
+                            if not key.animation_data.use_nla:
+                                lift.value = .71
+                            state = tracks(key), tracks(rig), lift.value
                             path = str(Path(folder) / (engine + ext))
                             actions = set(bpy.data.actions)
-                            export.export(context, rig, engine, path)
+                            report = export.export(context, rig, engine, path)
+                            self.assertIn("1 clip(s)", report[1])
                             self.assertEqual(set(bpy.data.actions), actions)
-                            self.assertEqual((ad.action, ad.action_slot, len(ad.nla_tracks), lift.value), state)
+                            self.assertEqual((tracks(key), tracks(rig), lift.value), state)
                             before = set(bpy.data.objects)
                             if ext == ".glb":
                                 bpy.ops.import_scene.gltf(filepath=path)
                             else:
                                 bpy.ops.import_scene.fbx(filepath=path)
+                            if mode != "face_only":
+                                root_path = f'pose.bones["{engine_name("root", engine)}"].location'
+                                body = curves(set(bpy.data.actions) - actions, root_path, (1, 10, 20))
+                                self.assertEqual(list(body.values()), [(0., .1, .1)])
                             brow = next(o for o in bpy.data.objects if o not in before and
                                         o.type == "MESH" and o.name.startswith("Brow"))
-                            for frame, value in ((1, 0.), (10, state[-1]), (20, 1.)):
+                            for frame, value in ((10, 0.), (15, .5), (20, 1.)):
+                                if mode == "face_only" and ext == ".fbx":
+                                    frame -= 9
                                 context.scene.frame_set(frame)
                                 self.assertAlmostEqual(brow.data.shape_keys.key_blocks["Lift"].value, value, places=4)
-                            context.scene.frame_set(10)
+                            context.scene.frame_set(15)
+            finally:
+                bpy.ops.wm.open_mainfile(filepath=original, load_ui=False)
+
+    def test_distinct_takes(self):
+        ctx = bpy.context
+        with tempfile.TemporaryDirectory() as folder:
+            original = str(Path(folder) / "base.blend")
+            bpy.ops.wm.save_as_mainfile(filepath=original)
+            try:
+                for body in (True, False):
+                    bpy.ops.wm.open_mainfile(filepath=original, load_ui=False)
+                    rig = next(o for o in ctx.scene.objects if pipeline.is_rig(o))
+                    keys = half_mesh(rig, "Brow", True).data.shape_keys
+                    lift = keys.key_blocks["Lift"]
+                    root = rig.pose.bones["c_root"]
+                    for name, first in (("Jump", 0.), ("Duck", 1.)):
+                        for frame, value in ((1, first), (12, 1. - first)):
+                            lift.value = value
+                            lift.keyframe_insert("value", frame=frame)
+                            if body:
+                                root.location.x = .2 * value
+                                root.keyframe_insert("location", frame=frame)
+                        for obj in ([rig, keys] if body else [keys]):
+                            ad = obj.animation_data
+                            tr = ad.nla_tracks.new()
+                            tr.name = name
+                            tr.strips.new(name, 1, ad.action).action_slot = ad.action_slot
+                            ad.action = None
+                    ctx.scene.frame_set(5)
+                    source = str(Path(folder) / "takes.blend")
+                    bpy.ops.wm.save_as_mainfile(filepath=source)
+                    for engine, ext in export.EXT.items():
+                        with self.subTest(body=body, engine=engine):
+                            bpy.ops.wm.open_mainfile(filepath=source, load_ui=False)
+                            rig = next(o for o in ctx.scene.objects if pipeline.is_rig(o))
+                            path = str(Path(folder) / (engine + ext))
+                            actions = set(bpy.data.actions)
+                            keys = bpy.data.objects["Brow"].data.shape_keys
+                            handlers = list(bpy.app.handlers.frame_change_pre)
+                            state = tracks(keys), tracks(rig)
+                            report = export.export(ctx, rig, engine, path)
+                            self.assertEqual(set(bpy.data.actions), actions)
+                            self.assertEqual(handlers, bpy.app.handlers.frame_change_pre)
+                            self.assertEqual((tracks(keys), tracks(rig)), state)
+                            if ext == ".glb":
+                                bpy.ops.import_scene.gltf(filepath=path)
+                            else:
+                                bpy.ops.import_scene.fbx(filepath=path)
+                            imported = set(bpy.data.actions) - actions
+                            face = curves(imported, 'key_blocks["Lift"].value', (1, 12))
+                            self.assertEqual(face, {"Jump": (0., 1.), "Duck": (1., 0.)})
+                            if body:
+                                root_path = f'pose.bones["{engine_name("root", engine)}"].location'
+                                self.assertEqual(curves(imported, root_path, (1, 12)),
+                                                 {"Jump": (0., .2), "Duck": (.2, 0.)})
+                            self.assertIn("2 clip(s)", report[1])
             finally:
                 bpy.ops.wm.open_mainfile(filepath=original, load_ui=False)
 
