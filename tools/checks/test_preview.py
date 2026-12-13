@@ -100,7 +100,13 @@ class TestPreview(unittest.TestCase):
     def test_clear_chest(self):
         self.check_clearance("reach", "hand.L", "spine_03")
 
-    def check_clearance(self, pose, bone, parent):
+    def test_modified_shell(self):
+        for pose, parent in (("reach", "spine_03"), ("arms_up", "head")):
+            for modifier in ("SUBSURF", "MIRROR"):
+                with self.subTest(pose=pose, modifier=modifier):
+                    self.check_clearance(pose, "hand.L", parent, modifier)
+
+    def check_clearance(self, pose, bone, parent, modifier=None):
         ctx = bpy.context
         rig = next(o for o in ctx.scene.objects if pipeline.is_rig(o))
         motion.hold(ctx, rig, pose)
@@ -117,12 +123,16 @@ class TestPreview(unittest.TestCase):
         ctx.scene.collection.objects.link(ob)
         ob.matrix_world = rig.matrix_world
         ob.vertex_groups.new(name=parent).add(list(range(8)), 1., "REPLACE")
+        if modifier:
+            mod = ob.modifiers.new("Shell", modifier)
+            if modifier == "SUBSURF":
+                mod.levels = 2
         ob.modifiers.new("Rig", "ARMATURE").object = rig
         try:
             ctx.view_layer.update()
             skin_check.scan(ctx, rig)
             hit = rig[motion.STATE]["checks"][pose]
-            self.assertEqual(hit.get("overlap"), "L")
+            self.assertEqual(hit.get("overlap"), "LR" if modifier == "MIRROR" else "L")
             self.assertGreaterEqual(len(hit["lines"]), 6)
             motion.stop(ctx, rig)
             for hidden in (False, True):

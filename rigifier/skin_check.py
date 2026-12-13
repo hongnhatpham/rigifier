@@ -218,6 +218,7 @@ def scan(context, rig):
                 faces.append(triangles + rows.start)
             shells = list(_shells(origin, np.vstack(faces), piece, height))
         initial = _distances(origin, pairs, nearby)
+        centres = motion.rest_faces(context, rig, meshes)
         surface = np.empty_like(origin)
         results = {}
         for kind in motion.TEST_POSES:
@@ -228,6 +229,7 @@ def scan(context, rig):
                 posed, now = _surface(ob, dg, inv)
                 if not len(edges) or len(points) != len(posed) or not np.array_equal(edges, now):
                     skipped += 1
+                    centres.pop(ob, None)
                     surface[rows] = np.nan
                     continue
                 surface[rows] = posed
@@ -272,7 +274,7 @@ def scan(context, rig):
                     hit["span"] = depth
                 lines.extend((d, line) for d, _, line, _ in clips)
             if kind in ("arms_up", "reach"):
-                overlap = motion.arm_overlap(context, rig, meshes, chest=kind == "reach")
+                overlap = motion.arm_overlap(context, rig, centres, chest=kind == "reach")
                 if overlap:
                     hit["overlap"] = "".join(sorted({name[-1] for name in overlap}))
                     if not hit["joint"]:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 
 import bpy
+import numpy as np
 from mathutils import Quaternion, Vector
 
 from .skeleton import FINGER_BONES
@@ -207,7 +208,21 @@ def _set_pose(rig, kind, values):
     rig.update_tag()
 
 
-def arm_overlap(context, rig, meshes, *, chest=False):
+def rest_faces(context, rig, meshes):
+    """Ray hits refer to the evaluated polygons, including mirrored and subdivided faces."""
+    dg = context.evaluated_depsgraph_get()
+    inverse = rig.matrix_world.inverted_safe()
+    faces = {}
+    for ob in meshes:
+        if ob.visible_get():
+            ev = ob.evaluated_get(dg)
+            centres = np.empty((len(ev.data.polygons), 3), np.float32)
+            ev.data.polygons.foreach_get("center", centres.ravel())
+            faces[ob] = (inverse @ ev.matrix_world, centres)
+    return faces
+
+
+def arm_overlap(context, rig, faces, *, chest=False):
     """Find hands and forearms enclosed by the headgear or chest in a deep bend."""
     bones = rig.pose.bones
     centre = bones.get("spine_03" if chest else "head")
@@ -232,10 +247,10 @@ def arm_overlap(context, rig, meshes, *, chest=False):
     dg = context.evaluated_depsgraph_get()
     inverse = rig.matrix_world.inverted_safe()
     found = {}
-    for ob in meshes:
-        if not ob.visible_get():
-            continue
+    for ob, (initial, centres) in faces.items():
         ev = ob.evaluated_get(dg)
+        if len(ev.data.polygons) != len(centres):
+            continue
         fwd = inverse @ ev.matrix_world
         inv = fwd.inverted_safe()
         lo, hi = ev.bound_box[0], ev.bound_box[6]
@@ -248,9 +263,9 @@ def arm_overlap(context, rig, meshes, *, chest=False):
             for ray in _RAYS:
                 offset = inv.to_3x3() @ ray * (1.8 * height)
                 hit, pos, _, face = ev.ray_cast(end + offset, -offset, distance=offset.length)
-                if not hit or not 0 <= face < len(ob.data.polygons):
+                if not hit or not 0 <= face < len(centres):
                     continue
-                origin = fwd @ ob.data.polygons[face].center
+                origin = initial @ Vector(centres[face])
                 if (origin - rest).length <= .11 * height or (point - fwd @ pos).length <= .002 * height:
                     continue
                 covered += 1
@@ -273,9 +288,11 @@ def start(context, rig):
 
     _begin(context, rig)
     try:
+        _set_pose(rig, "rest", {})
+        faces = rest_faces(context, rig, skinned_meshes(rig))
         _set_pose(rig, "arms_up", _pose(rig, "arms_up"))
         context.view_layer.update()
-        helmet = bool(arm_overlap(context, rig, skinned_meshes(rig)))
+        helmet = bool(arm_overlap(context, rig, faces))
         poses = [_pose(rig, k, wide=helmet or k == "reach") for k in POSES]
         clip = bpy.data.actions.new(ACTION)
         clip[STATE] = clip.name
