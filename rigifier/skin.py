@@ -1247,7 +1247,7 @@ def solve(context, rig, plan, names, height, is_humanoid, skinless, max_influenc
                 own_skin[s] = (np.isin(piece, [pc for pc, js in held.items() if js & set(own)])
                                | (W[:, own].sum(1) >= 0.5 * W.sum(1)))
         skip_cores = stiff | gown if trunk is None else stiff | trunk | gown
-        cores = _limb_cores(W, Vw, Tw, rig, names, skip_cores, arms, own_skin)
+        cores = _limb_cores(W, Vw, Tw, rig, names, piece, skip_cores, arms, own_skin)
         if cores:
             rep.add(f"{cores} points in the middle of a limb follow it")
         _twist_ramp(W, Vw, rig, names)
@@ -2966,7 +2966,7 @@ CORE_FADE = (0.15, 0.3)  # that share fades in from this far along the bone (fro
 ARM_HANG = 40  # degrees below level past which an upper arm hangs by the body and keeps bone heat's middle
 
 
-def _limb_cores(W, P, T, rig, names, stiff=None, arms=None, own_skin=None):
+def _limb_cores(W, P, T, rig, names, piece, stiff=None, arms=None, own_skin=None):
     """The middle of a thigh moves with its bone, as artists paint it: bone heat spreads the
     pelvis's share far down a short thigh (half of it at the back of a goblin's mid-thigh, a fifth
     on a cartoon's), and that skin lagged the bent leg. Skin in the middle of the thigh's length
@@ -3016,8 +3016,12 @@ def _limb_cores(W, P, T, rig, names, stiff=None, arms=None, own_skin=None):
         # has no rings to carry the blends at its ends; a game character's (0.3 to 0.4) has.
         if len(rows) < 8 or np.median(span[rows]) > 0.5 * np.linalg.norm(d):
             continue
-        own = np.linalg.norm(P[rows] - (h + np.clip(u[rows], 0, 1)[:, None] * d), axis=1)
+        points = P[rows]
+        own = np.linalg.norm(points - (h + np.clip(u[rows], 0, 1)[:, None] * d), axis=1)
         other = np.full(len(rows), np.inf)
+        # The distance ramp saturates at twice the distance to this limb.
+        reach = 2 * np.maximum(own, 1e-12)
+        low, high = points[:, 2] - reach, points[:, 2] + reach
         b = rig.data.bones[f"{kind}.{s}"]
         chain = {b.name} | {c.name for c in b.children} | ({b.parent.name} if b.parent else set())
         if kind not in legs:  # the whole arm: the fade along the bone handles the elbow and wrist
@@ -3025,9 +3029,13 @@ def _limb_cores(W, P, T, rig, names, stiff=None, arms=None, own_skin=None):
         for k, (h2, t2) in enumerate(segs):
             if names[k] in chain:  # the hip and knee: the fade along the bone handles them
                 continue
+            near = np.flatnonzero((high >= min(h2[2], t2[2])) & (low <= max(h2[2], t2[2])))
+            if not len(near):
+                continue
             d2 = t2 - h2
-            u2 = np.clip(((P[rows] - h2) @ d2) / max(d2 @ d2, 1e-12), 0, 1)
-            other = np.minimum(other, np.linalg.norm(P[rows] - (h2 + u2[:, None] * d2), axis=1))
+            u2 = np.clip(((points[near] - h2) @ d2) / max(d2 @ d2, 1e-12), 0, 1)
+            dist = np.linalg.norm(points[near] - (h2 + u2[:, None] * d2), axis=1)
+            other[near] = np.minimum(other[near], dist)
         near = own < other
         if near.sum() < 8:
             continue
@@ -3051,9 +3059,8 @@ def _limb_cores(W, P, T, rig, names, stiff=None, arms=None, own_skin=None):
             # (A whole piece: on a one-piece body a few thigh-heavy points, a kneeling rest pose or a
             # welded hem, switch the cap off for that side. Keeping the body's own piece capped tore a
             # one-piece robot whose biggest piece holds its leg blocks, so that stays a known gap.)
-            pc = components(len(P), T)
-            rides = np.unique(pc[rows[(W[rows, k] >= W[rows, j]) & (target >= 0.5 * CORE)]])
-            over = np.where(np.isin(pc[rows], rides), 0.0, W[rows, k] - (1 - target) * S)
+            rides = np.unique(piece[rows[(W[rows, k] >= W[rows, j]) & (target >= 0.5 * CORE)]])
+            over = np.where(np.isin(piece[rows], rides), 0.0, W[rows, k] - (1 - target) * S)
             hit = over > 1e-6
             W[rows[hit], k] -= over[hit]
             W[rows[hit], j] += over[hit]
@@ -3469,7 +3476,6 @@ def _write(ob, W, names, keep_rows=None, max_influences=4, rig=None):
     # Keep existing groups and skip protected rows entirely. Even rounding and writing
     # their original values would erase fine paint and change locked weights.
     ids = np.flatnonzero(~keep_rows) if keep_rows is not None else np.arange(len(W))
-    q = np.rint(W[ids] * 1000).astype(np.int32)
     made = set()
     replace = ids.tolist()
     for j, n in enumerate(names):
@@ -3479,15 +3485,17 @@ def _write(ob, W, names, keep_rows=None, max_influences=4, rig=None):
             if n in locked:
                 continue
             vg.remove(replace)
-        rows = np.flatnonzero(q[:, j])
+        q = np.rint(W[ids, j] * 1000).astype(np.int32)
+        rows = np.flatnonzero(q)
         if not len(rows):
             continue
         if vg is None:
             vg = ob.vertex_groups.new(name=n)
             made.add(n)
-        vals = q[rows, j]
-        for u in np.unique(vals):
-            vg.add(ids[rows[vals == u]].tolist(), float(u) / 1000.0, "REPLACE")
+        rows = rows[np.argsort(q[rows], kind="stable")]
+        values, starts = np.unique(q[rows], return_index=True)
+        for value, group in zip(values, np.split(ids[rows], starts[1:])):
+            vg.add(group.tolist(), float(value) / 1000.0, "REPLACE")
     if any(m.type == "MIRROR" and m.use_mirror_vertex_groups for m in ob.modifiers):
         # A Mirror modifier hands its copy the other side's group only when that group exists: a
         # knight's armour, modelled as its left half, had no upperarm.R, so its right half followed
