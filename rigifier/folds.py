@@ -81,6 +81,34 @@ def _pinched(P, T, W, S, soft):
     return patch
 
 
+def _restore_blend(P, T, W, soft, pinched):
+    """Recover a sculpt's crease where interpolation spread the bend over too much skin."""
+    from . import skin
+
+    faces = T[soft[T].any(1)]
+    edges = fit._edges(faces)
+    lengths = _length(P[edges[:, 0]] - P[edges[:, 1]])
+    rings = min(16, round(2 * fit.EDGE / max(np.median(lengths), 1e-9)))
+    if rings < 3:
+        return False
+    nearby = pinched
+    fade = np.zeros(len(P))
+    for _ in range(rings):
+        fade[nearby] += 1. / rings
+        nearby = fit._grow(nearby, edges, 1)
+    region = (fade > 0) & soft
+    w = W[region]
+    w /= np.maximum(w.sum(1, keepdims=True), 1e-12)
+    # Preserve complex blends where several independent bones share the surface.
+    pair = np.partition(w, -2, axis=1)[:, -2:].sum(1)
+    strength = .7 * skin._smooth((pair - .84) / .15) * skin._smooth(fade[region])
+    W[region] = w + strength[:, None] * (skin._smooth(w) - w)
+    skin._relax(W, faces, region, 3, e=edges)
+    smooth = np.where(w > 0, W[region], 0.)
+    W[region] = smooth / np.maximum(smooth.sum(1, keepdims=True), 1e-12)
+    return True
+
+
 def _patches(P, T, W, S, cols, free):
     """Keep a collar around each crease so the next row can't simply fold in its place."""
     n = len(P)
@@ -172,7 +200,7 @@ def _minimize(base, patches, drape=False):
     return np.column_stack([-x.sum(axis=1), x])
 
 
-def ease(V, T, W, rig, names, height, movable, drape=False):
+def ease(V, T, W, rig, names, height, movable, *, drape=False, transported=False):
     """Balance fold angle, face area and stretch across independent and combined bends."""
     soft = movable if drape else movable & ((W > .0005).sum(axis=1) > 1)
     if not soft.any():
@@ -188,7 +216,11 @@ def ease(V, T, W, rig, names, height, movable, drape=False):
     S = np.stack([sk.skinning(p)[bones, :3] for p in poses])
     S[:, :, :, 3] /= height
     if soft.sum() > 60000:
-        soft = _pinched(V / height, T, W, S, soft)
+        P = V / height
+        pinched = _pinched(P, T, W, S, soft)
+        if transported and pinched.any() and _restore_blend(P, T, W, soft, pinched):
+            pinched = _pinched(P, T, W, S, soft)
+        soft = pinched
     points, local = np.unique(T[soft[T].any(axis=1)], return_inverse=True)
     if not len(points):
         return 0

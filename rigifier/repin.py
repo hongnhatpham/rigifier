@@ -601,7 +601,7 @@ def repin_weights(context, rig, objects, names, old_W, old_jpos, max_influences=
                 a, b = pairs.T
                 shared = np.abs(W[a] - W[b]).sum(1) < .005
                 movable[pairs[shared]] = False
-            folds.ease(Vw, Tw, W, rig, names, H, movable)
+            folds.ease(Vw, Tw, W, rig, names, H, movable, transported=True)
             limit()
             if len(Vw) <= 60000:
                 seams.fasten(Vw, Tw, W, rig, names, piece, H, patch, max_influences, parts_list, inv, pairs)
