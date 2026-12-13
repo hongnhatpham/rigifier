@@ -182,7 +182,6 @@ class View:
         self.rig = rig
         st = context.window_manager.rigifier_picker
         s = context.preferences.system.ui_scale
-        self.s = s
         region = context.region
         left, right = 0, region.width
         if context.preferences.system.use_region_overlap:
@@ -200,9 +199,12 @@ class View:
         self.has_hand = len(self.tabs) > 1
         self.show_creature_bar = (not self.has_hand) and bool(rig.get("rf_kind") or self.map.is_top or self.map.dense)
         area_h = maps["BODY"].h  # every tab keeps the body's height, so the panel does not jump
+        height = picker.HEAD + area_h + picker.FOOT + 2 * picker.PAD
+        room = min((right - left) * .26 / picker.WIDTH, region.height / (height + 60))
+        self.s = s = min(s, max(.86 * s, room))
         m = 10 * s
         w = picker.WIDTH * s
-        h = (picker.HEAD + area_h + picker.FOOT + 2 * picker.PAD) * s
+        h = height * s
         if dock_left is None:
             # Pick a corner once. The picker must stay put while the character moves.
             def covered(x):
