@@ -11,6 +11,8 @@ python evals/rig/sheets.py goblin               # contact sheet of the test pose
 
 **Headline:** the share of characters that rig with one click and no defect (every case passes, the `repin` case aside). Beside it, `headline.py` prints the share still clean after repinning (every case and the `repin` case pass) and how many the `repin` case holds on. `bench.py` also reports the share of cases.
 
+The **corrected rigs** line scores the saved result of Apply Joints on its own. It uses the original pose limits, the fixed fold and overlap references, the weight checks, and the control and bend checks where available. A good correction counts even if initial detection missed a joint. A defect that survives the edit still counts against the rig. Neither this line nor the relative repin report changes the one-click score. Export is measured separately on the original rig.
+
 ## Characters
 
 `make_cases.py` lists them (70 visible, 14 of them posed copies) and writes `cases.jsonl` and `hidden.jsonl`; test data lives in `RIGIFIER_TESTDATA`.

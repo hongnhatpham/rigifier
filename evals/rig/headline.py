@@ -32,11 +32,29 @@ def characters(fname):
     return {c["character"] for c in lines(fname)}
 
 
+def edited_issues(case, result, judge):
+    """Apply the original pose and skin limits directly to the corrected rig."""
+    edit = result.get("repin") or {}
+    if "stretch" not in edit:
+        return ["apply"]
+    rig = {**result, **edit}
+    checks = [{"check": "pose", "pose": p, **case["pose_lines"]} for p in case["repin_poses"]]
+    checks.extend({"check": k, **case[k]} for k in ("crumple", "interpenetration") if case.get(k))
+    checks.append({"check": "weights"})
+    if "animator" in edit:
+        checks.append({"check": "controls"})
+    issues = [c.get("pose", c["check"]) for c in checks if not judge(c, rig)[0]]
+    if any(v < case["min_bend"] for v in edit.get("bends", {}).values()):
+        issues.append("bend")
+    return issues
+
+
 def repin_report(cases, visible, bad, label):
     """The repin report over `visible`, judged from the cached measurements (no bench)."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import run as runner
     flips, skipped, unmeasured = {}, set(), set()
+    edited = {}
     for c in cases:
         if c["character"] not in visible:
             continue
@@ -44,10 +62,14 @@ def repin_report(cases, visible, bad, label):
         if not os.path.exists(result):
             unmeasured.add(c["character"])
             continue
-        ok, detail = runner.judge(c, json.load(open(result, encoding="utf-8")))
+        with open(result, encoding="utf-8") as f:
+            measurement = json.load(f)
+        ok, detail = runner.judge(c, measurement)
         if detail.startswith("skipped"):
             skipped.add(c["character"])
-        elif not ok:
+            continue
+        edited[c["character"]] = edited_issues(c, measurement, runner.judge)
+        if not ok:
             flips[c["character"]] = detail
     tried = {c["character"] for c in cases if c["character"] in visible} - skipped - unmeasured
     after = sorted(tried - bad - set(flips))
@@ -55,6 +77,11 @@ def repin_report(cases, visible, bad, label):
           f"({len(after) / max(len(tried), 1):.0%}); the repin report holds on {len(tried - set(flips))}/{len(tried)}"
           + (f", {len(skipped)} not repinned" if skipped else "") + (f", {len(unmeasured)} not measured" if unmeasured else ""))
     print("  repin flips:", ", ".join(sorted(flips)) or "none")
+    passed = sum(not issues for issues in edited.values())
+    print(f"(information) {label}corrected rigs passing fixed pose, weight and available control checks: "
+          f"{passed}/{len(edited)}")
+    print("  issues after editing:", ", ".join(f"{n} ({'/'.join(v)})" for n, v in sorted(edited.items()) if v)
+          or "none")
     if skipped:
         print("  not repinned:", ", ".join(sorted(skipped)))
 
