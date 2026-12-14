@@ -360,6 +360,7 @@ class TestEditing(unittest.TestCase):
         pipeline.reskin(bpy.context, rig)
         after = skin._read(body, names)
         np.testing.assert_array_equal(after[:, names.index("shin.L")], before)
+        np.testing.assert_array_equal(after[before == 1], W[before == 1])
         np.testing.assert_allclose(after.sum(1), 1., atol=1e-7)
         self.assertLessEqual((after > 0).sum(1).max(), 4)
 

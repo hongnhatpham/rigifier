@@ -4,7 +4,7 @@ Rigifier is a free Blender extension for rigging characters. It finds the joints
 
 ## Install
 
-Use Blender 5.2 LTS or newer. Build `dist/rigifier-0.7.0.zip` with `python tools/dev.py build`. In Blender, open **Edit > Preferences > Get Extensions**, open the arrow menu and choose **Install from Disk**. Select the zip. Press **N** in the 3D View and open **Rigifier**.
+Use Blender 5.2 LTS or newer. Download the `rigifier-*.zip` asset from the [latest release](https://github.com/hongnhatpham/rigifier/releases/latest) or build it in `dist/` with `python tools/dev.py build`. In Blender, open **Edit > Preferences > Get Extensions**, open the arrow menu and choose **Install from Disk**. Select the zip. Press **N** in the 3D View and open **Rigifier**.
 
 ## Fit a humanoid
 

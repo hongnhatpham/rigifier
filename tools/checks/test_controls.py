@@ -8,7 +8,7 @@ import bpy
 from mathutils import Quaternion, Vector
 import numpy as np
 
-from rigifier import fit, motion, pipeline
+from rigifier import fit, motion, picker, pipeline
 
 
 class TestControls(unittest.TestCase):
@@ -36,6 +36,13 @@ class TestControls(unittest.TestCase):
     def arm(self, side="L"):
         return np.array([[p.head, p.tail, p.head + p.x_axis * p.length] for p in
                          (self.pb[f"{n}.{side}"] for n in ("clavicle", "upperarm", "forearm", "hand"))])
+
+    def test_picker_silhouettes(self):
+        maps = picker.maps(self.rig)
+        for tab in ("BODY", "FACE", "HAND_L", "HAND_R"):
+            with self.subTest(tab=tab):
+                mask = maps[tab].mask
+                self.assertTrue(0 < mask.sum() < mask.size)
 
     def test_keep_clips(self):
         ctx = bpy.context

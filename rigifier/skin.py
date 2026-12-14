@@ -3597,6 +3597,7 @@ def _write(ob, W, names, keep_rows=None, max_influences=4, rig=None, saved=None)
             held[i] = np.add.accumulate(weights, dtype=np.float32)[-1]
         free = np.maximum(1.0 - held[ids], 0.0)
         unit = np.spacing(free)
+        unit[free == 0] = 1.0  # Blender can flush spacing(0) to zero.
         units = free / unit
     if restore is not None:
         restore = np.flatnonzero(restore[ids])

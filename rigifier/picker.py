@@ -251,14 +251,15 @@ def _mask(flat, w, h):
             ok = (q[:, 0] >= 0) & (q[:, 0] < w) & (q[:, 1] >= 0) & (q[:, 1] < h)
             mask[q[ok, 1].astype(np.int64), q[ok, 0].astype(np.int64)] = 1.0
             continue
-        a, b, c = p[tri[:, 0]], p[tri[:, 1]], p[tri[:, 2]]
-        area = np.abs(np.cross(b - a, c - a)) * 0.5
-        k = np.minimum(np.ceil(area * 2.0).astype(np.int64), 300) + 1  # samples per triangle
+        a = p[tri[:, 0]]
+        ab, ac = p[tri[:, 1]] - a, p[tri[:, 2]] - a
+        twice_area = np.abs(ab[:, 0] * ac[:, 1] - ab[:, 1] * ac[:, 0])
+        k = np.minimum(np.ceil(twice_area).astype(np.int64), 300) + 1  # samples per triangle
         idx = np.repeat(np.arange(len(tri)), k)
         u, v = rng.random(len(idx)), rng.random(len(idx))
         flip = u + v > 1
         u[flip], v[flip] = 1 - u[flip], 1 - v[flip]
-        q = a[idx] + u[:, None] * (b - a)[idx] + v[:, None] * (c - a)[idx]
+        q = a[idx] + u[:, None] * ab[idx] + v[:, None] * ac[idx]
         ok = (q[:, 0] >= 0) & (q[:, 0] < w) & (q[:, 1] >= 0) & (q[:, 1] < h)
         mask[q[ok, 1].astype(np.int64), q[ok, 0].astype(np.int64)] = 1.0
     for _ in range(2):  # soften the edge
